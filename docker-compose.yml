@@ -1,0 +1,67 @@
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.6
+    environment:
+      CLICKHOUSE_DB: minisiem
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8123/ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  postgres:
+    image: postgres:18.4
+    environment:
+      POSTGRES_DB: minisiem
+      POSTGRES_USER: minisiem
+      POSTGRES_PASSWORD: minisiem
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U minisiem"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: build/api.Dockerfile
+    environment:
+      HTTP_ADDR: ":8080"
+      CLICKHOUSE_DSN: "clickhouse://clickhouse:9000/minisiem"
+      POSTGRES_DSN: "postgres://minisiem:minisiem@postgres:5432/minisiem?sslmode=disable"
+      LOG_LEVEL: "info"
+    ports:
+      - "8080:8080"
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: .
+      dockerfile: build/worker.Dockerfile
+    environment:
+      CLICKHOUSE_DSN: "clickhouse://clickhouse:9000/minisiem"
+      POSTGRES_DSN: "postgres://minisiem:minisiem@postgres:5432/minisiem?sslmode=disable"
+      LOG_LEVEL: "info"
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+volumes:
+  clickhouse-data:
+  postgres-data:
