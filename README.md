@@ -1,0 +1,70 @@
+# MiniSIEM
+
+Splunk의 핵심 경험을 작은 범위로 재구성하는 학습용 SIEM 프로토타입이다.
+
+첫 버전의 목표는 아래 흐름을 한 대의 개발 PC에서 끝까지 동작시키되, 수집량이 늘면 API와 worker를 수평 확장할 수 있게 만드는 것이다.
+
+```mermaid
+flowchart LR
+    A[로그 발생기 / HTTP Client] -->|JSON 또는 NDJSON| B[수집 API]
+    B --> C[정규화 및 검증]
+    C --> D[(ClickHouse)]
+    D --> E[검색 API]
+    D --> F[탐지 Worker]
+    F --> P[(PostgreSQL)]
+    P --> H[Alert]
+    E --> G[jQuery 웹 UI]
+    H --> G
+```
+
+## MVP 한 줄 정의
+
+보안 이벤트를 수집하고, Splunk처럼 검색하며, 임계치 기반 탐지 규칙으로 Alert를 만드는 로컬 웹 애플리케이션.
+
+## 핵심 범위
+
+- JSON/NDJSON 이벤트 단건 및 일괄 수집
+- 공통 이벤트 스키마로 정규화
+- 시간 범위, 필드, 전문 검색
+- 제한된 파이프형 검색 문법
+- 임계치 기반 탐지 규칙과 Alert 생성
+- Overview, Search, Alerts, Rules 화면
+- 데모용 보안 로그 생성기
+
+SPL 전체 호환, 에이전트 설치, 분산 메시지 브로커, 머신러닝 탐지, 멀티 테넌시 UI는 MVP 범위가 아니다. 데이터 모델에는 `tenant_id`를 포함해 이후 확장 경로를 남긴다.
+
+## 추천 기술 스택
+
+| 영역 | 선택 | 선택 이유 |
+|---|---|---|
+| Backend | Go 1.26.5, `net/http`, `log/slog` | 적은 런타임 의존성과 동시성, 단일 바이너리 배포 |
+| Event store | ClickHouse 26.6, `clickhouse-go/v2` | 대량 이벤트 적재, 컬럼 집계, 네이티브 text index |
+| Metadata store | PostgreSQL 18.4, `pgx/v5` | 규칙, Alert 상태, 저장 검색 등 트랜잭션 데이터 |
+| Query DSL | `participle/v2` + 자체 AST/compiler | 문자열 치환 없이 검증된 ClickHouse SQL 생성 |
+| Detection | 별도 Go worker 명령 | API와 독립적으로 규칙 평가 인스턴스 확장 |
+| Frontend | jQuery 4.0.0, HTML, CSS | Node 빌드 없이 조사 기능 중심 화면 구현 |
+| Static delivery | Go `embed` | HTML/CSS/JS를 API 바이너리에 포함 |
+| Test | `go test`, QUnit, Playwright, k6 | 패키지, 브라우저 흐름, 대량 적재 검증 |
+| Local runtime | Docker Compose | API, worker, ClickHouse, PostgreSQL을 재현 가능하게 관리 |
+
+이벤트와 메타데이터를 처음부터 분리한다. ClickHouse에는 수정하지 않는 이벤트와 집계를 저장하고 PostgreSQL에는 상태 변경과 트랜잭션이 필요한 규칙, Alert, worker 실행 이력을 저장한다. 초기에는 브로커 없이 ClickHouse batch/async insert를 사용하고, 폭주 흡수나 재처리가 필요해질 때 `EventSink` 인터페이스 뒤에 Kafka 또는 Redpanda를 추가한다.
+
+## 목표 성능
+
+개발 PC와 1,000만 건의 데모 이벤트를 기준으로 측정한다.
+
+- 지속 일괄 수집: 초당 5,000건 이상
+- 일반 필드 검색: p95 2초 이하
+- text index 토큰 검색: p95 3초 이하
+- 대시보드 조회: p95 2초 이하
+- 탐지 지연: 이벤트 수집 후 30초 이하
+- 기본 보관 기간: 30일, ClickHouse TTL로 관리
+- API 인스턴스가 2개 이상이어도 중복 Alert 방지
+
+수치는 최소 8코어, RAM 16GB, SSD 개발 환경을 가정한 프로토타입 측정 목표이며 하드웨어와 이벤트 크기를 결과에 함께 기록한다.
+
+## 문서
+
+- [프로젝트 상세 명세](docs/PROJECT_SPEC.md)
+- [구현 TODO](TODO.md)
+# mini-siem
