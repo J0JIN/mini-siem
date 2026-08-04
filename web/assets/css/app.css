@@ -1,0 +1,32 @@
+* {
+	box-sizing: border-box;
+}
+
+body {
+	margin: 0;
+	font-family: system-ui, sans-serif;
+	background: #111417;
+	color: #e6e8eb;
+}
+
+.app-header {
+	display: flex;
+	align-items: center;
+	gap: 0.75rem;
+	padding: 0.75rem 1rem;
+	border-bottom: 1px solid #2a2f36;
+}
+
+.app-header h1 {
+	font-size: 1.1rem;
+	margin: 0;
+}
+
+.status {
+	font-size: 0.85rem;
+	color: #9aa4af;
+}
+
+#app-root {
+	padding: 1rem;
+}

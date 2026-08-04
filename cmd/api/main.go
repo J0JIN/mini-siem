@@ -2,45 +2,67 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 
+	"minisiem/internal/api"
 	"minisiem/internal/platform/config"
+	"minisiem/internal/platform/logging"
 )
 
 func main() {
-	// config.Load()도 (결과, 에러) 두 값을 반환한다. err가 nil이 아니면
-	// 여기서 바로 로그를 남기고 os.Exit(1)로 비정상 종료한다. Go에는
-	// panic/recover가 있지만 이런 "시작할 수 없음" 상황엔 잘 안 쓰고,
-	// 이렇게 명시적으로 에러를 확인하고 종료하는 편이다.
+	// 환경변수를 읽어 서버 설정을 준비한다.
 	cfg, err := config.Load()
 	if err != nil {
 		slog.Error("config load failed", "error", err)
 		os.Exit(1)
 	}
 
-	// &http.Server{...}는 struct를 만들면서 바로 그 주소를 가져오는
-	// 문법이다 (composite literal + &). 필드 이름을 지정해서 채우므로
-	// 순서는 상관없고, 지정하지 않은 필드는 zero value로 남는다.
-	// Handler에 http.NewServeMux()를 그냥 빈 채로 넣었는데, 실제 라우트
-	// (/api/v1/health 등)는 다음 TODO 항목에서 등록할 예정이다.
+	// JSON 형식의 애플리케이션 로그를 사용한다.
+	logger := logging.New(cfg.LogLevel)
+	slog.SetDefault(logger)
+
+	// API 라우터와 시간 제한을 포함한 HTTP 서버를 만든다.
 	srv := &http.Server{
 		Addr:         cfg.HTTPAddr,
-		Handler:      http.NewServeMux(),
+		Handler:      api.New(logger),
 		ReadTimeout:  cfg.ReadTimeout,
 		WriteTimeout: cfg.WriteTimeout,
 	}
 
-	slog.Info("api starting", "addr", cfg.HTTPAddr)
+	// Ctrl+C(SIGINT) 또는 SIGTERM을 받으면 ctx.Done()이 준비된다.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
-	// ListenAndServe는 서버가 떠 있는 동안 계속 블로킹되다가, 서버가
-	// 멈추면 에러를 반환한다. 정상적으로 Shutdown()이 호출돼서 멈춘
-	// 경우에도 http.ErrServerClosed라는 "성공을 뜻하는 에러"를 돌려주기
-	// 때문에, 그 값과 비교해서 진짜 실패인지 걸러낸다. (지금은 아직
-	// graceful shutdown을 안 붙여서 이 분기가 실제로 타지는 않는다.)
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		slog.Error("api server failed", "error", err)
-		os.Exit(1)
+	// 서버 실행 결과를 메인 고루틴으로 전달할 채널이다.
+	serveErr := make(chan error, 1)
+	go func() {
+		logger.Info("api starting", "addr", cfg.HTTPAddr)
+		// ListenAndServe는 서버가 멈출 때까지 실행된 뒤 error를 반환한다.
+		serveErr <- srv.ListenAndServe()
+	}()
+
+	// 서버 오류 또는 종료 신호 중 먼저 발생한 이벤트를 처리한다.
+	select {
+	case err := <-serveErr:
+		// Shutdown으로 인한 ErrServerClosed는 정상 종료로 취급한다.
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("api server failed", "error", err)
+			os.Exit(1)
+		}
+	case <-ctx.Done():
+		logger.Info("api shutting down")
+		// 새 요청은 받지 않고, 진행 중인 요청이 끝날 때까지 제한 시간만 기다린다.
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			logger.Error("api shutdown failed", "error", err)
+			os.Exit(1)
+		}
 	}
 }

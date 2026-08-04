@@ -2,29 +2,36 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"minisiem/internal/platform/config"
+	"minisiem/internal/platform/logging"
 )
 
 func main() {
+	// 환경변수를 읽어 워커 설정을 준비한다.
 	cfg, err := config.Load()
 	if err != nil {
 		slog.Error("config load failed", "error", err)
 		os.Exit(1)
 	}
 
-	// 아직 규칙 스케줄러(M3)가 없어서, config가 실제로 로드됐다는 걸
-	// 확인하는 겸 DSN을 로그로 찍어준다.
-	slog.Info("worker starting", "clickhouse_dsn", cfg.ClickHouseDSN, "postgres_dsn", cfg.PostgresDSN)
+	logger := logging.New(cfg.LogLevel)
+	slog.SetDefault(logger)
 
-	// select{} 안에 아무 case도 없으면 그 goroutine은 영원히 깨어나지
-	// 않는다. Go에서 "이 goroutine을 여기서 무한정 멈춰 세운다"는 관용구다.
-	// docker-compose 상에서 worker 컨테이너가 바로 종료돼버리지 않게
-	// 막아주는 임시 자리이며, 실제 스케줄 루프가 생기면 지워질 코드다.
-	//
-	// ponytail: rule scheduler not implemented yet (M3), block so the
-	// container stays up until then.
-	select {}
+	// 현재는 규칙 스케줄러가 없어, 설정이 로드됐는지만 로그로 확인한다.
+	logger.Info("worker starting", "clickhouse_dsn", cfg.ClickHouseDSN, "postgres_dsn", cfg.PostgresDSN)
+
+	// Ctrl+C(SIGINT) 또는 SIGTERM을 받으면 ctx.Done()이 준비된다.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// main이 끝날 때 신호 감지를 정리한다.
+	defer stop()
+	// 종료 신호가 올 때까지 대기한다.
+	<-ctx.Done()
+
+	logger.Info("worker stopping")
 }
