@@ -109,6 +109,44 @@ jobs:
           jq -e '. == {status: "ok", components: {api: "ok", clickhouse: "ok", postgres: "ok"}}' <<<"$body"
           curl -fsS --max-time 5 http://127.0.0.1:8080/ | grep -q '<title>MiniSIEM</title>'
           curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:8080/assets/js/app.js
+      - name: 이벤트 수집과 재시도 확인
+        run: |
+          url=http://127.0.0.1:8080/api/v1/events
+          query() {
+            docker compose exec -T clickhouse sh -c \
+              'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" -d minisiem -q "$1"' sh "$1"
+          }
+          counts() { query "SELECT (SELECT count() FROM events), (SELECT sum(events) FROM events_per_minute) FORMAT CSV"; }
+          event() {
+            printf '{"timestamp":"%s","source_type":"auth","source":"smoke","severity":1,"message":"m","attributes":%s}\n' \
+              "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1"
+          }
+          send() { curl -sS --max-time 15 -H 'Content-Type: application/x-ndjson' "$@" "$url/bulk"; }
+
+          { event '{}'; event '{}'; echo '{}'; } > bulk.ndjson
+          send -H 'Idempotency-Key: smoke' --data-binary @bulk.ndjson | tee first.json
+          jq -e '.accepted == 2 and .rejected == 1 and .duplicates == 0' first.json
+          send -H 'Idempotency-Key: smoke' --data-binary @bulk.ndjson | tee second.json
+          jq -e '.accepted == 2 and .rejected == 1 and .duplicates == 2' second.json
+          [ "$(counts)" = "2,2" ]
+          [ "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Content-Type: text/plain' --data-binary @bulk.ndjson "$url/bulk")" = 415 ]
+
+          # 메모리를 많이 쓰는 이벤트와 정상 이벤트를 함께 보낸다. 둘 다 모두 저장되어야 한다.
+          # 배열 안에 키가 서로 다른 객체를 섞어 ClickHouse가 메모리를 많이 쓰고 파일을 많이 열게 한다.
+          # Compose의 nofile 한도가 낮으면 503이 나온다.
+          event "{\"m\":[$(awk 'BEGIN{for(i=0;i<9000;i++) printf "%s%d,\"a\",[%d],{\"k%d\":1}", (i?",":""), i, i, i}')]}" > heavy.ndjson
+          event '{}' > normal.ndjson
+          for round in $(seq 10); do
+            for name in heavy heavy heavy normal; do
+              send -o /dev/null -w "$name %{http_code}\n" --data-binary "@$name.ndjson" &
+            done
+            wait
+          done > mixed.txt
+          sort mixed.txt | uniq -c
+          stored=$(query "SELECT count() - 2 FROM events")
+          echo "stored=$stored"
+          [ "$(grep -cE '^(normal|heavy) 200$' mixed.txt)" -eq 40 ] || { echo "200이 아닌 응답이 있음"; exit 1; }
+          [ "$stored" -ge "$(grep -c ' 200$' mixed.txt)" ]
       - name: 재실행 확인
         run: |
           started() { docker inspect -f '{{.State.StartedAt}}' "$(docker compose ps -aq migrate)"; }
@@ -148,6 +186,11 @@ jobs:
           wait_health 200 ok ok
           docker compose stop clickhouse
           wait_health 503 unavailable ok
+          code=$(curl -sS --max-time 10 -o store.json -w '%{http_code}' -H 'Content-Type: application/x-ndjson' \
+            -H 'Idempotency-Key: smoke' --data-binary @bulk.ndjson http://127.0.0.1:8080/api/v1/events/bulk)
+          echo "$code $(cat store.json)"
+          [ "$code" = 503 ]
+          jq -e '.details.stored == 0 and .request_id != ""' store.json
           docker compose start clickhouse
           wait_health 200 ok ok
       - name: 비밀번호 불일치의 원인 로그 확인

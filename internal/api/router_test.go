@@ -166,7 +166,7 @@ func TestSharedPing(t *testing.T) {
 
 func TestRoutes(t *testing.T) {
 	up := pingFunc(func(context.Context) error { return nil })
-	handler := New(slog.New(slog.DiscardHandler), up, up)
+	handler := New(slog.New(slog.DiscardHandler), up, up, nil)
 
 	for _, path := range []string{"/", "/api/v1/health"} {
 		rec := httptest.NewRecorder()

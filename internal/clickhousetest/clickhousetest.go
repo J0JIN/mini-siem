@@ -3,8 +3,9 @@ package clickhousetest
 
 import (
 	"context"
-	"fmt"
+	"crypto/rand"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,7 +39,8 @@ func Open(t *testing.T) driver.Conn {
 	}
 
 	admin := open("")
-	name := fmt.Sprintf("minisiem_test_%d", time.Now().UnixNano())
+	// 패키지마다 다른 프로세스로 동시에 돌아 시각만으로는 이름이 겹친다.
+	name := "minisiem_test_" + strings.ToLower(rand.Text())
 	Exec(t, t.Context(), admin, "CREATE DATABASE "+name)
 	t.Cleanup(func() {
 		// t.Context()는 Cleanup 전에 취소된다.

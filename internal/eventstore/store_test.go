@@ -121,6 +121,42 @@ func TestInsert(t *testing.T) {
 	}
 }
 
+// 이미 저장된 이벤트와 요청 안에서 반복된 이벤트를 빼고, 정렬 키로 좁힌 범위만 읽는다.
+func TestWithoutDuplicates(t *testing.T) {
+	store, conn, ctx := openStore(t)
+	withID := func(n int) event.Event {
+		return parse(t, fmt.Sprintf(`"id":"00000000-0000-4000-8000-%012d"`, n))
+	}
+	saved := []event.Event{withID(1), withID(2)}
+	if _, err := store.Insert(ctx, saved); err != nil {
+		t.Fatal(err)
+	}
+	// 대량의 다른 이벤트. 하루 뒤라 확인할 때 읽지 않아야 한다.
+	const others = 200_000
+	clickhousetest.Exec(t, ctx, conn, fmt.Sprintf(`INSERT INTO events (id, tenant_id, timestamp, source_type)
+		SELECT generateUUIDv4(), 'default', now64(3) + INTERVAL 1 DAY + toIntervalSecond(number %% 3600), 'auth' FROM numbers(%d)`, others))
+
+	moved, retyped := saved[0], saved[0]
+	moved.Timestamp = moved.Timestamp.Add(time.Millisecond)
+	retyped.SourceType = "network"
+	random := saved[1]
+	random.StableID = false
+	queryID := fmt.Sprintf("minisiem-test-duplicates-%d", time.Now().UnixNano())
+	fresh := []event.Event{withID(3), moved, retyped, random}
+	got, err := store.WithoutDuplicates(clickhouse.Context(ctx, clickhouse.WithQueryID(queryID)),
+		[]event.Event{saved[1], fresh[0], moved, saved[0], fresh[0], retyped, random})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, w := fmt.Sprint(got), fmt.Sprint(fresh); g != w {
+		t.Errorf("WithoutDuplicates =\n%s\nwant\n%s", g, w)
+	}
+	clickhousetest.Exec(t, ctx, conn, "SYSTEM FLUSH LOGS query_log")
+	if read := count(t, ctx, conn, "SELECT read_rows FROM system.query_log WHERE type = 'QueryFinish' AND query_id = ?", queryID); read > others/10 {
+		t.Errorf("읽은 행 = %d", read)
+	}
+}
+
 // 뒤쪽 batch가 실패하면 앞쪽 batch의 건수와 오류를 함께 반환한다.
 func TestInsertPartial(t *testing.T) {
 	store, conn, ctx := openStore(t)
@@ -275,6 +311,7 @@ func TestSafeError(t *testing.T) {
 		{&clickhouse.Exception{Code: 117, Message: secret}, ErrRejected.Error()},
 		{fmt.Errorf("send: %w", &clickhouse.Exception{Code: 252, Message: secret}), "clickhouse:252"},
 		{&net.OpError{Op: "dial", Err: errors.New(secret)}, "connect"},
+		{fmt.Errorf("%s: %w", secret, clickhouse.ErrAcquireConnTimeout), ErrPoolTimeout.Error()},
 	} {
 		got := safeError(t.Context(), tt.err)
 		var exception *clickhouse.Exception

@@ -133,7 +133,7 @@ func TestParseBulk(t *testing.T) {
 		"배열":     "[" + good + "," + bad + "," + good + "]",
 		"NDJSON": good + "\r\n\n" + bad + "\n" + good + "\n",
 	} {
-		events, rejected, err := ParseBulk([]byte(body), now)
+		events, rejected, err := ParseBulk([]byte(body), now, "")
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -143,7 +143,7 @@ func TestParseBulk(t *testing.T) {
 	}
 
 	// NDJSON의 깨진 줄은 그 줄만 거부한다.
-	if events, rejected, err := ParseBulk([]byte("{oops\n"+good), now); err != nil || len(events) != 1 || len(rejected) != 1 {
+	if events, rejected, err := ParseBulk([]byte("{oops\n"+good), now, ""); err != nil || len(events) != 1 || len(rejected) != 1 {
 		t.Errorf("깨진 줄: events = %d, rejected = %d, err = %v", len(events), len(rejected), err)
 	}
 
@@ -158,11 +158,11 @@ func TestParseBulk(t *testing.T) {
 		{"배열 개수 초과", "[" + strings.Repeat("1,", MaxBulkEvents) + "1]", ErrTooManyEvents},
 		{"NDJSON 개수 초과", strings.Repeat("1\n", MaxBulkEvents+1), ErrTooManyEvents},
 	} {
-		if _, _, err := ParseBulk([]byte(tt.body), now); !errors.Is(err, tt.want) {
+		if _, _, err := ParseBulk([]byte(tt.body), now, ""); !errors.Is(err, tt.want) {
 			t.Errorf("%s: err = %v, want %v", tt.name, err, tt.want)
 		}
 	}
-	if _, rejected, err := ParseBulk([]byte(strings.Repeat("1\n", MaxBulkEvents)), now); err != nil || len(rejected) != MaxBulkEvents {
+	if _, rejected, err := ParseBulk([]byte(strings.Repeat("1\n", MaxBulkEvents)), now, ""); err != nil || len(rejected) != MaxBulkEvents {
 		t.Errorf("최대 개수: rejected = %d, err = %v", len(rejected), err)
 	}
 }
@@ -311,7 +311,7 @@ func TestParseBulkBOM(t *testing.T) {
 		"배열":     "\ufeff [" + good + "]",
 		"NDJSON": "\ufeff" + good + "\n\ufeff\r\n\ufeff" + good,
 	} {
-		events, rejected, err := ParseBulk([]byte(body), now)
+		events, rejected, err := ParseBulk([]byte(body), now, "")
 		if err != nil || len(events) == 0 || len(rejected) != 0 {
 			t.Errorf("%s: events = %d, rejected = %v, err = %v", name, len(events), rejected, err)
 		}
@@ -320,7 +320,7 @@ func TestParseBulkBOM(t *testing.T) {
 	if err != nil || string(ev.Raw) != good {
 		t.Errorf("단건: Raw = %q, err = %v", ev.Raw, err)
 	}
-	if _, _, err := ParseBulk([]byte("\ufeff"), now); !errors.Is(err, ErrEmptyBulk) {
+	if _, _, err := ParseBulk([]byte("\ufeff"), now, ""); !errors.Is(err, ErrEmptyBulk) {
 		t.Errorf("BOM만 있는 본문: err = %v", err)
 	}
 }
@@ -338,7 +338,7 @@ func TestParseBulkIsolatesInvalidEvent(t *testing.T) {
 		good,
 	}
 	want := []string{"1:attributes", "2:severity", "4:attributes", "5:"}
-	events, rejected, err := ParseBulk([]byte("["+strings.Join(items, ",")+"]"), now)
+	events, rejected, err := ParseBulk([]byte("["+strings.Join(items, ",")+"]"), now, "")
 	var got []string
 	for _, r := range rejected {
 		for _, f := range r.Errors {
@@ -347,5 +347,42 @@ func TestParseBulkIsolatesInvalidEvent(t *testing.T) {
 	}
 	if err != nil || len(events) != 3 || !slices.Equal(got, want) {
 		t.Errorf("events = %d, rejected = %q, want %q, err = %v", len(events), got, want, err)
+	}
+}
+
+// 재시도하면 같은 id를 만들고, 키나 순번이나 원문이 다르면 다른 id를 만들어야 한다.
+func TestParseKeyed(t *testing.T) {
+	const id = "0a0b0c0d-0000-4000-8000-000000000001"
+	data, other := sample(t, nil), sample(t, map[string]any{"message": "other"})
+	parse := func(data []byte, key string, index int) Event {
+		t.Helper()
+		ev, err := ParseKeyed(data, now.Add(time.Duration(index)), key, index)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ev
+	}
+	first := parse(data, "key", 1)
+	if again := parse(data, "key", 1); again.ID != first.ID || !uuidPattern.MatchString(first.ID) || !first.StableID {
+		t.Errorf("재시도의 id = %s, 처음 %s (stable %v)", again.ID, first.ID, first.StableID)
+	}
+	for name, ev := range map[string]Event{
+		"다른 키": parse(data, "key2", 1), "다른 순번": parse(data, "key", 2), "다른 원문": parse(other, "key", 1),
+	} {
+		if ev.ID == first.ID {
+			t.Errorf("%s인데 id가 같다", name)
+		}
+	}
+	if a, b := parse(data, "", 0), parse(data, "", 0); a.ID == b.ID || a.StableID {
+		t.Errorf("키가 없는 이벤트의 id = %s, %s (stable %v)", a.ID, b.ID, a.StableID)
+	}
+	if ev := parse(sample(t, map[string]any{"id": id}), "key", 1); ev.ID != id || !ev.StableID {
+		t.Errorf("클라이언트가 준 id = %s (stable %v)", ev.ID, ev.StableID)
+	}
+
+	// 거부된 이벤트가 앞에 있어도 순번은 요청 안의 위치다.
+	events, _, err := ParseBulk(slices.Concat([]byte("{}\n"), data, []byte("\n"), data), now, "key")
+	if err != nil || len(events) != 2 || events[0].ID != first.ID || events[1].ID == first.ID {
+		t.Errorf("ParseBulk = %v, %v", events, err)
 	}
 }
