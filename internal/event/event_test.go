@@ -309,7 +309,7 @@ func TestParseBulkBOM(t *testing.T) {
 	good := string(sample(t, nil))
 	for name, body := range map[string]string{
 		"배열":     "\ufeff [" + good + "]",
-		"NDJSON": "\ufeff" + good + "\n\ufeff" + good,
+		"NDJSON": "\ufeff" + good + "\n\ufeff\r\n\ufeff" + good,
 	} {
 		events, rejected, err := ParseBulk([]byte(body), now)
 		if err != nil || len(events) == 0 || len(rejected) != 0 {

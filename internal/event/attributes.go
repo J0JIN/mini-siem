@@ -20,6 +20,8 @@ var (
 const minPathBytes = 256 << 10
 
 // checkAttributes는 ClickHouse JSON 컬럼이 거부하는 객체를 찾는다. 통과시키면 insert batch 전체가 실패한다.
+// 날짜형 문자열은 검사하지 않는다. input_format_try_infer_dates=0과 input_format_try_infer_datetimes=0으로
+// insert한다고 전제하며, 추론을 켜면 일부 문자열이 batch를 실패시키거나 다른 값으로 저장된다.
 // data는 깊이를 제한한 유효한 JSON 객체여야 한다.
 func checkAttributes(data []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(data))

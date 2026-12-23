@@ -162,6 +162,11 @@ func TestAttributesBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// checkAttributes가 전제하는 insert 설정이다.
+	ctx = clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
+		"input_format_try_infer_dates": 0, "input_format_try_infer_datetimes": 0,
+	}))
+
 	now := time.Now()
 	parse := func(attributes string) (event.Event, error) {
 		return event.Parse(fmt.Appendf(nil, `{"timestamp":%q,"source_type":"test","source":"test","severity":1,"message":"m","attributes":%s}`,
@@ -183,19 +188,25 @@ func TestAttributesBoundary(t *testing.T) {
 	}
 	expanded.WriteString("}}")
 
-	accepted := []string{
+	// 날짜로 추론하면 저장에 실패하거나 다른 값으로 바뀌는 문자열. 저장한 뒤 원문과 비교한다.
+	dates := []string{
+		`{"a":["2026-02-30","2026-01-01 00:00:00"]}`, `{"a":["2026-01/01","2026-01-01 00:00:00"]}`,
+		`{"a":[["2025-02-29"],["2026-01-01 00:00:00.5"]]}`,
+		`{"a":"2026-02-30"}`, `{"a":"2026-01-01T09:00:00+09:00"}`, `{"a":"1900-01-01"}`,
+	}
+	accepted := append(slices.Clone(dates),
 		`{}`, `{"":1}`, `{"a":1,"A":2}`, `{"a":1,"a.b":2}`, `{"a":{"b":2},"a.b":null}`, `{"a.b":1,"a":{"b":{}}}`,
 		`{"a":[{"x":1},{"x":2}]}`, `{"a":[1,"b",null,true,{"c":1},[2]]}`,
 		`{"a":18446744073709551615,"b":-9223372036854775808,"c":-0}`, `{"a":[18446744073709551615,-1,1.5]}`,
-		`{"a":1.7976931348623157e308,"b":1e-400,"c":18446744073709551616.0}`, `{"a":0.` + strings.Repeat("9", 1000) + `}`,
+		`{"a":1.7976931348623157e308,"b":1e-400,"c":18446744073709551616.0}`, `{"a":0.`+strings.Repeat("9", 1000)+`}`,
 		`{"a":[18446744073709551615,-1]}`, `{"a":[{"b":-1},{"b":18446744073709551615}]}`,
 		`{"a":[{"b":[-1,1]},{"b":[18446744073709551615]}]}`, `{"a":[[-1,1],["x"]],"b":[[1,2],[1.5]]}`,
 		`{"a":"9999-12-31 23:59:59"}`, `{"a":["2026-01-01","9999-12-31 23:59:59","x"]}`,
 		`{"\u0000":"\u0000"}`, `{"a":"\ud83d\ude00","b":"\\ud800"}`, `{"a":"0000-00-00","b":["2026-01-31","x"]}`,
-		strings.Repeat(`{"a":`, 31) + "1" + strings.Repeat("}", 31),
-		`{"a":` + strings.Repeat("[", 30) + "1" + strings.Repeat("]", 30) + "}",
+		strings.Repeat(`{"a":`, 31)+"1"+strings.Repeat("}", 31),
+		`{"a":`+strings.Repeat("[", 30)+"1"+strings.Repeat("]", 30)+"}",
 		expanded.String(),
-	}
+	)
 	events := make([]event.Event, len(accepted))
 	for i, attributes := range accepted {
 		var err error
@@ -209,6 +220,16 @@ func TestAttributesBoundary(t *testing.T) {
 	stored := uint64(len(accepted))
 	if got := count("SELECT count() FROM events"); got != stored {
 		t.Fatalf("events = %d, want %d", got, stored)
+	}
+	for i, want := range dates {
+		var got string
+		if err := conn.QueryRow(ctx, "SELECT toString(attributes) FROM events WHERE id = ?", events[i].ID).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		// ClickHouse는 JSON을 출력할 때 /를 escape한다.
+		if got = strings.ReplaceAll(got, `\/`, "/"); got != want {
+			t.Errorf("attributes = %s, want %s", got, want)
+		}
 	}
 
 	for _, attributes := range []string{

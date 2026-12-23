@@ -70,7 +70,7 @@ func split(body []byte) ([][]byte, error) {
 		}
 	} else {
 		for line := range bytes.Lines(body) {
-			if line = bytes.TrimSpace(line); len(line) == 0 {
+			if line = trim(line); len(line) == 0 {
 				continue
 			}
 			if len(items) == MaxBulkEvents {
