@@ -136,12 +136,19 @@ jobs:
           event "{\"m\":[$(awk 'BEGIN{for(i=0;i<9000;i++) printf "%s%d,\"a\",[%d],{\"k%d\":1}", (i?",":""), i, i, i}')]}" > heavy.ndjson
           wc -c heavy.ndjson
           event '{}' > normal.ndjson
+          ch() { docker compose exec -T clickhouse sh -c "$1"; }
+          ch 'cat /proc/1/limits; cat /proc/sys/fs/file-max /proc/sys/fs/file-nr; df -h /var/lib/clickhouse; df -i /var/lib/clickhouse'
+          ch 'while sleep 0.2; do ls /proc/1/fd | wc -l; done' > fds.txt & sampler=$!
           for round in $(seq 10); do
             for name in heavy heavy heavy normal; do
               send -o /dev/null -w "$name %{http_code}\n" --data-binary "@$name.ndjson" &
             done
-            wait
+            wait $(jobs -p | grep -vx "$sampler")
           done > mixed.txt
+          kill $sampler || true
+          echo "최대 fd $(sort -n fds.txt | tail -1)"
+          ch 'df -h /var/lib/clickhouse; df -i /var/lib/clickhouse'
+          ch 'grep -E "Code: 76|errno" /var/log/clickhouse-server/clickhouse-server.err.log | cut -c1-900 | tail -8' || true
           sort mixed.txt | uniq -c
           query "SYSTEM FLUSH LOGS asynchronous_insert_log, query_log"
           query "SELECT uniqExact(l.query_id) AS requests, min(l.bytes) AS smallest, max(q.memory_usage) AS memory, any(l.status) AS status, any(q.exception_code) AS code
@@ -152,10 +159,11 @@ jobs:
             FROM system.query_log WHERE type != 'QueryStart' AND query_kind = 'Insert' AND has(tables, 'minisiem.events')
             GROUP BY code, memory_usage > 100000000 ORDER BY memory DESC FORMAT PrettyCompact"
           docker compose logs --no-color api | grep 'event store failed' || true
+          query "SELECT substring(exception, 1, 900) FROM system.query_log WHERE exception_code = 76 LIMIT 4"
           stored=$(query "SELECT count() - 2 FROM events")
           echo "stored=$stored"
           [ "$(wc -l < mixed.txt)" -eq 40 ]
-          if grep -qvE ' (200|503)$' mixed.txt; then echo "예상하지 못한 응답"; exit 1; fi
+          if grep -qvE '^(normal 200|heavy (200|503))$' mixed.txt; then echo "예상하지 못한 응답"; exit 1; fi
           [ "$stored" -ge "$(grep -c ' 200$' mixed.txt)" ]
       - name: 재실행 확인
         run: |
