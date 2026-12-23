@@ -2,11 +2,12 @@ package search
 
 import (
 	"errors"
-	"fmt"
 	"net/netip"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Scope는 모든 조회에 반드시 붙는 조건이다. 시간 범위는 From을 포함하고 To를 포함하지 않으며, 밀리초 아래는 버린다.
@@ -77,6 +78,8 @@ func Compile(q Query, scope Scope) (Statement, error) {
 }
 
 // CompileFilter는 같은 조건으로 전체 건수나 히스토그램을 구할 때 WHERE 뒤에 넣을 식을 만든다.
+// hasAllTokens가 대소문자를 무시하는 것은 text index의 전처리가 적용될 때뿐이다. 그래서 이 식은 WHERE에서만 쓰고
+// use_skip_indexes를 끄지 않아야 한다. 끄면 failed로 Failed를 찾지 못한다. Compile의 SQL도 같다.
 func CompileFilter(filter []Condition, scope Scope) (Statement, error) {
 	c := compiler{params: map[string]string{}}
 	where, err := c.where(filter, scope)
@@ -221,15 +224,37 @@ func (c *compiler) condition(cond Condition) (string, error) {
 
 // text는 message에서 단어나 문구를 찾는다. 대소문자는 ASCII에서만 무시한다.
 func (c *compiler) text(text string) string {
-	p := c.bind("String", text)
 	// text index로 모든 단어가 든 행만 남긴다. 인덱스의 전처리가 적용되도록 message를 그대로 넘긴다.
-	expr := "hasAllTokens(message, " + p + ")"
+	expr := "hasAllTokens(message, " + c.bind("String", text) + ")"
 	if !strings.ContainsFunc(text, func(r rune) bool { return !isTokenRune(r) }) {
-		return expr // 단어 하나면 이것으로 정확하다.
+		return expr // 단어 하나는 토큰 비교로 충분하다. 대소문자 무시는 CompileFilter에 적은 전제에 의존한다.
 	}
-	// hasPhrase는 10.0.0.1이 10.0.0.12에 걸리지 않게 단어 경계를, position은 단어 사이의 문자를 확인한다.
-	// hasPhrase는 인덱스를 쓰지 않을 때 전처리를 적용하지 않으므로 직접 소문자로 바꾼다.
-	return fmt.Sprintf("%s AND hasPhrase(lower(message), lower(%s)) AND positionCaseInsensitive(message, %s) > 0", expr, p, p)
+	return expr + " AND match(lower(message), " + c.bind("String", phrasePattern(text)) + ")"
+}
+
+// phrasePattern은 소문자로 바꾼 message에서 문구를 찾는 RE2 정규식이다.
+// 문구와 단어 경계를 따로 검사하면 서로 다른 위치에서 맞아도 통과하므로 정규식 하나로 확인한다.
+func phrasePattern(text string) string {
+	const separator = `[^0-9a-z\x{80}-\x{10FFFF}]`
+	// ClickHouse는 정규식을 NUL까지만 분석해 뒤쪽을 무시할 수 있으므로 이스케이프한다.
+	pattern := strings.ReplaceAll(regexp.QuoteMeta(lowerASCII(text)), "\x00", `\x00`)
+	if r, _ := utf8.DecodeRuneInString(text); isTokenRune(r) {
+		pattern = "(^|" + separator + ")" + pattern
+	}
+	if r, _ := utf8.DecodeLastRuneInString(text); isTokenRune(r) {
+		pattern += "($|" + separator + ")"
+	}
+	return pattern
+}
+
+// lowerASCII는 ClickHouse의 lower처럼 ASCII 문자만 바꾼다.
+func lowerASCII(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			r += 'a' - 'A'
+		}
+		return r
+	}, s)
 }
 
 // storableTime은 DateTime64(3)의 범위를 확인한다. 범위를 벗어난 값은 오류 없이 다른 시각이 된다.

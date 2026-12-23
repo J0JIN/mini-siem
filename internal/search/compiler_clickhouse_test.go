@@ -19,7 +19,10 @@ var testScope = Scope{
 const (
 	scopeSQL  = "tenant_id = {p0:String} AND timestamp >= {p1:DateTime64(3, 'UTC')} AND timestamp < {p2:DateTime64(3, 'UTC')}"
 	attrSQL   = "ifNull(CAST(getSubcolumn(attributes, {p3:String}), 'Nullable(String)'), '')"
-	phraseSQL = "hasAllTokens(message, {p3:String}) AND hasPhrase(lower(message), lower({p3:String})) AND positionCaseInsensitive(message, {p3:String}) > 0"
+	phraseSQL = "hasAllTokens(message, {p3:String}) AND match(lower(message), {p4:String})"
+	// 단어 경계
+	before = `(^|[^0-9a-z\x{80}-\x{10FFFF}])`
+	after  = `($|[^0-9a-z\x{80}-\x{10FFFF}])`
 )
 
 func mustParse(t testing.TB, input string) Query {
@@ -52,8 +55,8 @@ func TestCompile(t *testing.T) {
 		{"", list + newest + "{p3:UInt64}", []string{"100"}},
 		{`source_type=auth severity>=3 "failed password"`,
 			list + " AND source_type = {p3:String} AND severity >= {p4:UInt8} AND " +
-				strings.ReplaceAll(phraseSQL, "p3", "p5") + newest + "{p6:UInt64}",
-			[]string{"auth", "3", "failed password", "100"}},
+				strings.NewReplacer("p3", "p5", "p4", "p6").Replace(phraseSQL) + newest + "{p7:UInt64}",
+			[]string{"auth", "3", "failed password", before + "failed password" + after, "100"}},
 		{"src_ip=10.0.0.8 action=failure",
 			list + " AND src_ip = {p3:IPv6} AND action = {p4:String}" + newest + "{p5:UInt64}",
 			[]string{"::ffff:10.0.0.8", "failure", "100"}},
@@ -90,8 +93,10 @@ func TestCompileFilter(t *testing.T) {
 	}{
 		{"Failed", "hasAllTokens(message, {p3:String})", []string{"Failed"}},
 		{"로그인", "hasAllTokens(message, {p3:String})", []string{"로그인"}},
-		{"10.0.0.1", phraseSQL, []string{"10.0.0.1"}},
-		{`"실패 "`, phraseSQL, []string{"실패 "}},
+		{"10.0.0.1", phraseSQL, []string{"10.0.0.1", before + `10\.0\.0\.1` + after}},
+		{`"실패 "`, phraseSQL, []string{"실패 ", before + "실패 "}},
+		{`"[É] RAN"`, phraseSQL, []string{"[É] RAN", `\[É\] ran` + after}},
+		{"\"-a\x00B-\"", phraseSQL, []string{"-a\x00B-", `-a\x00b-`}},
 		{`message="Failed login"`, "message = {p3:String}", []string{"Failed login"}},
 		{"username!=root", "username != {p3:String}", []string{"root"}},
 		{`username=""`, "username = {p3:String}", []string{""}},
@@ -226,7 +231,7 @@ var (
 	// 컴파일러가 쓰는 단어의 전부다. 문자열 상수는 CAST의 타입과 빈 문자열뿐이다.
 	allowedSQL = regexp.MustCompile(`^(?:'Nullable\(String\)'|''|[ (),]|!=|>=|<=|[=<>]|\b0\b|\b(?:` +
 		`SELECT|AS|FROM|events|WHERE|AND|OR|NOT|IS|NULL|GROUP|ORDER|BY|ASC|DESC|LIMIT|key|count|` +
-		`hasAllTokens|hasPhrase|lower|positionCaseInsensitive|has|empty|ifNull|CAST|getSubcolumn|tenant_id|` +
+		`hasAllTokens|match|lower|has|empty|ifNull|CAST|getSubcolumn|tenant_id|` +
 		strings.ReplaceAll(fieldNames, ", ", "|") + `)\b)*$`)
 )
 
@@ -259,8 +264,7 @@ func FuzzParseAndCompile(f *testing.F) {
 		if err != nil {
 			t.Fatalf("Compile(%q): %v", input, err)
 		}
-		if !strings.Contains(got.SQL, " FROM events WHERE "+scopeSQL) && q.Stats == nil ||
-			!strings.Contains(got.SQL, "tenant_id = {p") || got.Params["p0"] != "default" {
+		if !strings.Contains(got.SQL, " FROM events WHERE "+scopeSQL) || got.Params["p0"] != "default" {
 			t.Fatalf("Compile(%q) lost the scope: %s", input, got.SQL)
 		}
 		used := map[string]bool{}

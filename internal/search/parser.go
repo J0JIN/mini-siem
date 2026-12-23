@@ -71,7 +71,7 @@ var (
 			{Name: "String", Pattern: `"(\\[\s\S]|[^"\\])*"`},
 			{Name: "Op", Pattern: `!=|>=|<=|=|>|<`},
 			{Name: "Pipe", Pattern: `\|`},
-			{Name: "Word", Pattern: "[^\\s\\p{Z}\\p{Cc}\"“”‘’'`=!<>|()\\[\\]{}*?^~\\\\;,]+"},
+			{Name: "Word", Pattern: "[^\\s\\p{Z}\\p{Cc}\\p{Cf}\"“”‘’'`=!<>|()\\[\\]{}*?^~\\\\;,]+"},
 			{Name: "Illegal", Pattern: `[\s\S]`},
 		})),
 		participle.Elide("Space"),
@@ -240,6 +240,10 @@ func parseCondition(t rawTerm) (Condition, error) {
 	op := Op(t.Op.Value)
 	if op != OpEqual && op != OpNotEqual && !field.kind().ranged() {
 		return Condition{}, errorAt(word(*t.Op), "this field only supports = and !=")
+	}
+	// "username= AND host=x"처럼 값을 빠뜨린 식이 다른 뜻으로 실행되지 않게 한다.
+	if slices.Contains([]string{"AND", "OR", "NOT"}, strings.ToUpper(t.Value.Value)) {
+		return Condition{}, errorAt(*t.Value, "a value is expected; use double quotes if the value is the word AND, OR or NOT")
 	}
 	value, err := parseValue(field.kind(), *t.Value)
 	return Condition{field, op, value}, err
