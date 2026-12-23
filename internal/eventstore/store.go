@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
 	"time"
 
@@ -13,6 +12,7 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 
 	"minisiem/internal/event"
+	"minisiem/internal/platform/database"
 )
 
 const (
@@ -119,19 +119,9 @@ func safeError(ctx context.Context, err error) error {
 		return ErrRejected
 	}
 	var exception *clickhouse.Exception
-	if errors.As(err, &exception) {
-		// INCORRECT_DATA. JSON 컬럼이 값을 거부할 때의 코드이며, 읽는 단계에서 실패하므로 저장된 행이 없다.
-		if exception.Code == 117 {
-			return ErrRejected
-		}
-		return fmt.Errorf("clickhouse:%d", exception.Code)
+	// INCORRECT_DATA. JSON 컬럼이 값을 거부할 때의 코드이며, 읽는 단계에서 실패하므로 저장된 행이 없다.
+	if errors.As(err, &exception) && exception.Code == 117 {
+		return ErrRejected
 	}
-	var netErr net.Error
-	switch {
-	case errors.Is(err, clickhouse.ErrAcquireConnTimeout):
-		return errors.New("connection pool timeout")
-	case errors.As(err, &netErr) && netErr.Timeout():
-		return errors.New("timeout")
-	}
-	return errors.New("connect")
+	return errors.New(database.ErrorKind(err))
 }

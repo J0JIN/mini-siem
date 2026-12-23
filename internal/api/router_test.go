@@ -5,12 +5,16 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"minisiem/internal/platform/database"
 	"minisiem/internal/platform/httpserver"
 )
 
@@ -92,6 +96,68 @@ func TestHealthLogsCause(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 멈춘 ClickHouse에 health 요청이 몰려도 저장에 쓸 연결 자리가 남아야 한다.
+func TestHealthKeepsPoolAvailable(t *testing.T) {
+	// 연결은 맺어지지만 handshake에 응답하지 않는 서버
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	conn, err := database.OpenClickHouse("clickhouse://" + listener.Addr().String() + "/minisiem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	handler := healthHandler(slog.New(slog.DiscardHandler), map[string]Pinger{"clickhouse": conn}, 200*time.Millisecond)
+
+	var wg sync.WaitGroup
+	for range 2 * conn.Stats().MaxOpenConns {
+		wg.Go(func() {
+			rec := httptest.NewRecorder()
+			handler(rec, httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Errorf("status = %d, want 503", rec.Code)
+			}
+		})
+	}
+	wg.Wait()
+	// 응답은 끝났지만 드라이버는 DialTimeout까지 자리를 놓지 않는다.
+	if got := conn.Stats().Open; got != 1 {
+		t.Errorf("health가 쓰는 연결 = %d/%d, want 1", got, conn.Stats().MaxOpenConns)
+	}
+}
+
+// 먼저 온 요청이 끊겨도 같은 확인을 기다리던 요청은 결과를 받고, 다음 요청은 새로 확인한다.
+func TestSharedPing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls, result := 0, error(nil)
+		ping := &sharedPing{timeout: time.Minute, db: pingFunc(func(context.Context) error {
+			calls++
+			time.Sleep(time.Second)
+			return result
+		})}
+		first, cancel := context.WithCancel(t.Context())
+		firstErr, secondErr := make(chan error, 1), make(chan error, 1)
+		go func() { firstErr <- ping.Ping(first) }()
+		synctest.Wait()
+		go func() { secondErr <- ping.Ping(t.Context()) }()
+		synctest.Wait()
+		cancel()
+		if err := <-firstErr; !errors.Is(err, context.Canceled) {
+			t.Errorf("끊긴 요청의 err = %v", err)
+		}
+		if err := <-secondErr; err != nil || calls != 1 {
+			t.Errorf("기다리던 요청의 err = %v, 확인 %d번", err, calls)
+		}
+
+		result = errors.New("down")
+		if err := ping.Ping(t.Context()); err != result || calls != 2 {
+			t.Errorf("다음 요청의 err = %v, 확인 %d번", err, calls)
+		}
+	})
 }
 
 func TestRoutes(t *testing.T) {
