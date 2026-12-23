@@ -12,6 +12,7 @@ import (
 
 	"minisiem/internal/api"
 	"minisiem/internal/platform/config"
+	"minisiem/internal/platform/database"
 	"minisiem/internal/platform/logging"
 )
 
@@ -27,10 +28,24 @@ func main() {
 	logger := logging.New(cfg.LogLevel)
 	slog.SetDefault(logger)
 
+	// 풀만 만들고 접속은 하지 않는다. DB가 꺼져 있어도 API는 시작하고 health가 상태를 알린다.
+	clickhouse, err := database.OpenClickHouse(cfg.ClickHouseDSN)
+	if err != nil {
+		logger.Error("clickhouse setup failed", "error", err)
+		os.Exit(1)
+	}
+	defer clickhouse.Close()
+	postgres, err := database.OpenPostgres(context.Background(), cfg.PostgresDSN)
+	if err != nil {
+		logger.Error("postgres setup failed", "error", err)
+		os.Exit(1)
+	}
+	defer postgres.Close()
+
 	// API 라우터와 시간 제한을 포함한 HTTP 서버를 만든다.
 	srv := &http.Server{
 		Addr:         cfg.HTTPAddr,
-		Handler:      api.New(logger),
+		Handler:      api.New(logger, clickhouse, postgres),
 		ReadTimeout:  cfg.ReadTimeout,
 		WriteTimeout: cfg.WriteTimeout,
 	}

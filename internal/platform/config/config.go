@@ -23,7 +23,8 @@ func Load() (Config, error) {
 	var cfg Config
 	var err error
 
-	cfg.HTTPAddr = getString("HTTP_ADDR", ":8080")
+	// 인증이 없으므로 기본값은 루프백이다. 컨테이너는 HTTP_ADDR로 바꾼다.
+	cfg.HTTPAddr = getString("HTTP_ADDR", "127.0.0.1:8080")
 	cfg.ClickHouseDSN = getString("CLICKHOUSE_DSN", "clickhouse://localhost:9000/minisiem")
 	cfg.PostgresDSN = getString("POSTGRES_DSN", "postgres://localhost:5432/minisiem?sslmode=disable")
 	cfg.LogLevel = getString("LOG_LEVEL", "info")
