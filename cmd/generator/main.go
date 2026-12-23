@@ -18,8 +18,8 @@ import (
 	"minisiem/internal/event"
 )
 
-// API가 bulk 요청을 동시에 받는 한도다. 넘으면 429만 늘어난다.
-const maxConcurrency = 8
+// API가 동시에 저장하는 요청 수다. 넘으면 저장이 느릴 때 429를 연달아 받는 요청이 생겨 실행이 멈춘다.
+const maxConcurrency = 4
 
 func main() {
 	s, err := parseFlags(os.Args[1:], os.Stderr, time.Now())
@@ -39,9 +39,8 @@ func main() {
 	// 같은 이벤트를 다시 만들 때 필요한 값이다.
 	fmt.Printf("seed=%d count=%d end=%s range=%s\n", s.gen.seed, s.gen.count, s.gen.end.Format(time.RFC3339Nano), s.gen.span)
 	res := s.run(ctx)
-	report(os.Stdout, res)
-	// 중단되어 보내지 못한 이벤트가 있어도 성공으로 끝내지 않는다.
-	if res.accepted != s.gen.count {
+	report(os.Stdout, res, s.gen.count)
+	if !res.complete(s.gen.count) {
 		os.Exit(1)
 	}
 }
@@ -53,7 +52,7 @@ func parseFlags(args []string, output io.Writer, now time.Time) (sender, error) 
 	base := fs.String("url", "http://127.0.0.1:8080", "수집 API 주소")
 	fs.IntVar(&s.gen.count, "count", 1000, "보낼 이벤트 수")
 	fs.IntVar(&s.batch, "batch", 5000, fmt.Sprintf("요청 하나의 이벤트 수(1~%d)", event.MaxBulkEvents))
-	fs.IntVar(&s.concurrency, "concurrency", 4, fmt.Sprintf("동시 요청 수(1~%d). API는 4개까지 동시에 저장한다", maxConcurrency))
+	fs.IntVar(&s.concurrency, "concurrency", 4, fmt.Sprintf("동시 요청 수(1~%d)", maxConcurrency))
 	fs.IntVar(&s.rate, "rate", 0, "초당 이벤트 수. 0이면 제한하지 않는다")
 	fs.Uint64Var(&s.gen.seed, "seed", 1, "seed, count, end, range가 같으면 같은 이벤트를 만든다")
 	fs.TextVar(&s.gen.end, "end", now.UTC().Truncate(time.Millisecond), "가장 최근 이벤트의 시각(RFC 3339)")
@@ -77,7 +76,7 @@ func parseFlags(args []string, output io.Writer, now time.Time) (sender, error) 
 	case s.rate < 0:
 		return s, errors.New("-rate는 0 이상이어야 합니다")
 	case s.gen.span <= 0 || s.gen.end.Add(-s.gen.span).Before(now.Add(-event.Retention)):
-		return s, fmt.Errorf("-range는 0보다 크고, 시작 시각이 보관 기간(%s) 안이어야 합니다", event.Retention)
+		return s, fmt.Errorf("-range는 0보다 크고, 시작 시각이 보관 기간(%s)보다 최근이어야 합니다", event.Retention)
 	case s.gen.end.After(now.Add(24 * time.Hour)):
 		return s, errors.New("-end는 24시간 뒤보다 늦을 수 없습니다")
 	}
@@ -89,8 +88,12 @@ func parseFlags(args []string, output io.Writer, now time.Time) (sender, error) 
 	return s, nil
 }
 
-func report(w io.Writer, t stats) {
+// complete는 중단되어 보내지 못한 이벤트가 있어도 false다.
+func (t stats) complete(count int) bool { return t.accepted == count }
+
+func report(w io.Writer, t stats, count int) {
 	fmt.Fprintf(w, `보낸 이벤트       %d
+보내지 않음       %d
 accepted          %d
 rejected          %d
 duplicates        %d (accepted에 포함)
@@ -98,7 +101,7 @@ duplicates        %d (accepted에 포함)
 저장 확인 안 됨   %d
 걸린 시간         %s
 초당 저장 건수    %.0f
-`, t.sent, t.accepted, t.rejected, t.duplicates, t.retries, t.unconfirmed,
+`, t.sent, count-t.sent, t.accepted, t.rejected, t.duplicates, t.retries, t.unconfirmed,
 		t.elapsed.Round(time.Millisecond), float64(t.accepted)/t.elapsed.Seconds())
 	if t.rejection != nil {
 		fmt.Fprintf(w, "거부 이유의 예: %v\n", t.rejection.Errors)

@@ -151,21 +151,22 @@ func TestRetry(t *testing.T) {
 		want   stats
 		failed bool
 	}{
-		"성공":            {[]step{{200, "", ok}}, stats{accepted: 10}, false},
-		"429 뒤 성공":      {[]step{busy, busy, {200, "", ok}}, stats{accepted: 10, retries: 2, elapsed: 4 * time.Second}, false},
-		"일부 저장 뒤 재시도":   {[]step{partial, {200, "", `{"accepted":9,"rejected":1,"duplicates":4}`}}, stats{accepted: 9, rejected: 1, duplicates: 4, retries: 1, elapsed: 5 * time.Second}, false},
-		"연결 오류 뒤 성공":    {[]step{{}, {200, "", ok}}, stats{accepted: 10, retries: 1, elapsed: 5 * time.Second}, false},
-		"본문 시간 초과":      {[]step{{408, "", `{}`}, {200, "", ok}}, stats{accepted: 10, retries: 1, elapsed: 5 * time.Second}, false},
-		"429 상한":        {[]step{busy}, stats{unconfirmed: 10, retries: maxRetries, elapsed: 2 * maxRetries * time.Second}, true},
-		"연결 오류 상한":      {[]step{{}}, stats{unconfirmed: 10, retries: maxRetries, elapsed: 5 * maxRetries * time.Second}, true},
-		"일부만 저장되고 실패":   {[]step{partial, busy}, stats{accepted: 4, rejected: 1, unconfirmed: 5, retries: maxRetries, elapsed: (5 + 2*(maxRetries-1)) * time.Second}, true},
-		"모두 거부":         {[]step{{400, "", `{"code":"all_events_rejected","details":{"accepted":0,"rejected":10,"errors":[{"index":0}]}}`}}, stats{rejected: 10}, false},
-		"400":           {[]step{{400, "", `{"code":"malformed_request","details":{}}`}}, stats{unconfirmed: 10}, true},
-		"413":           {[]step{{413, "", `{"code":"body_too_large","details":{"max_bytes":1}}`}}, stats{unconfirmed: 10}, true},
-		"415":           {[]step{{415, "", `{"code":"unsupported_media_type","details":{}}`}}, stats{unconfirmed: 10}, true},
-		"422":           {[]step{{422, "", `{"code":"storage_rejected","details":{"stored":3,"duplicates":0,"rejected":0,"retry":"no"}}`}}, stats{accepted: 3, unconfirmed: 7}, true},
-		"다른 서버의 200":    {[]step{{200, "", `<html>`}}, stats{unconfirmed: 10}, true},
-		"건수가 맞지 않는 200": {[]step{{200, "", `{"accepted":9}`}}, stats{unconfirmed: 10}, true},
+		"성공":              {[]step{{200, "", ok}}, stats{accepted: 10}, false},
+		"429 뒤 성공":        {[]step{busy, busy, {200, "", ok}}, stats{accepted: 10, retries: 2, elapsed: 4 * time.Second}, false},
+		"일부 저장 뒤 재시도":     {[]step{partial, {200, "", `{"accepted":9,"rejected":1,"duplicates":4}`}}, stats{accepted: 9, rejected: 1, duplicates: 4, retries: 1, elapsed: 5 * time.Second}, false},
+		"연결 오류 뒤 성공":      {[]step{{}, {200, "", ok}}, stats{accepted: 10, retries: 1, elapsed: 5 * time.Second}, false},
+		"본문 시간 초과":        {[]step{{408, "", `{}`}, {200, "", ok}}, stats{accepted: 10, retries: 1, elapsed: 5 * time.Second}, false},
+		"429 상한":          {[]step{busy}, stats{unconfirmed: 10, retries: maxRetries, elapsed: 2 * maxRetries * time.Second}, true},
+		"연결 오류 상한":        {[]step{{}}, stats{unconfirmed: 10, retries: maxRetries, elapsed: 5 * maxRetries * time.Second}, true},
+		"일부만 저장되고 실패":     {[]step{partial, busy}, stats{accepted: 4, rejected: 1, unconfirmed: 5, retries: maxRetries, elapsed: (5 + 2*(maxRetries-1)) * time.Second}, true},
+		"이미 저장된 것이 있는 실패": {[]step{{503, "5", `{"code":"storage_failed","details":{"stored":4,"duplicates":3,"rejected":1}}`}, busy}, stats{accepted: 7, rejected: 1, duplicates: 3, unconfirmed: 2, retries: maxRetries, elapsed: (5 + 2*(maxRetries-1)) * time.Second}, true},
+		"모두 거부":           {[]step{{400, "", `{"code":"all_events_rejected","details":{"accepted":0,"rejected":10,"errors":[{"index":0}]}}`}}, stats{rejected: 10}, false},
+		"400":             {[]step{{400, "", `{"code":"malformed_request","details":{}}`}}, stats{unconfirmed: 10}, true},
+		"413":             {[]step{{413, "", `{"code":"body_too_large","details":{"max_bytes":1}}`}}, stats{unconfirmed: 10}, true},
+		"415":             {[]step{{415, "", `{"code":"unsupported_media_type","details":{}}`}}, stats{unconfirmed: 10}, true},
+		"422":             {[]step{{422, "", `{"code":"storage_rejected","details":{"stored":3,"duplicates":0,"rejected":0,"retry":"no"}}`}}, stats{accepted: 3, unconfirmed: 7}, true},
+		"다른 서버의 200":      {[]step{{200, "", `<html>`}}, stats{unconfirmed: 10}, true},
+		"건수가 맞지 않는 200":   {[]step{{200, "", `{"accepted":9}`}}, stats{unconfirmed: 10}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -231,11 +232,35 @@ func TestRunSplitsAndLimits(t *testing.T) {
 		if len(keys) != 11 || most != 3 {
 			t.Errorf("키 %d개, 동시 요청 %d개", len(keys), most)
 		}
-		s.rate = 50 // 마지막 요청은 1000번째 이벤트라 20초 뒤에 나간다.
-		if got := s.run(t.Context()); got.elapsed != 21*time.Second || got.accepted != 1050 {
+		s.rate = 50 // 마지막 요청은 1050번째 이벤트까지 담아 21초 뒤에 나간다.
+		if got := s.run(t.Context()); got.elapsed != 22*time.Second || got.accepted != 1050 {
 			t.Errorf("got %+v", got)
 		}
+		if len(keys) != 22 {
+			t.Errorf("두 번 실행한 키가 %d개다. 실행마다 새 키를 써야 한다", len(keys))
+		}
 	})
+}
+
+func TestReport(t *testing.T) {
+	for _, tc := range []struct {
+		stats stats
+		want  bool
+	}{
+		{stats{sent: 10, accepted: 10, duplicates: 3}, true},
+		{stats{sent: 6, accepted: 6}, false}, // 4건을 보내지 않았다.
+		{stats{sent: 10, accepted: 9, rejected: 1}, false},
+		{stats{sent: 10, accepted: 9, unconfirmed: 1}, false},
+	} {
+		if got := tc.stats.complete(10); got != tc.want {
+			t.Errorf("%+v: complete = %v", tc.stats, got)
+		}
+	}
+	var out strings.Builder
+	report(&out, stats{sent: 6, accepted: 6, elapsed: time.Second}, 10)
+	if !strings.Contains(out.String(), "보내지 않음       4\n") {
+		t.Error(out.String())
+	}
 }
 
 func TestRunStops(t *testing.T) {
@@ -272,8 +297,7 @@ func TestRunStops(t *testing.T) {
 				w.WriteHeader(http.StatusNotFound)
 				return nil
 			})).run(t.Context())
-			// 멈추는 순간 이미 넘겨받은 요청 하나까지는 나갈 수 있다.
-			if got.sent > 200 || got.unconfirmed != got.sent || got.failure == nil {
+			if got.sent != 100 || got.unconfirmed != got.sent || got.failure == nil {
 				t.Errorf("got %+v", got)
 			}
 		})

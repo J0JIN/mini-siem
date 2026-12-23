@@ -79,6 +79,9 @@ func (s sender) run(ctx context.Context) stats {
 	for range s.concurrency {
 		wg.Go(func() {
 			for first := range batches {
+				if ctx.Err() != nil {
+					continue
+				}
 				n := min(s.batch, s.gen.count-first)
 				res := s.send(ctx, fmt.Sprintf("%s-%d", runKey, first), s.gen.body(first, n), n)
 				if res.failure != nil {
@@ -93,7 +96,8 @@ func (s sender) run(ctx context.Context) stats {
 	for first := 0; first < s.gen.count; first += s.batch {
 		var due time.Duration
 		if s.rate > 0 {
-			due = time.Duration(float64(first) / float64(s.rate) * float64(time.Second))
+			// batch의 마지막 이벤트를 기준으로 해야 첫 batch만큼 앞서 나가지 않는다.
+			due = time.Duration(float64(min(first+s.batch, s.gen.count)) / float64(s.rate) * float64(time.Second))
 		}
 		if !sleep(ctx, due-time.Since(start)) {
 			break
