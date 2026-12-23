@@ -3,11 +3,12 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
+	"minisiem/internal/platform/database"
 	"minisiem/internal/platform/httpserver"
 )
 
@@ -22,6 +23,19 @@ type Pinger interface {
 type healthResponse struct {
 	Status     string            `json:"status"`
 	Components map[string]string `json:"components"`
+	// 503일 때만 공통 오류 형식의 필드를 함께 넣는다.
+	*healthError
+}
+
+type healthError struct {
+	Code      string        `json:"code"`
+	Message   string        `json:"message"`
+	Details   healthDetails `json:"details"`
+	RequestID string        `json:"request_id"`
+}
+
+type healthDetails struct {
+	Unavailable []string `json:"unavailable"`
 }
 
 // healthHandler는 API 프로세스와 각 DB의 준비 상태를 구분해 응답한다.
@@ -52,7 +66,8 @@ func healthHandler(logger *slog.Logger, dbs map[string]Pinger, timeout time.Dura
 		}
 
 		resp := healthResponse{Status: "ok", Components: map[string]string{"api": "ok"}}
-		code := http.StatusOK
+		requestID := httpserver.RequestIDFromContext(r.Context())
+		var unavailable []string
 		for name := range dbs {
 			err, answered := errs[name]
 			if !answered {
@@ -62,15 +77,30 @@ func healthHandler(logger *slog.Logger, dbs map[string]Pinger, timeout time.Dura
 				resp.Components[name] = "ok"
 				continue
 			}
-			resp.Status = "degraded"
 			resp.Components[name] = "unavailable"
-			code = http.StatusServiceUnavailable
-			// 드라이버 오류에는 주소와 계정이 들어 있어 원문 대신 구분만 남긴다.
+			unavailable = append(unavailable, name)
+			// 클라이언트가 먼저 끊은 요청은 DB 장애로 볼 수 없다.
+			if r.Context().Err() != nil {
+				continue
+			}
 			logger.Warn("health check failed",
-				"request_id", httpserver.RequestIDFromContext(r.Context()),
+				"request_id", requestID,
 				"component", name,
-				"timeout", errors.Is(err, context.DeadlineExceeded),
+				"cause", database.ErrorKind(err),
 			)
+		}
+
+		code := http.StatusOK
+		if len(unavailable) > 0 {
+			slices.Sort(unavailable)
+			code = http.StatusServiceUnavailable
+			resp.Status = "degraded"
+			resp.healthError = &healthError{
+				Code:      "database_unavailable",
+				Message:   "일부 DB가 준비되지 않았습니다.",
+				Details:   healthDetails{Unavailable: unavailable},
+				RequestID: requestID,
+			}
 		}
 
 		w.Header().Set("Content-Type", "application/json")

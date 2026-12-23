@@ -2,8 +2,15 @@ package database
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
 	"strings"
 	"testing"
+
+	"github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestOpenDoesNotConnect(t *testing.T) {
@@ -31,6 +38,25 @@ func TestOpenHidesDSNInError(t *testing.T) {
 			t.Errorf("%s: error = nil, want invalid DSN error", name)
 		} else if strings.Contains(err.Error(), "secret-value") || strings.Contains(err.Error(), "db.example") {
 			t.Errorf("%s: error exposes DSN", name)
+		}
+	}
+}
+
+func TestErrorKind(t *testing.T) {
+	tests := []struct {
+		err  error
+		want string
+	}{
+		{&pgconn.PgError{Code: "28P01", Message: "secret-value"}, "sqlstate:28P01"},
+		{&clickhouse.Exception{Code: 516, Message: "secret-value"}, "clickhouse:516"},
+		{context.DeadlineExceeded, "timeout"},
+		{&net.OpError{Op: "read", Err: os.ErrDeadlineExceeded}, "timeout"},
+		{&net.OpError{Op: "dial", Err: errors.New("secret-value refused")}, "connect"},
+	}
+	for _, tt := range tests {
+		// 드라이버가 오류를 감싸 반환해도 분류가 같아야 한다.
+		if got := ErrorKind(fmt.Errorf("wrapped: %w", tt.err)); got != tt.want {
+			t.Errorf("ErrorKind(%T) = %q, want %q", tt.err, got, tt.want)
 		}
 	}
 }

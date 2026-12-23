@@ -77,7 +77,42 @@ docker compose down      # 종료. 데이터까지 지우려면 -v를 붙인다.
 - `health`는 두 DB가 준비되면 200, 하나라도 준비되지 않으면 API가 응답하면서 503과 `components`별 상태를 준다.
 - DB 비밀번호의 로컬 기본값은 `minisiem`이다. `CLICKHOUSE_PASSWORD`, `POSTGRES_PASSWORD` 환경 변수나 `.env`로 바꾼다. DSN에 그대로 들어가므로 영문자와 숫자만 쓴다.
 - PostgreSQL 비밀번호는 볼륨을 처음 만들 때만 적용된다. 이후에는 DB에서 직접 바꾸거나 볼륨을 새로 만든다.
-- API를 직접 실행하면 기본 주소는 `127.0.0.1:8080`이고 `HTTP_ADDR`로 바꾼다. DB는 `CLICKHOUSE_DSN`과 `POSTGRES_DSN`으로 지정한다.
+- Docker Engine 28.0.0 이상을 쓴다. [이전 버전에서는](https://docs.docker.com/engine/network/port-publishing/) 같은 L2 네트워크의 다른 장비가 `127.0.0.1`에 게시한 포트에 접근할 수 있다.
+
+### 이전 구성에서 옮기기
+
+포트 제한과 계정 변경은 컨테이너를 다시 만들어야 적용된다. 프로젝트 이름을 `minisiem`으로 고정했으므로, 예전에 폴더 이름으로 만든 컨테이너는 먼저 내린다.
+
+```sh
+docker compose ls -a                      # 이전 프로젝트 이름 확인
+docker compose -p <이전 이름> down         # -v를 붙이지 않으면 이전 볼륨은 남는다
+docker compose up -d --build --wait --remove-orphans
+```
+
+새 프로젝트는 새 볼륨을 쓴다. 이전 볼륨의 데이터는 자동으로 옮겨지지 않는다.
+
+### 503이 계속될 때
+
+`docker compose logs api`에서 `health check failed`의 `cause`를 본다.
+
+| `cause` | 의미 |
+|---|---|
+| `sqlstate:28P01` | PostgreSQL 비밀번호 불일치. 볼륨을 만들 때의 비밀번호로 되돌리거나 `docker compose exec postgres psql -U minisiem -c '\password'`로 바꾼다 |
+| `clickhouse:516` | ClickHouse 계정 또는 비밀번호 불일치. `up`을 다시 실행해 같은 값으로 컨테이너를 만든다 |
+| `connect`, `timeout` | DB가 꺼져 있거나 응답하지 않음. `docker compose ps -a`로 확인한다 |
+
+### API 직접 실행
+
+`go run`은 `.env`를 읽지 않으므로 환경 변수를 직접 지정한다. 아래는 Compose DB에 기본 비밀번호로 접속하는 예다. PowerShell에서는 `$env:이름 = "값"`으로 지정한다.
+
+```sh
+docker compose stop api    # 8080 포트를 비운다
+export CLICKHOUSE_DSN='clickhouse://minisiem:minisiem@127.0.0.1:9000/minisiem'
+export POSTGRES_DSN='postgres://minisiem:minisiem@127.0.0.1:5432/minisiem?sslmode=disable'
+go run ./cmd/api
+```
+
+기본 주소는 `127.0.0.1:8080`이고 `HTTP_ADDR`로 바꾼다.
 
 ## 문서
 

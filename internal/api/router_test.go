@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"minisiem/internal/platform/httpserver"
 )
 
 type pingFunc func(context.Context) error
@@ -34,11 +36,11 @@ func TestHealth(t *testing.T) {
 		wantBody             string
 	}{
 		{"정상", up, up, 200, `{"status":"ok","components":{"api":"ok","clickhouse":"ok","postgres":"ok"}}`},
-		{"PostgreSQL 장애", up, down, 503, `{"status":"degraded","components":{"api":"ok","clickhouse":"ok","postgres":"unavailable"}}`},
-		{"ClickHouse 장애", down, up, 503, `{"status":"degraded","components":{"api":"ok","clickhouse":"unavailable","postgres":"ok"}}`},
-		{"모두 장애", down, down, 503, `{"status":"degraded","components":{"api":"ok","clickhouse":"unavailable","postgres":"unavailable"}}`},
-		{"timeout", up, slow, 503, `{"status":"degraded","components":{"api":"ok","clickhouse":"ok","postgres":"unavailable"}}`},
-		{"context 무시", stuck, slow, 503, `{"status":"degraded","components":{"api":"ok","clickhouse":"unavailable","postgres":"unavailable"}}`},
+		{"PostgreSQL 장애", up, down, 503, `{"status":"degraded","components":{"api":"ok","clickhouse":"ok","postgres":"unavailable"},"code":"database_unavailable","message":"일부 DB가 준비되지 않았습니다.","details":{"unavailable":["postgres"]},"request_id":"req-1"}`},
+		{"ClickHouse 장애", down, up, 503, `{"status":"degraded","components":{"api":"ok","clickhouse":"unavailable","postgres":"ok"},"code":"database_unavailable","message":"일부 DB가 준비되지 않았습니다.","details":{"unavailable":["clickhouse"]},"request_id":"req-1"}`},
+		{"모두 장애", down, down, 503, `{"status":"degraded","components":{"api":"ok","clickhouse":"unavailable","postgres":"unavailable"},"code":"database_unavailable","message":"일부 DB가 준비되지 않았습니다.","details":{"unavailable":["clickhouse","postgres"]},"request_id":"req-1"}`},
+		{"timeout", up, slow, 503, `{"status":"degraded","components":{"api":"ok","clickhouse":"ok","postgres":"unavailable"},"code":"database_unavailable","message":"일부 DB가 준비되지 않았습니다.","details":{"unavailable":["postgres"]},"request_id":"req-1"}`},
+		{"context 무시", stuck, slow, 503, `{"status":"degraded","components":{"api":"ok","clickhouse":"unavailable","postgres":"unavailable"},"code":"database_unavailable","message":"일부 DB가 준비되지 않았습니다.","details":{"unavailable":["clickhouse","postgres"]},"request_id":"req-1"}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -48,7 +50,9 @@ func TestHealth(t *testing.T) {
 
 			rec := httptest.NewRecorder()
 			start := time.Now()
-			handler(rec, httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+			req.Header.Set(httpserver.RequestIDHeader, "req-1")
+			httpserver.WithRequestID(handler).ServeHTTP(rec, req)
 
 			if elapsed := time.Since(start); elapsed > 2*time.Second {
 				t.Errorf("응답 시간 = %v, timeout이 적용되지 않음", elapsed)
@@ -61,6 +65,30 @@ func TestHealth(t *testing.T) {
 			}
 			if strings.Contains(logs.String(), "secret-value") || strings.Contains(logs.String(), "db.example") {
 				t.Errorf("로그에 드라이버 오류 원문이 노출됨: %s", logs.String())
+			}
+		})
+	}
+}
+
+func TestHealthLogsCause(t *testing.T) {
+	down := pingFunc(func(context.Context) error { return errors.New("refused") })
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	for _, tt := range []struct {
+		name string
+		ctx  context.Context
+		want bool
+	}{
+		{"DB 장애", context.Background(), true},
+		{"클라이언트 취소", canceled, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			handler := healthHandler(slog.New(slog.NewTextHandler(&logs, nil)), map[string]Pinger{"postgres": down}, time.Second)
+			handler(httptest.NewRecorder(), httptest.NewRequestWithContext(tt.ctx, http.MethodGet, "/api/v1/health", nil))
+			if got := strings.Contains(logs.String(), "component=postgres cause=connect"); got != tt.want {
+				t.Errorf("장애 로그 = %v, want %v: %s", got, tt.want, logs.String())
 			}
 		})
 	}

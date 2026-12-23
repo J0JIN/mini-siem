@@ -82,6 +82,7 @@ jobs:
           [ "$ports" = "$(printf '127.0.0.1 %s\n' 5432 8080 8123 9000)" ]
           # 루프백이 아닌 주소로는 실제로 연결되지 않아야 한다.
           host_ip=$(hostname -I | awk '{print $1}')
+          [ -n "$host_ip" ] || { echo "러너 주소를 찾지 못함"; exit 1; }
           for port in 5432 8080 8123 9000; do
             timeout 3 bash -c "</dev/tcp/127.0.0.1/$port"
             if timeout 3 bash -c "</dev/tcp/$host_ip/$port" 2>/dev/null; then
@@ -108,30 +109,89 @@ jobs:
           jq -e '. == {status: "ok", components: {api: "ok", clickhouse: "ok", postgres: "ok"}}' <<<"$body"
           curl -fsS --max-time 5 http://127.0.0.1:8080/ | grep -q '<title>MiniSIEM</title>'
           curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:8080/assets/js/app.js
-      - name: PostgreSQL 중단과 복구 확인
+      - name: 재실행 확인
         run: |
-          # 원하는 HTTP 코드와 PostgreSQL 상태가 될 때까지 최대 30초 기다린다.
+          started() { docker inspect -f '{{.State.StartedAt}}' "$(docker compose ps -aq migrate)"; }
+          before=$(started)
+          docker compose up -d --build --wait --wait-timeout 300 --remove-orphans
+          [ "$(started)" != "$before" ] || { echo "migrate가 다시 실행되지 않음"; exit 1; }
+          [ "$(docker compose ps -a migrate --format '{{.State}} {{.ExitCode}}')" = "exited 0" ]
+          rows=$(docker compose exec -T clickhouse sh -c \
+            'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" -d minisiem -q "SELECT count() FROM schema_migrations"')
+          echo "이력 행 수=$rows"
+          [ "$rows" -eq "$(ls migrations/clickhouse/*.sql | wc -l)" ]
+      - name: DB 중단과 복구 확인
+        run: |
+          # 원하는 HTTP 코드와 ClickHouse, PostgreSQL 상태가 될 때까지 최대 30초 기다린다.
           wait_health() {
             local code
             for _ in $(seq 15); do
               code=$(curl -sS --max-time 5 -o health.json -w '%{http_code}' http://127.0.0.1:8080/api/v1/health) || code=000
-              if [ "$code" = "$1" ] && jq -e --arg pg "$2" \
-                '.components == {api: "ok", clickhouse: "ok", postgres: $pg}' health.json >/dev/null; then
+              if [ "$code" = "$1" ] && jq -e --arg ch "$2" --arg pg "$3" \
+                '.components == {api: "ok", clickhouse: $ch, postgres: $pg}
+                  and (.status == "ok" or (.code == "database_unavailable" and .message != "" and .request_id != ""
+                    and (.details.unavailable | length) > 0))' health.json >/dev/null; then
                 echo "$code $(cat health.json)"
                 return 0
               fi
               sleep 2
             done
-            echo "기대: $1 $2, 마지막 응답: $code"; cat health.json; return 1
+            echo "기대: $1 $2 $3, 마지막 응답: $code"; cat health.json; return 1
           }
           docker compose stop postgres
-          wait_health 503 unavailable
+          wait_health 503 ok unavailable
           curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:8080/
           # DB가 꺼진 상태에서도 API가 새로 시작되어야 한다.
           docker restart "$(docker compose ps -q api)"
-          wait_health 503 unavailable
+          wait_health 503 ok unavailable
           docker compose start postgres
-          wait_health 200 ok
+          wait_health 200 ok ok
+          docker compose stop clickhouse
+          wait_health 503 unavailable ok
+          docker compose start clickhouse
+          wait_health 200 ok ok
+      - name: 비밀번호 불일치의 원인 로그 확인
+        run: |
+          id=$(docker compose run -d --no-deps \
+            -e CLICKHOUSE_DSN=clickhouse://minisiem:wrong@clickhouse:9000/minisiem \
+            -e POSTGRES_DSN='postgres://minisiem:wrong@postgres:5432/minisiem?sslmode=disable' api)
+          trap 'docker rm -f "$id" >/dev/null' EXIT
+          ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$id")
+          code=$(curl -sS --retry 10 --retry-delay 1 --retry-connrefused --max-time 5 -o wrong.json -w '%{http_code}' "http://$ip:8080/api/v1/health")
+          echo "$code $(cat wrong.json)"
+          docker logs "$id" 2>&1 | tee wrong.log
+          [ "$code" = 503 ]
+          grep -q '"cause":"clickhouse:516"' wrong.log
+          grep -q '"cause":"sqlstate:28P01"' wrong.log
+          if grep -qE 'clickhouse:516|sqlstate' wrong.json; then echo "응답에 원인이 노출됨"; exit 1; fi
+          if grep -qE 'wrong|minisiem' wrong.log; then echo "로그에 접속 정보가 노출됨"; exit 1; fi
+      - name: migrate 실패 시 API 미시작 확인
+        run: |
+          # 별도 프로젝트에서 migrate만 잘못된 비밀번호를 쓴다. 호스트 포트는 게시하지 않는다.
+          cat > "$RUNNER_TEMP/fail.yml" <<'EOF'
+          services:
+            clickhouse:
+              ports: !reset []
+            postgres:
+              ports: !reset []
+            migrate:
+              environment:
+                CLICKHOUSE_DSN: "clickhouse://minisiem:wrong@clickhouse:9000/minisiem"
+            api:
+              ports: !reset []
+          EOF
+          fail() { docker compose -p minisiem-fail -f docker-compose.yml -f "$RUNNER_TEMP/fail.yml" "$@"; }
+          trap 'fail down -v --remove-orphans' EXIT
+          if fail up -d --build --wait --wait-timeout 300; then
+            echo "migrate가 실패했는데 up이 성공함"; exit 1
+          fi
+          fail ps -a --format '{{.Service}} {{.State}} {{.ExitCode}}' | tee states.txt
+          grep -qx 'migrate exited 1' states.txt
+          for service in api worker; do
+            # 만들어지기만 하고 한 번도 시작하지 않아야 한다.
+            id=$(fail ps -aq "$service")
+            [ -z "$id" ] || [ "$(docker inspect -f '{{.State.Status}}' "$id")" = created ]
+          done
       - name: 실패 시 상태와 로그
         if: failure()
         run: |
