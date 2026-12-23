@@ -63,6 +63,22 @@ SPL 전체 호환, 에이전트 설치, 분산 메시지 브로커, 머신러닝
 
 수치는 최소 8코어, RAM 16GB, SSD 개발 환경을 가정한 프로토타입 측정 목표이며 하드웨어와 이벤트 크기를 결과에 함께 기록한다.
 
+## 실행
+
+Docker Compose로 DB, migration, API, worker를 한 번에 실행한다.
+
+```sh
+docker compose up -d --build --wait
+curl http://127.0.0.1:8080/api/v1/health
+docker compose down      # 종료. 데이터까지 지우려면 -v를 붙인다.
+```
+
+- 화면은 <http://127.0.0.1:8080>이다. 인증이 없으므로 모든 포트는 `127.0.0.1`에만 게시한다. 외부에 공개하지 않는다.
+- `health`는 두 DB가 준비되면 200, 하나라도 준비되지 않으면 API가 응답하면서 503과 `components`별 상태를 준다.
+- DB 비밀번호의 로컬 기본값은 `minisiem`이다. `CLICKHOUSE_PASSWORD`, `POSTGRES_PASSWORD` 환경 변수나 `.env`로 바꾼다. DSN에 그대로 들어가므로 영문자와 숫자만 쓴다.
+- PostgreSQL 비밀번호는 볼륨을 처음 만들 때만 적용된다. 이후에는 DB에서 직접 바꾸거나 볼륨을 새로 만든다.
+- API를 직접 실행하면 기본 주소는 `127.0.0.1:8080`이고 `HTTP_ADDR`로 바꾼다. DB는 `CLICKHOUSE_DSN`과 `POSTGRES_DSN`으로 지정한다.
+
 ## 문서
 
 - [프로젝트 상세 명세](docs/PROJECT_SPEC.md)
