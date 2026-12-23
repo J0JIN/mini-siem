@@ -68,6 +68,7 @@ func decodeInput(data []byte) (input, error) {
 	}
 
 	var errs ValidationError
+	seen := map[string]int{}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	if _, err := dec.Token(); err != nil {
 		return input{}, err
@@ -86,11 +87,12 @@ func decodeInput(data []byte) (input, error) {
 		if !known {
 			continue
 		}
-		if target == nil {
-			errs.add(name, "is duplicated")
+		if seen[name]++; seen[name] > 1 {
+			if seen[name] == 2 { // 수만 번 반복해도 오류는 하나만 남긴다.
+				errs.add(name, "is duplicated")
+			}
 			continue
 		}
-		targets[name] = nil
 		if hasLoneSurrogate(value) {
 			errs.add(name, "has an unpaired surrogate escape")
 		} else if json.Unmarshal(value, target) != nil {
@@ -111,9 +113,14 @@ func decodeInput(data []byte) (input, error) {
 	return in, nil
 }
 
+// trim은 공백과 Windows 도구가 맨 앞에 붙이는 UTF-8 BOM을 제거한다.
+func trim(data []byte) []byte {
+	return bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(data), []byte("\ufeff")))
+}
+
 // Parse는 JSON 객체 하나를 검증하고 정규화한다. 입력 오류는 ValidationError로 반환한다.
 func Parse(data []byte, now time.Time) (Event, error) {
-	data = bytes.TrimSpace(data)
+	data = trim(data)
 	if len(data) > MaxEventBytes {
 		return Event{}, ValidationError{{Message: fmt.Sprintf("event exceeds %d bytes", MaxEventBytes)}}
 	}

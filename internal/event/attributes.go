@@ -13,8 +13,11 @@ var (
 	errDuplicateKey  = errors.New("has a duplicate key in one object")
 	errDuplicatePath = errors.New(`has keys that expand to the same path, such as "a.b" and "a":{"b"}`)
 	errNumberRange   = errors.New("has a number that is too long or outside the 64-bit integer or float range")
+	errMixedArray    = errors.New("has nested arrays mixing negative integers with integers above the signed 64-bit range")
 	errPathBytes     = errors.New("has too many values under long keys")
 )
+
+const minPathBytes = 256 << 10
 
 // checkAttributes는 ClickHouse JSON 컬럼이 거부하는 객체를 찾는다. 통과시키면 insert batch 전체가 실패한다.
 // data는 깊이를 제한한 유효한 JSON 객체여야 한다.
@@ -23,8 +26,9 @@ func checkAttributes(data []byte) error {
 	dec.UseNumber()
 	// ClickHouse는 값마다 상위 키를 모두 이어 붙인 path를 만든다. 긴 키 하나에 값이 많으면
 	// 256KiB 입력이 수 GiB로 늘어나므로 path 길이의 합을 입력 크기에 비례하게 제한한다.
-	c := attributeChecker{dec: dec, pathBytes: maxJSONDepth * len(data)}
-	return c.value("", nil)
+	// 하한은 작은 이벤트의 긴 키를 위한 것이다. 최대 건수인 요청 하나가 하한을 모두 채우면 약 2.5GiB다.
+	c := attributeChecker{dec: dec, pathBytes: max(maxJSONDepth*len(data), minPathBytes)}
+	return c.value("", nil, nil)
 }
 
 type attributeChecker struct {
@@ -32,15 +36,30 @@ type attributeChecker struct {
 	pathBytes int // 더 만들 수 있는 path 길이의 합
 }
 
+// arrayNumbers는 가장 바깥 배열 하나에 든 정수의 종류다. 원소인 객체의 안쪽은 따로 센다.
+type arrayNumbers struct {
+	nested, negative, unsigned bool
+}
+
 // value는 다음 값 하나를 읽는다. paths는 path를 공유하는 최상위 객체에서 이미 값이 있는 path이며,
 // 배열의 원소와 최상위 값은 nil을 받아 새로 시작한다.
-func (c *attributeChecker) value(path string, paths map[string]struct{}) error {
+// array는 이 값을 담은 배열이다. 배열의 원소가 아니면 nil이다.
+func (c *attributeChecker) value(path string, paths map[string]struct{}, array *arrayNumbers) error {
 	tok, err := c.dec.Token()
 	if err != nil {
 		return err
 	}
-	if n, ok := tok.(json.Number); ok && !storableNumber(n.String()) {
-		return errNumberRange
+	if n, ok := tok.(json.Number); ok {
+		if !storableNumber(n.String()) {
+			return errNumberRange
+		}
+		if array != nil && !strings.ContainsAny(n.String(), ".eE") {
+			if n[0] == '-' {
+				array.negative = true
+			} else if _, err := n.Int64(); err != nil {
+				array.unsigned = true
+			}
+		}
 	}
 	if tok == json.Delim('{') {
 		return c.object(path, paths)
@@ -54,10 +73,21 @@ func (c *attributeChecker) value(path string, paths map[string]struct{}) error {
 		paths[path] = struct{}{}
 	}
 	if tok == json.Delim('[') {
+		outermost := array == nil
+		if outermost {
+			array = &arrayNumbers{}
+		} else {
+			array.nested = true
+		}
 		for c.dec.More() {
-			if err := c.value("", nil); err != nil {
+			if err := c.value("", nil, array); err != nil {
 				return err
 			}
+		}
+		// ClickHouse는 안쪽 배열들의 타입을 합칠 때 음수가 있었다는 정보를 잃고 UInt64를 골라 실패한다.
+		// 순서에 따라 저장되는 경우가 더 많지만, 드문 조합이라 구분하지 않고 모두 거부한다. 평면 배열은 항상 저장된다.
+		if outermost && array.nested && array.negative && array.unsigned {
+			return errMixedArray
 		}
 		_, err = c.dec.Token()
 	}
@@ -83,7 +113,7 @@ func (c *attributeChecker) object(path string, paths map[string]struct{}) error 
 		if c.pathBytes -= len(prefix) + len(key); c.pathBytes < 0 {
 			return errPathBytes
 		}
-		if err := c.value(prefix+key, paths); err != nil {
+		if err := c.value(prefix+key, paths, nil); err != nil {
 			return err
 		}
 	}

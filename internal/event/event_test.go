@@ -214,6 +214,7 @@ func TestParseAttributes(t *testing.T) {
 		{"대소문자가 다른 키", `{"a":1,"A":2}`, true},
 		{"빈 키", `{"":1}`, true},
 		{"path 총량 초과", `{"` + longKey + `":{` + leaves.String() + `"z":1}}`, false},
+		{"작은 이벤트의 긴 키", `{"` + longKey + `":{` + strings.Split(leaves.String(), `"200"`)[0] + `"z":1}}`, true},
 		{"긴 키 하나", `{"` + longKey + `":1}`, true},
 		{"객체 배열", `{"a":[` + wide + `]}`, true},
 
@@ -221,6 +222,13 @@ func TestParseAttributes(t *testing.T) {
 		{"uint64 초과", `{"a":18446744073709551616}`, false},
 		{"int64 최소", `{"a":-9223372036854775808}`, true},
 		{"int64 미만", `{"a":[-9223372036854775809]}`, false},
+		{"중첩 배열의 음수와 uint64", `{"a":[[-1,1],[18446744073709551615]]}`, false},
+		{"중첩 배열의 음수와 uint64 역순", `{"a":[18446744073709551615,[[1]],-1]}`, false},
+		{"객체 안 중첩 배열의 음수와 uint64", `{"a":[{"b":[[-1,1],[18446744073709551615]]}]}`, false},
+		{"중첩 배열의 음수와 int64 최대", `{"a":[[-1,1],[9223372036854775807]]}`, true},
+		{"평면 배열의 음수와 uint64", `{"a":[18446744073709551615,-1,1.5]}`, true},
+		{"다른 객체의 음수와 uint64", `{"a":[{"b":[-1,1]},{"b":[18446744073709551615]}]}`, true},
+		{"다른 배열의 음수와 uint64", `{"a":[[-1]],"b":[[18446744073709551615]]}`, true},
 		{"음의 0", `{"a":-0}`, true},
 		{"float64 최대", `{"a":1.7976931348623157e308}`, true},
 		{"float64 초과", `{"a":1e400}`, false},
@@ -263,6 +271,8 @@ func TestParseTopLevel(t *testing.T) {
 		{"변형만으로는 필수 필드를 채우지 못함", "severity", `"Severity":5`, []string{"severity"}},
 		{"escape로 쓴 정확한 이름", "severity", `"s\u0065verity":3`, nil},
 		{"중복 필드", "", `"severity":3`, []string{"severity"}},
+		{"반복한 중복 필드", "", strings.Repeat(`"severity":3,`, 10_000) + strings.Repeat(`"host":"h",`, 10_000) + `"severity":3`,
+			[]string{"severity", "host"}},
 		{"null 중복 필드", "", `"message":null`, []string{"message"}},
 		{"모르는 필드의 중복", "", `"x":1,"x":2,"tenant_id":"a","tenant_id":"b"`, nil},
 		{"모르는 필드의 큰 수와 surrogate", "", `"x":[1e400,"\ud800"]`, nil},
@@ -299,12 +309,16 @@ func TestParseBulkBOM(t *testing.T) {
 	good := string(sample(t, nil))
 	for name, body := range map[string]string{
 		"배열":     "\ufeff [" + good + "]",
-		"NDJSON": "\ufeff" + good + "\n" + good,
+		"NDJSON": "\ufeff" + good + "\n\ufeff" + good,
 	} {
 		events, rejected, err := ParseBulk([]byte(body), now)
 		if err != nil || len(events) == 0 || len(rejected) != 0 {
 			t.Errorf("%s: events = %d, rejected = %v, err = %v", name, len(events), rejected, err)
 		}
+	}
+	ev, err := Parse([]byte("\ufeff "+good), now)
+	if err != nil || string(ev.Raw) != good {
+		t.Errorf("단건: Raw = %q, err = %v", ev.Raw, err)
 	}
 	if _, _, err := ParseBulk([]byte("\ufeff"), now); !errors.Is(err, ErrEmptyBulk) {
 		t.Errorf("BOM만 있는 본문: err = %v", err)
@@ -314,15 +328,24 @@ func TestParseBulkBOM(t *testing.T) {
 // 배열의 잘못된 이벤트 하나가 나머지를 막지 않는다.
 func TestParseBulkIsolatesInvalidEvent(t *testing.T) {
 	good := string(sample(t, nil))
-	items := []string{good}
-	for _, bad := range []string{
-		`"attributes":{"a":1,"a":2}`, `"attributes":{"a":1e400}`, `"attributes":{"a":"\ud800"}`, "\"x\":\"\xff\"",
-	} {
-		items = append(items, string(raw(t, "", bad)))
+	items := []string{
+		good,
+		string(raw(t, "", `"attributes":{"a":1,"a":2}`)),
+		string(raw(t, "", `"severity":3`)),
+		good,
+		string(raw(t, "", `"attributes":{"a":"\ud800"}`)),
+		string(raw(t, "", "\"x\":\"\xff\"")),
+		good,
 	}
-	items = append(items, good)
+	want := []string{"1:attributes", "2:severity", "4:attributes", "5:"}
 	events, rejected, err := ParseBulk([]byte("["+strings.Join(items, ",")+"]"), now)
-	if err != nil || len(events) != 2 || len(rejected) != len(items)-2 {
-		t.Errorf("events = %d, rejected = %+v, err = %v", len(events), rejected, err)
+	var got []string
+	for _, r := range rejected {
+		for _, f := range r.Errors {
+			got = append(got, fmt.Sprintf("%d:%s", r.Index, f.Field))
+		}
+	}
+	if err != nil || len(events) != 3 || !slices.Equal(got, want) {
+		t.Errorf("events = %d, rejected = %q, want %q, err = %v", len(events), got, want, err)
 	}
 }
