@@ -104,12 +104,6 @@ docker compose -p <이전 이름> up -d --build --wait --remove-orphans
 
 - PostgreSQL은 볼륨을 만들 때의 비밀번호를 그대로 쓴다. 이전 구성의 비밀번호는 `minisiem`이다.
 - PostgreSQL 볼륨 경로를 고친 커밋 `ab10e0b`보다 오래된 구성에서는 PostgreSQL 18 이미지가 시작 단계에서 멈춰 볼륨에 데이터가 저장되지 않았다. 이 경우 PostgreSQL은 빈 상태로 시작한다.
-- 이전 구성에서 `cmd/migrate`를 `default` 사용자로 실행했다면, 집계 뷰가 이제 없는 `default` 권한으로 동작해 이벤트 저장이 실패할 수 있다. 위 명령 뒤에 뷰의 실행 사용자를 바꾼다. 이 절차는 문서와 소스로만 확인했고 실제로 실행해 보지는 않았다.
-
-```sh
-docker compose -p <이전 이름> exec clickhouse sh -c \
-  'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" -d minisiem -q "ALTER TABLE events_per_minute_mv MODIFY DEFINER = minisiem SQL SECURITY DEFINER"'
-```
 
 ### 503이 계속될 때
 
