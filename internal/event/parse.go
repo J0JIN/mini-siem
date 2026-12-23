@@ -3,6 +3,7 @@ package event
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/netip"
@@ -120,6 +121,12 @@ func trim(data []byte) []byte {
 
 // Parse는 JSON 객체 하나를 검증하고 정규화한다. 입력 오류는 ValidationError로 반환한다.
 func Parse(data []byte, now time.Time) (Event, error) {
+	return ParseKeyed(data, now, "", 0)
+}
+
+// ParseKeyed는 Parse와 같지만, 이벤트에 id가 없으면 key와 요청 안의 순번 index, 원문으로 항상 같은 id를 만든다.
+// key가 비어 있으면 임의의 id를 만든다.
+func ParseKeyed(data []byte, now time.Time, key string, index int) (Event, error) {
 	data = trim(data)
 	if len(data) > MaxEventBytes {
 		return Event{}, ValidationError{{Message: fmt.Sprintf("event exceeds %d bytes", MaxEventBytes)}}
@@ -162,9 +169,12 @@ func Parse(data []byte, now time.Time) (Event, error) {
 		Tags:        in.Tags,
 		Attributes:  in.Attributes,
 		Raw:         bytes.Clone(data),
+		StableID:    in.ID != "" || key != "",
 	}
 
-	if ev.ID == "" {
+	if ev.ID == "" && key != "" {
+		ev.ID = keyedID(key, index, data)
+	} else if ev.ID == "" {
 		ev.ID = newID()
 	} else if !uuidPattern.MatchString(ev.ID) {
 		errs.add("id", "must be a UUID")
@@ -274,7 +284,19 @@ func depth(data []byte) int {
 func newID() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
-	b[6] = b[6]&0x0f | 0x40
+	return formatUUID(b, 4)
+}
+
+// keyedID는 재시도에서도 같은 UUIDv8을 만든다. 원문을 넣어 같은 키로 다른 이벤트를 보내도 중복으로 버려지지 않는다.
+func keyedID(key string, index int, raw []byte) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%d:%s:%d:", len(key), key, index)
+	h.Write(raw)
+	return formatUUID([16]byte(h.Sum(nil)[:16]), 8)
+}
+
+func formatUUID(b [16]byte, version byte) string {
+	b[6] = b[6]&0x0f | version<<4
 	b[8] = b[8]&0x3f | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
 }

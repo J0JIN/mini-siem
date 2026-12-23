@@ -14,6 +14,11 @@ services:
       - "127.0.0.1:9000:9000"
     volumes:
       - clickhouse-data:/var/lib/clickhouse
+    # 키가 제각각인 객체를 배열에 담은 이벤트는 insert 하나가 파일을 수만 개 연다. 65536이면 동시 저장이 실패한다.
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
     healthcheck:
       # 최초 초기화용 임시 서버는 127.0.0.1에서만 받는다. 서비스 이름으로 확인해야 본 서버를 기다린다.
       test: ["CMD", "wget", "--spider", "-q", "http://clickhouse:8123/ping"]

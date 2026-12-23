@@ -35,4 +35,7 @@ type Event struct {
 	// AttributesOverhead는 ClickHouse가 attributes를 펼칠 때 원문 외에 더 쓰는 바이트 수의 추정치다.
 	// Parse가 채우며, 저장할 때 batch를 나누는 데만 쓴다.
 	AttributesOverhead int `json:"-"`
+
+	// StableID는 같은 요청을 다시 보내도 ID가 같다는 뜻이다. 클라이언트가 ID나 Idempotency-Key를 준 경우다.
+	StableID bool `json:"-"`
 }
