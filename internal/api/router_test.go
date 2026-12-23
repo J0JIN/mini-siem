@@ -134,10 +134,14 @@ func TestHealthKeepsPoolAvailable(t *testing.T) {
 func TestSharedPing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		calls, result := 0, error(nil)
-		ping := &sharedPing{timeout: time.Minute, db: pingFunc(func(context.Context) error {
+		ping := &sharedPing{timeout: time.Minute, db: pingFunc(func(ctx context.Context) error {
 			calls++
-			time.Sleep(time.Second)
-			return result
+			select {
+			case <-time.After(time.Second):
+				return result
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		})}
 		first, cancel := context.WithCancel(t.Context())
 		firstErr, secondErr := make(chan error, 1), make(chan error, 1)

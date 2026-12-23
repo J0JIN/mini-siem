@@ -21,6 +21,9 @@ func ErrorKind(err error) string {
 	if errors.As(err, &chErr) {
 		return fmt.Sprintf("clickhouse:%d", chErr.Code)
 	}
+	if errors.Is(err, clickhouse.ErrAcquireConnTimeout) {
+		return "pool_timeout"
+	}
 	var netErr net.Error
 	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netErr) && netErr.Timeout() {
 		return "timeout"

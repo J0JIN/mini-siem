@@ -23,6 +23,8 @@ func OpenClickHouse(dsn string) (driver.Conn, error) {
 		return nil, errors.New("invalid CLICKHOUSE_DSN")
 	}
 	opts.DialTimeout = dialTimeout
+	// DSN의 debug=true는 주소와 서버 오류 원문을 stdout에 남긴다.
+	opts.Debug = false
 	conn, err := clickhouse.Open(opts)
 	if err != nil {
 		return nil, errors.New("invalid ClickHouse options")

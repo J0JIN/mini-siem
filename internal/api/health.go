@@ -23,6 +23,7 @@ type Pinger interface {
 
 // sharedPing은 동시에 온 확인을 하나로 합친다. ClickHouse 드라이버는 handshake에서 context를 무시하고
 // DialTimeout까지 연결 풀의 자리를 차지하므로, 요청마다 확인하면 멈춘 DB에서 이벤트 저장이 자리를 얻지 못한다.
+// 그래서 DB가 복구돼도 진행 중인 확인이 끝날 때까지는 실패로 보일 수 있다.
 type sharedPing struct {
 	db      Pinger
 	timeout time.Duration

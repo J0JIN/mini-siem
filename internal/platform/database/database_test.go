@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strings"
@@ -42,6 +43,41 @@ func TestOpenHidesDSNInError(t *testing.T) {
 	}
 }
 
+// DSN의 debug=true는 서버 오류 원문과 주소를 stdout에 남긴다.
+func TestOpenClickHouseIgnoresDebug(t *testing.T) {
+	// 드라이버는 연결할 때의 os.Stdout에 기록한다.
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := os.Stdout
+	os.Stdout = w
+	defer func() { os.Stdout = stdout }()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		if c, err := listener.Accept(); err == nil {
+			c.Close()
+		}
+	}()
+	conn, err := OpenClickHouse("clickhouse://" + listener.Addr().String() + "/minisiem?debug=true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.Ping(t.Context()); err == nil {
+		t.Error("Ping() error = nil")
+	}
+	w.Close()
+	if out, _ := io.ReadAll(r); len(out) > 0 {
+		t.Errorf("드라이버 로그가 남았다: %s", out)
+	}
+}
+
 func TestErrorKind(t *testing.T) {
 	tests := []struct {
 		err  error
@@ -49,6 +85,7 @@ func TestErrorKind(t *testing.T) {
 	}{
 		{&pgconn.PgError{Code: "28P01", Message: "secret-value"}, "sqlstate:28P01"},
 		{&clickhouse.Exception{Code: 516, Message: "secret-value"}, "clickhouse:516"},
+		{clickhouse.ErrAcquireConnTimeout, "pool_timeout"},
 		{context.DeadlineExceeded, "timeout"},
 		{&net.OpError{Op: "read", Err: os.ErrDeadlineExceeded}, "timeout"},
 		{&net.OpError{Op: "dial", Err: errors.New("secret-value refused")}, "connect"},

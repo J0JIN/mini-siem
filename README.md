@@ -113,6 +113,7 @@ docker compose -p <이전 이름> up -d --build --wait --remove-orphans
 |---|---|
 | `sqlstate:28P01` | PostgreSQL 비밀번호 불일치. 볼륨을 만들 때의 비밀번호로 되돌리거나 `docker compose exec postgres psql -U minisiem -c '\password'`로 바꾼다 |
 | `clickhouse:516` | ClickHouse 계정 또는 비밀번호 불일치. `up`을 다시 실행해 같은 값으로 컨테이너를 만든다 |
+| `pool_timeout` | ClickHouse 연결 풀의 자리가 모두 사용 중이다. DB가 응답하는지와 이벤트 저장이 몰리는지 확인한다 |
 | `connect`, `timeout` | DB가 꺼져 있거나 응답하지 않음, 또는 DSN의 주소나 포트가 틀림. `docker compose ps -a`와 DSN을 확인한다 |
 
 ### API 직접 실행

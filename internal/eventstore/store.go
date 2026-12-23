@@ -21,11 +21,17 @@ const (
 	// 대신 묶음을 기다리느라 요청 하나의 응답은 0.1초쯤 늦어진다.
 	asyncBelowEvents = 1000
 
-	// batch 하나의 storageBytes 합이다. ClickHouse가 insert에 쓰는 메모리는 이 값의 수 배에서 십여 배다.
+	// batch 하나의 storageBytes 합이다. ClickHouse가 insert에 쓰는 메모리는 보통 이 값의 십여 배 안쪽이지만,
+	// 여러 타입이 섞인 배열에서는 34배, 키가 서로 다른 작은 이벤트에서는 그 이상도 측정됐다.
 	maxBatchBytes = 32 << 20
+
+	// ClickHouse가 insert 쿼리 하나에 쓸 수 있는 메모리다. 이벤트 하나로도 수백 MiB를 쓸 수 있어
+	// batch를 나누는 것만으로는 막지 못한다. 약 4.8GiB인 개발 서버의 한도에서 동시 저장 4개를 기준으로 정했다.
+	maxInsertMemory = 1 << 30
 )
 
 // ErrRejected는 ClickHouse가 이벤트의 값을 저장할 수 없다는 뜻이다. 같은 이벤트로 재시도해도 실패한다.
+// 큰 batch는 전송 중에 서버가 연결을 끊어, 값이 원인이어도 ErrRejected가 아니라 연결 오류로 나올 수 있다.
 var ErrRejected = errors.New("event store rejected the events")
 
 // Store는 ClickHouse의 events 테이블에 이벤트를 저장한다.
@@ -41,7 +47,8 @@ func New(conn driver.Conn) *Store {
 //
 // 오류가 있으면 events[:stored]만 저장이 확인된 것이다. 오류가 ErrRejected면 나머지는 저장되지 않았다.
 // 그 밖의 오류에서는 나머지 중 일부나 전부가 저장됐을 수 있어, 재시도하면 중복될 수 있다.
-// ctx가 끝나면 ctx.Err()를 감싼 오류를 반환한다. 오류에는 입력값이나 서버 주소를 담지 않는다.
+// ctx가 끝나면 ctx.Err()를 감싼 오류를 반환한다. 다만 새 연결을 맺는 중에는 드라이버가 ctx를 무시해 늦어진다.
+// 접속과 handshake에 연결 옵션의 DialTimeout이 따로 걸리므로 최악에는 그 두 배까지 걸린다. 오류에는 입력값이나 서버 주소를 담지 않는다.
 func (s *Store) Insert(ctx context.Context, events []event.Event) (stored int, err error) {
 	for stored < len(events) {
 		n := batchLen(events[stored:])
@@ -82,6 +89,7 @@ func (s *Store) insertBatch(ctx context.Context, events []event.Event) error {
 		// ClickHouse 26.2부터 async insert가 기본이라 끌 때도 명시한다.
 		"async_insert":          async,
 		"wait_for_async_insert": 1,
+		"max_memory_usage":      maxInsertMemory,
 	}))
 	batch, err := s.conn.PrepareBatch(ctx, `INSERT INTO events (id, tenant_id, timestamp, ingested_at, source_type, source, host,
 		severity, category, action, message, src_ip, dst_ip, username, process_name, event_code, tags, attributes, raw)`)

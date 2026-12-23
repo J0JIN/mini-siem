@@ -72,7 +72,9 @@ func TestInsert(t *testing.T) {
 			for len(events) < tt.total {
 				events = append(events, parse(t, `"attributes":{}`))
 			}
-			if stored, err := store.Insert(ctx, events); stored != tt.total || err != nil {
+			queryID := fmt.Sprintf("minisiem-test-%s-%d", tt.name, time.Now().UnixNano())
+			stored, err := store.Insert(clickhouse.Context(ctx, clickhouse.WithQueryID(queryID)), events)
+			if stored != tt.total || err != nil {
 				t.Fatalf("Insert = %d, %v", stored, err)
 			}
 
@@ -103,7 +105,14 @@ func TestInsert(t *testing.T) {
 				}
 			}
 
-			clickhousetest.Exec(t, ctx, conn, "SYSTEM FLUSH LOGS asynchronous_insert_log")
+			clickhousetest.Exec(t, ctx, conn, "SYSTEM FLUSH LOGS asynchronous_insert_log, query_log")
+			// async에서는 요청을 받는 쿼리와 모아 쓰는 쿼리가 다르다. 메모리 상한은 둘 다에 있어야 한다.
+			if got := count(t, ctx, conn, `SELECT count() FROM system.query_log
+				WHERE type = 'QueryFinish' AND Settings['max_memory_usage'] = ? AND (query_id = ? OR query_id IN
+				(SELECT flush_query_id FROM system.asynchronous_insert_log WHERE query_id = ?))`,
+				fmt.Sprint(maxInsertMemory), queryID, queryID); got != 1+tt.async {
+				t.Errorf("메모리 상한이 적용된 쿼리 = %d, want %d", got, 1+tt.async)
+			}
 			if got := count(t, ctx, conn, `SELECT count() FROM system.asynchronous_insert_log
 				WHERE database = currentDatabase() AND table = 'events' AND status = 'Ok' AND rows = ?`, tt.total); got != tt.async {
 				t.Errorf("async inserts = %d, want %d", got, tt.async)
@@ -128,56 +137,71 @@ func TestInsertPartial(t *testing.T) {
 	}
 }
 
-// 서버가 묶은 요청 중 하나가 실패해도 각 요청은 자기 이벤트의 저장 결과를 받아야 한다.
+// 동시에 보낸 async 요청은 각자 자기 이벤트의 저장 결과를 받아야 한다.
 func TestInsertConcurrentAsync(t *testing.T) {
 	store, conn, ctx := openStore(t)
-	manyDays := make([]event.Event, 101) // 한 번에 쓸 수 있는 partition은 100개라 묶은 뒤에 실패한다.
-	for i := range manyDays {
-		manyDays[i] = parse(t, `"attributes":{}`)
-		manyDays[i].Timestamp = manyDays[i].Timestamp.AddDate(0, 0, -i)
+	// bad를 정상 요청 7개와 함께 보내고, 실패한 정상 요청의 수와 bad의 오류를 반환한다.
+	insertWith := func(t *testing.T, bad []event.Event) (failed uint64, badErr error) {
+		t.Helper()
+		requests := make([][]event.Event, 8)
+		for i := range requests {
+			requests[i] = []event.Event{parse(t, `"attributes":{}`)}
+		}
+		requests[3] = bad
+		errs := make([]error, len(requests))
+		var wg sync.WaitGroup
+		for i := range requests {
+			wg.Go(func() { _, errs[i] = store.Insert(ctx, requests[i]) })
+		}
+		wg.Wait()
+		for i, err := range errs {
+			want := uint64(1)
+			if err != nil {
+				want = 0
+				if i != 3 {
+					failed++
+				}
+			}
+			if got := count(t, ctx, conn, "SELECT count() FROM events WHERE id = ?", requests[i][0].ID); got != want {
+				t.Errorf("요청 %d: 저장 %d건, err %v", i, got, err)
+			}
+		}
+		return failed, errs[3]
 	}
-	badJSON := parse(t, `"attributes":{}`)
-	badJSON.Attributes = []byte(`{"secret":1,"secret":2}`)
 
-	for _, tt := range []struct {
-		name     string
-		bad      []event.Event
-		rejected bool
-	}{
-		{"값 오류", []event.Event{badJSON}, true},
-		{"쓰기 오류", manyDays, false},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			requests := make([][]event.Event, 8)
-			for i := range requests {
-				requests[i] = []event.Event{parse(t, `"attributes":{}`)}
-			}
-			requests[3] = tt.bad
-			errs := make([]error, len(requests))
-			var wg sync.WaitGroup
-			for i := range requests {
-				wg.Go(func() { _, errs[i] = store.Insert(ctx, requests[i]) })
-			}
-			wg.Wait()
+	t.Run("값 오류", func(t *testing.T) {
+		bad := parse(t, `"attributes":{}`)
+		bad.Attributes = []byte(`{"secret":1,"secret":2}`)
+		if failed, err := insertWith(t, []event.Event{bad}); failed != 0 || !errors.Is(err, ErrRejected) {
+			t.Errorf("실패한 정상 요청 %d개, err %v", failed, err)
+		}
+	})
 
-			for i, err := range errs {
-				if i == 3 {
-					if err == nil || errors.Is(err, ErrRejected) != tt.rejected {
-						t.Errorf("실패할 요청의 err = %v", err)
-					}
-				} else if tt.rejected && err != nil {
-					t.Errorf("다른 요청의 값 오류가 번졌다: %v", err)
-				}
-				var want uint64
-				if err == nil {
-					want = 1
-				}
-				if got := count(t, ctx, conn, "SELECT count() FROM events WHERE id = ?", requests[i][0].ID); got != want {
-					t.Errorf("요청 %d: 저장 %d건, err %v", i, got, err)
-				}
+	t.Run("쓰기 오류", func(t *testing.T) {
+		// 묶는 시점은 서버가 정하므로 실제로 다른 요청과 묶일 때까지 되풀이한다.
+		for range 5 {
+			bad := make([]event.Event, 101) // 한 번에 쓸 수 있는 partition은 100개라 묶은 뒤에 실패한다.
+			for i := range bad {
+				bad[i] = parse(t, `"attributes":{}`)
+				bad[i].Timestamp = bad[i].Timestamp.AddDate(0, 0, -i)
 			}
-		})
-	}
+			const grouped = `SELECT count() FROM system.asynchronous_insert_log
+				WHERE database = currentDatabase() AND status = 'FlushError' AND rows = 1 AND flush_query_id IN
+				(SELECT flush_query_id FROM system.asynchronous_insert_log WHERE database = currentDatabase() AND rows = 101)`
+			failed, err := insertWith(t, bad)
+			if err == nil || errors.Is(err, ErrRejected) {
+				t.Fatalf("실패할 요청의 err = %v", err)
+			}
+			clickhousetest.Exec(t, ctx, conn, "SYSTEM FLUSH LOGS asynchronous_insert_log")
+			if got := count(t, ctx, conn, grouped); got != failed {
+				t.Fatalf("함께 묶인 정상 요청 %d개, 오류를 받은 정상 요청 %d개", got, failed)
+			}
+			if failed > 0 {
+				return
+			}
+		}
+		t.Fatal("다른 요청과 묶이지 않아 확인하지 못했다")
+	})
 }
 
 // 집계 쓰기만 실패해도 events에는 남을 수 있으므로 ErrRejected로 알리면 안 된다.
@@ -234,8 +258,11 @@ func TestInsertUnresponsiveServer(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	if _, err := New(conn).Insert(ctx, []event.Event{parse(t, `"attributes":{}`)}); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("err = %v, want DeadlineExceeded", err)
+	start := time.Now()
+	_, err = New(conn).Insert(ctx, []event.Event{parse(t, `"attributes":{}`)})
+	// ctx보다 늦더라도 DialTimeout 안팎에서는 끝나야 한다.
+	if elapsed := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || elapsed > 2*time.Second {
+		t.Errorf("err = %v (%s), want DeadlineExceeded", err, elapsed)
 	}
 }
 
@@ -266,6 +293,8 @@ func TestBatchLen(t *testing.T) {
 	longKey := parse(t, `"attributes":{"`+strings.Repeat("k", 1300)+`":{`+leaves.String()+`"z":1}}`)
 	objects := parse(t, `"attributes":{"a":[{}`+strings.Repeat(`,{"x":1}`, 20_000)+`]}`)
 	small := parse(t, `"attributes":{}`)
+	quarter := event.Event{Raw: make([]byte, maxBatchBytes/8)} // raw만으로 한도의 1/4
+	over := event.Event{Raw: make([]byte, maxBatchBytes/8+1)}
 	for _, tt := range []struct {
 		name     string
 		events   []event.Event
@@ -275,6 +304,8 @@ func TestBatchLen(t *testing.T) {
 		{"건수 한도 초과", slices.Repeat([]event.Event{small}, event.MaxBulkEvents+1), event.MaxBulkEvents, event.MaxBulkEvents},
 		{"긴 키", slices.Repeat([]event.Event{longKey}, 1000), 100, 130},
 		{"객체 배열", []event.Event{small, objects, small}, 1, 1},
+		{"raw가 한도와 같음", []event.Event{quarter, quarter, quarter, quarter}, 4, 4},
+		{"raw가 한도를 넘음", []event.Event{quarter, quarter, quarter, over}, 3, 3},
 		{"한도를 혼자 넘는 이벤트", []event.Event{objects, small}, 1, 1},
 	} {
 		if got := batchLen(tt.events); got < tt.min || got > tt.max {
