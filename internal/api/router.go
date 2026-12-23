@@ -19,6 +19,17 @@ func New(logger *slog.Logger, clickhouse, postgres Pinger, store EventStore) htt
 	ingest := newIngester(logger, store)
 	mux.HandleFunc("POST /api/v1/events", ingest.handler(singleRoute))
 	mux.HandleFunc("POST /api/v1/events/bulk", ingest.handler(bulkRoute))
+	// 메서드가 다르면 아래 "/"의 파일 서버로 넘어가므로 경로마다 따로 받는다.
+	for path, allow := range map[string]string{
+		"/api/v1/health":      "GET, HEAD",
+		"/api/v1/events":      "POST",
+		"/api/v1/events/bulk": "POST",
+	} {
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Allow", allow)
+			writeError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "지원하지 않는 메서드입니다.", nil)
+		})
+	}
 	// 그 외 경로에는 임베디드 웹 UI를 제공한다.
 	mux.Handle("/", http.FileServerFS(web.Assets))
 

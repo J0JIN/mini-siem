@@ -148,7 +148,7 @@ printf '%s\n' "$event" '{}' | curl -H 'Content-Type: application/x-ndjson' -H "I
 # {"accepted":1,"rejected":1,"duplicates":0,"errors":[{"index":1,"errors":[...]}]}
 ```
 
-`timestamp`, `source_type`, `source`, `severity`(1~5), `message`는 필수다. 200은 저장이 확인됐다는 뜻이다. `accepted`와 `rejected`의 합은 보낸 이벤트 수이고, `duplicates`는 `accepted` 중 이미 저장돼 있던 수다. `errors`는 앞쪽 100건까지만 담으며, `index`는 0부터 세고 NDJSON의 빈 줄은 건너뛴다.
+`timestamp`, `source_type`, `source`, `severity`(1~5), `message`는 필수다. 200은 저장이 확인됐다는 뜻이다. `accepted`와 `rejected`의 합은 보낸 이벤트 수이고, `duplicates`는 `accepted` 중 이미 저장돼 있던 수다. `errors`는 앞쪽 100건까지만 담으며, `index`는 0부터 세고 NDJSON의 빈 줄은 건너뛴다. bulk의 형식은 `Content-Type`이 아니라 본문의 첫 글자로 정한다. `[`면 배열, 아니면 NDJSON이다.
 
 ### 재시도
 
@@ -158,21 +158,24 @@ printf '%s\n' "$event" '{}' | curl -H 'Content-Type: application/x-ndjson' -H "I
 - 이벤트에 UUID `id`를 직접 넣어도 된다. `id`, `source_type`, `timestamp`가 모두 같은 이벤트가 이미 있거나 요청 안에서 반복되면 처음 것만 저장한다. 나머지 필드가 달라도 덮어쓰지 않는다.
 - 키도 `id`도 없으면 중복을 확인하지 않으므로 다시 보낸 만큼 저장된다.
 
-정확히 한 번 저장된다는 보장은 없다. 같은 요청을 동시에 보내거나, 제한 시간이 지난 저장이 뒤늦게 끝나면 중복될 수 있다. 응답을 기다리다 끊으면 서버도 저장을 멈추지만 이미 저장된 이벤트는 남는다. 재시도는 앞 요청이 끝난 뒤에 한다. 드물게 원본만 저장되고 분 단위 집계가 빠진 경우에는 재시도가 그 이벤트를 건너뛰므로 집계가 복구되지 않는다.
+정확히 한 번 저장된다는 보장은 없다. 같은 요청을 동시에 보내거나, 제한 시간이 지난 저장이 뒤늦게 끝나면 중복될 수 있다. 응답을 기다리다 끊으면 API는 기다리기를 멈추지만 DB는 저장을 마칠 수 있다. 바로 재시도하지 말고 몇 초 뒤에 한다. 드물게 원본만 저장되고 분 단위 집계가 빠진 경우에는 재시도가 그 이벤트를 건너뛰므로 집계가 복구되지 않는다.
 
 | 상태 | `code` | 다시 보내기 |
 |---|---|---|
 | 400 | `invalid_event`, `all_events_rejected`, `empty_request`, `malformed_request`, `invalid_idempotency_key` | 요청을 고친다 |
 | 400, 408 | `incomplete_body`, `body_timeout` | 본문은 5초 안에 모두 보내야 한다 |
 | 413 | `body_too_large`, `too_many_events` | 나눠 보낸다 |
+| 405 | `method_not_allowed` | `POST`로 보낸다 |
 | 415 | `unsupported_media_type` | `Content-Type`을 고친다 |
 | 422 | `storage_rejected` | 소용없다. DB가 값을 거부했다 |
 | 429 | `too_many_requests` | `Retry-After` 뒤에 보낸다. 저장된 이벤트는 없다 |
-| 503 | `storage_timeout` | `Retry-After` 뒤에 보낸다. 계속 실패하면 나눠 보낸다 |
-| 503 | `storage_failed` | 일시적인 장애인지 이벤트가 원인인지 알 수 없다. 몇 번만 시도하고, 계속 실패하면 나눠 보낸다 |
+| 503 | `storage_timeout` | `Retry-After` 뒤에 같은 키와 같은 본문으로 보낸다 |
+| 503 | `storage_failed` | 일시적인 장애인지 이벤트가 원인인지 알 수 없다. 같은 키와 같은 본문으로 몇 번만 다시 보낸다 |
+
+503이 계속되면 나눠 보내야 할 수 있다. 나누면 순번이 바뀌어 `Idempotency-Key`만으로는 이미 저장된 이벤트를 알아보지 못하고 중복 저장한다. 나눠 보낼 가능성이 있으면 처음부터 이벤트마다 `id`를 넣는다.
 
 - 저장 실패(422, 503)의 `details`에는 저장이 확인된 건수 `stored`와 `duplicates`, `rejected`, `retry`(`yes`, `no`, `unknown`)가 있다. 503에서는 `stored`보다 많이 저장됐을 수 있다.
-- 저장은 한 번에 4개 요청까지 처리한다. 본문을 받고 있거나 기다리는 요청은 `/events` 32개, `/events/bulk` 8개까지이며 넘으면 429다. 응답은 요청을 받은 뒤 10초 안에 온다.
+- 저장은 한 번에 4개 요청까지 처리한다. 동시에 받는 요청은 저장 중인 요청을 포함해 `/events` 32개, `/events/bulk` 8개까지이며 넘으면 429다. 응답은 요청을 받은 뒤 10초 안에 온다.
 - 원인은 API 로그의 `event store failed`에서 `cause`로 확인한다. `clickhouse:241`은 메모리 부족이다. 이벤트가 커서 매번 실패하는 경우와 서버가 잠시 바쁜 경우를 구분할 수 없다. `pool_timeout`은 ClickHouse 연결 풀의 자리가 모두 사용 중이라는 뜻이다.
 
 ## 문서

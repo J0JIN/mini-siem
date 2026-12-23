@@ -366,6 +366,61 @@ func TestIngestUnresponsiveDatabase(t *testing.T) {
 	}
 }
 
+// panic이 나도 프로세스가 살아 있고, 자리가 돌아오며, panic 값이 응답과 로그에 나오지 않아야 한다.
+func TestIngestStorePanic(t *testing.T) {
+	var logs bytes.Buffer
+	handler := New(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, insertFunc(func(context.Context, []event.Event) (int, error) {
+		panic("secret-value")
+	}))
+	for range maxStoring + 1 {
+		rec := do(handler, newRequest("events", "application/json", strings.NewReader(eventJSON(""))))
+		if body := rec.Body.String(); rec.Code != 503 || !strings.Contains(body, `"code":"storage_failed"`) ||
+			!strings.Contains(body, `"retry":"unknown"`) || strings.Contains(body+logs.String(), "secret-value") {
+			t.Errorf("%d %s\n%s", rec.Code, body, logs.String())
+		}
+	}
+}
+
+// duplicateStore는 첫 이벤트를 중복으로 보거나 중복 확인에 실패한다.
+type duplicateStore struct {
+	insertFunc
+	err error
+}
+
+func (s duplicateStore) WithoutDuplicates(_ context.Context, events []event.Event) ([]event.Event, error) {
+	return events[1:], s.err
+}
+
+func TestIngestDuplicateFailures(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		err     error
+		inserts int
+		want    string
+	}{
+		{"중복 확인 실패", eventstore.ErrTimeout, 0, `"details":{"stored":0,"duplicates":0,"rejected":0,"retry":"yes"}`},
+		{"중복이 있을 때 저장 실패", nil, 1, `"details":{"stored":0,"duplicates":1,"rejected":0,"retry":"unknown"}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			inserts := 0
+			store := duplicateStore{func(context.Context, []event.Event) (int, error) { inserts++; return 0, errors.New("connect") }, tt.err}
+			rec := do(newAPI(store), newRequest("events/bulk", "application/json", strings.NewReader("["+eventJSON("")+","+eventJSON("")+"]")))
+			if rec.Code != 503 || inserts != tt.inserts || !strings.Contains(rec.Body.String(), tt.want) {
+				t.Errorf("%d %s, Insert %d번", rec.Code, rec.Body, inserts)
+			}
+		})
+	}
+}
+
+func TestMethodNotAllowed(t *testing.T) {
+	for path, method := range map[string]string{"events": "GET", "events/bulk": "OPTIONS", "health": "POST"} {
+		rec := do(newAPI(nil), httptest.NewRequest(method, "/api/v1/"+path, nil))
+		if rec.Code != 405 || rec.Header().Get("Allow") == "" || !strings.Contains(rec.Body.String(), `"code":"method_not_allowed"`) {
+			t.Errorf("%s %s = %d %s", method, path, rec.Code, rec.Body)
+		}
+	}
+}
+
 // failAfter는 앞의 n건만 저장하고 연결이 끊긴 것처럼 실패한다.
 type failAfter struct {
 	*eventstore.Store

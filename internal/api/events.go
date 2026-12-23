@@ -125,7 +125,8 @@ func (g *ingester) handler(route ingestRoute) http.HandlerFunc {
 		// 쓰기 제한의 설정값이 더 짧아도 저장 결과를 보낼 수 있게 맞춘다.
 		_ = http.NewResponseController(w).SetWriteDeadline(start.Add(responseLimit))
 
-		// 클라이언트가 끊으면 저장도 멈춘다. 계속하면 그사이 온 재시도가 중복으로 저장되기 쉽다.
+		// 클라이언트가 끊으면 저장을 취소한다. 계속하면 그사이 온 재시도가 중복으로 저장되기 쉽다.
+		// 취소해도 DB가 이미 받은 이벤트는 저장될 수 있다.
 		ctx, cancel := context.WithDeadline(r.Context(), start.Add(ingestTimeout))
 		defer cancel()
 		select {
@@ -196,12 +197,18 @@ func (g *ingester) save(ctx context.Context, events []event.Event) (stored, dupl
 	go func() {
 		defer func() { <-g.storing }()
 		var res result
+		// net/http는 이 고루틴의 panic을 막아 주지 않아 프로세스 전체가 끝난다. panic 값에는 입력이 들어갈 수 있어 버린다.
+		defer func() {
+			if recover() != nil {
+				res.err = errors.New("panic")
+			}
+			done <- res
+		}()
 		fresh, err := g.store.WithoutDuplicates(ctx, events)
 		if res.err = err; err == nil {
 			res.duplicates = len(events) - len(fresh)
 			res.stored, res.err = g.store.Insert(ctx, fresh)
 		}
-		done <- res
 	}()
 
 	select {
