@@ -31,4 +31,8 @@ type Event struct {
 	Tags        []string        `json:"tags,omitempty"`
 	Attributes  json.RawMessage `json:"attributes"`
 	Raw         json.RawMessage `json:"raw"`
+
+	// AttributesOverhead는 ClickHouse가 attributes를 펼칠 때 원문 외에 더 쓰는 바이트 수의 추정치다.
+	// Parse가 채우며, 저장할 때 batch를 나누는 데만 쓴다.
+	AttributesOverhead int `json:"-"`
 }

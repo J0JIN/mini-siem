@@ -17,25 +17,33 @@ var (
 	errPathBytes     = errors.New("has too many values under long keys")
 )
 
-const minPathBytes = 256 << 10
+const (
+	minPathBytes = 256 << 10
+	// ClickHouse는 배열 안의 객체마다 JSON 컬럼의 행을 하나씩 만든다. 키가 제각각이면 {"x":1} 하나에 약 2KiB를 쓴다.
+	arrayObjectBytes = 2 << 10
+)
 
 // checkAttributes는 ClickHouse JSON 컬럼이 거부하는 객체를 찾는다. 통과시키면 insert batch 전체가 실패한다.
 // 날짜형 문자열은 검사하지 않는다. input_format_try_infer_dates=0과 input_format_try_infer_datetimes=0으로
 // insert한다고 전제하며, 추론을 켜면 일부 문자열이 batch를 실패시키거나 다른 값으로 저장된다.
-// data는 깊이를 제한한 유효한 JSON 객체여야 한다.
-func checkAttributes(data []byte) error {
+// data는 깊이를 제한한 유효한 JSON 객체여야 한다. overhead는 Event.AttributesOverhead다.
+func checkAttributes(data []byte) (overhead int, err error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	// ClickHouse는 값마다 상위 키를 모두 이어 붙인 path를 만든다. 긴 키 하나에 값이 많으면
 	// 256KiB 입력이 수 GiB로 늘어나므로 path 길이의 합을 입력 크기에 비례하게 제한한다.
 	// 하한은 작은 이벤트의 긴 키를 위한 것이다. 최대 건수인 요청 하나가 하한을 모두 채우면 약 2.5GiB다.
-	c := attributeChecker{dec: dec, pathBytes: max(maxJSONDepth*len(data), minPathBytes)}
-	return c.value("", nil, nil)
+	limit := max(maxJSONDepth*len(data), minPathBytes)
+	c := attributeChecker{dec: dec, pathBytes: limit}
+	err = c.value("", nil, nil)
+	return limit - c.pathBytes + c.arrayObjects*arrayObjectBytes, err
 }
 
 type attributeChecker struct {
 	dec       *json.Decoder
 	pathBytes int // 더 만들 수 있는 path 길이의 합
+	// 배열의 원소인 객체 수
+	arrayObjects int
 }
 
 // arrayNumbers는 가장 바깥 배열 하나에 든 정수의 종류다. 원소인 객체의 안쪽은 따로 센다.
@@ -64,6 +72,9 @@ func (c *attributeChecker) value(path string, paths map[string]struct{}, array *
 		}
 	}
 	if tok == json.Delim('{') {
+		if array != nil {
+			c.arrayObjects++
+		}
 		return c.object(path, paths)
 	}
 

@@ -2,30 +2,27 @@ package clickhouse
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
-	"os"
 	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
 
-	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 
+	"minisiem/internal/clickhousetest"
 	"minisiem/internal/event"
+	"minisiem/internal/eventstore"
 )
 
-// 실제 서버에 임시 database를 만들어 검증한다. CLICKHOUSE_DSN이 없으면 건너뛴다.
+// 실제 서버에 임시 database를 만들어 검증한다.
 func TestMigrate(t *testing.T) {
-	dsn := os.Getenv("CLICKHOUSE_DSN")
-	if dsn == "" {
-		t.Skip("CLICKHOUSE_DSN is not set")
-	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	conn := openTestDB(t, dsn)
+	conn := clickhousetest.Open(t)
 
 	all := []string{"0001_events.sql", "0002_events_per_minute.sql", "0003_events_per_minute_mv.sql"}
 	expect := func(step string, got []string, err error, want []string) {
@@ -51,7 +48,7 @@ func TestMigrate(t *testing.T) {
 	expect("after failure", applied, err, all[1:])
 
 	// DDL은 성공했지만 이력을 기록하지 못한 상태에서도 복구된다.
-	exec(t, ctx, conn, "TRUNCATE TABLE schema_migrations")
+	clickhousetest.Exec(t, ctx, conn, "TRUNCATE TABLE schema_migrations")
 	applied, err = Migrate(ctx, conn)
 	expect("lost history", applied, err, all)
 	applied, err = Migrate(ctx, conn)
@@ -94,14 +91,16 @@ func checkEvents(t *testing.T, ctx context.Context, conn driver.Conn) {
 	}
 	login := parse(1234*time.Millisecond, 3, `"message":"Login FAILED for root","src_ip":"10.0.0.1","dst_ip":"2001:db8::1",
 		"username":"root","tags":["a","b"],"attributes":{"port":22,"geo":{"country":"KR"}}`)
-	if err := insert(ctx, conn, login, parse(2*time.Second, 3, `"message":"로그인 성공"`)); err != nil {
+	store := eventstore.New(conn)
+	if _, err := store.Insert(ctx, []event.Event{login, parse(2*time.Second, 3, `"message":"로그인 성공"`)}); err != nil {
 		t.Fatal(err)
 	}
 	// 같은 키가 다른 part에 있어도 합산되어야 한다.
-	if err := insert(ctx, conn,
+	if _, err := store.Insert(ctx, []event.Event{
 		parse(3*time.Second, 3, `"message":"logout"`),
 		parse(4*time.Second, 5, `"message":"malware"`),
-		parse(time.Minute, 3, `"message":"next minute"`)); err != nil {
+		parse(time.Minute, 3, `"message":"next minute"`),
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -151,22 +150,14 @@ func checkEvents(t *testing.T, ctx context.Context, conn driver.Conn) {
 
 // event.Parse가 통과시킨 attributes는 모두 저장되고, 거부한 attributes는 실제로 batch 전체를 실패시켜야 한다.
 func TestAttributesBoundary(t *testing.T) {
-	dsn := os.Getenv("CLICKHOUSE_DSN")
-	if dsn == "" {
-		t.Skip("CLICKHOUSE_DSN is not set")
-	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	conn := openTestDB(t, dsn)
+	conn := clickhousetest.Open(t)
 	if _, err := Migrate(ctx, conn); err != nil {
 		t.Fatal(err)
 	}
 
-	// checkAttributes가 전제하는 insert 설정이다.
-	ctx = clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
-		"input_format_try_infer_dates": 0, "input_format_try_infer_datetimes": 0,
-	}))
-
+	store := eventstore.New(conn)
 	now := time.Now()
 	parse := func(attributes string) (event.Event, error) {
 		return event.Parse(fmt.Appendf(nil, `{"timestamp":%q,"source_type":"test","source":"test","severity":1,"message":"m","attributes":%s}`,
@@ -214,7 +205,7 @@ func TestAttributesBoundary(t *testing.T) {
 			t.Fatalf("Parse(%.60s): %v", attributes, err)
 		}
 	}
-	if err := insert(ctx, conn, events...); err != nil {
+	if _, err := store.Insert(ctx, events); err != nil {
 		t.Fatalf("통과한 이벤트를 저장하지 못했다: %v", err)
 	}
 	stored := uint64(len(accepted))
@@ -246,10 +237,13 @@ func TestAttributesBoundary(t *testing.T) {
 		}
 		bad := events[0]
 		bad.Attributes = []byte(attributes)
-		if err := insert(ctx, conn, events[0], bad); err == nil {
+		n, err := store.Insert(ctx, []event.Event{events[0], bad})
+		if err == nil {
 			t.Errorf("%.60s: ClickHouse가 저장했다. 검증이 필요 이상으로 엄격하다", attributes)
-			stored += 2
+		} else if !errors.Is(err, eventstore.ErrRejected) {
+			t.Errorf("%.60s: err = %v, want ErrRejected", attributes, err)
 		}
+		stored += uint64(n)
 	}
 	// 실패한 batch는 정상 이벤트와 집계에도 흔적을 남기지 않는다.
 	if got := count("SELECT count() FROM events"); got != stored {
@@ -257,68 +251,5 @@ func TestAttributesBoundary(t *testing.T) {
 	}
 	if got := count("SELECT sum(events) FROM events_per_minute"); got != stored {
 		t.Errorf("events_per_minute = %d, want %d", got, stored)
-	}
-}
-
-func insert(ctx context.Context, conn driver.Conn, events ...event.Event) error {
-	batch, err := conn.PrepareBatch(ctx, "INSERT INTO events")
-	if err != nil {
-		return err
-	}
-	defer batch.Close()
-	for _, ev := range events {
-		if err := batch.Append(ev.ID, ev.TenantID, ev.Timestamp, ev.IngestedAt, ev.SourceType, ev.Source, ev.Host,
-			ev.Severity, ev.Category, ev.Action, ev.Message, nullableIP(ev.SrcIP), nullableIP(ev.DstIP), ev.Username,
-			ev.ProcessName, ev.EventCode, ev.Tags, ev.Attributes, string(ev.Raw)); err != nil {
-			return err
-		}
-	}
-	return batch.Send()
-}
-
-func nullableIP(ip netip.Addr) *netip.Addr {
-	if !ip.IsValid() {
-		return nil
-	}
-	return &ip
-}
-
-// openTestDB는 테스트가 끝나면 삭제되는 database에 연결한다.
-func openTestDB(t *testing.T, dsn string) driver.Conn {
-	t.Helper()
-	open := func(database string) driver.Conn {
-		opts, err := clickhouse.ParseDSN(dsn)
-		if err != nil {
-			t.Fatal("invalid CLICKHOUSE_DSN")
-		}
-		opts.DialTimeout = 5 * time.Second
-		opts.ReadTimeout = 30 * time.Second
-		if database != "" {
-			opts.Auth.Database = database
-		}
-		conn, err := clickhouse.Open(opts)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { conn.Close() })
-		return conn
-	}
-
-	admin := open("")
-	name := fmt.Sprintf("minisiem_test_%d", time.Now().UnixNano())
-	exec(t, t.Context(), admin, "CREATE DATABASE "+name)
-	t.Cleanup(func() {
-		// t.Context()는 Cleanup 전에 취소된다.
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		exec(t, ctx, admin, "DROP DATABASE "+name)
-	})
-	return open(name)
-}
-
-func exec(t *testing.T, ctx context.Context, conn driver.Conn, query string) {
-	t.Helper()
-	if err := conn.Exec(ctx, query); err != nil {
-		t.Fatalf("%s: %v", query, err)
 	}
 }
