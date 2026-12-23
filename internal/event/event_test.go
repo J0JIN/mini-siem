@@ -3,6 +3,8 @@ package event
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -162,5 +164,165 @@ func TestParseBulk(t *testing.T) {
 	}
 	if _, rejected, err := ParseBulk([]byte(strings.Repeat("1\n", MaxBulkEvents)), now); err != nil || len(rejected) != MaxBulkEvents {
 		t.Errorf("최대 개수: rejected = %d, err = %v", len(rejected), err)
+	}
+}
+
+// raw는 json.Marshal이 만들 수 없는 입력을 위해 유효한 이벤트에 필드 원문을 덧붙인다.
+func raw(t *testing.T, omit, fields string) []byte {
+	t.Helper()
+	base := sample(t, map[string]any{omit: nil})
+	return []byte(string(base[:len(base)-1]) + "," + fields + "}")
+}
+
+func fieldErrors(t *testing.T, err error) ValidationError {
+	t.Helper()
+	var invalid ValidationError
+	if err != nil && !errors.As(err, &invalid) {
+		t.Fatalf("err = %#v, want ValidationError", err)
+	}
+	return invalid
+}
+
+// 허용과 거부의 DB 동작은 migrations/clickhouse의 통합 테스트가 확인한다.
+func TestParseAttributes(t *testing.T) {
+	longKey := strings.Repeat("k", 1000)
+	wide := strings.TrimSuffix(strings.Repeat(`{},`, 1000), ",")
+	var leaves strings.Builder
+	for i := range 1000 {
+		fmt.Fprintf(&leaves, `"%d":1,`, i)
+	}
+	tests := []struct {
+		name, attributes string
+		ok               bool
+	}{
+		{"중복 키", `{"a":1,"a":2}`, false},
+		{"escape로 쓴 중복 키", `{"a":1,"\u0061":2}`, false},
+		{"null 중복 키", `{"a":null,"a":1}`, false},
+		{"빈 중복 키", `{"":1,"":2}`, false},
+		{"객체와 값의 중복 키", `{"a":{},"a":1}`, false},
+		{"중첩 객체의 중복 키", `{"a":{"b":1,"b":2}}`, false},
+		{"배열 안 중복 키", `{"a":[1,[{"x":1,"x":2}]]}`, false},
+		{"path 충돌", `{"a.b":1,"a":{"b":2}}`, false},
+		{"path 충돌 역순", `{"a":{"b":2},"a.b":1}`, false},
+		{"배열 값의 path 충돌", `{"a.b":[],"a":{"b":2}}`, false},
+		{"빈 키의 path 충돌", `{"a.":1,"a":{"":2}}`, false},
+		{"배열 안 path 충돌", `{"a":[{"x.y":1,"x":{"y":2}}]}`, false},
+		{"다른 객체의 같은 키", `{"a":[{"x":1},{"x":2}],"x":3,"b":{"x":4}}`, true},
+		{"값과 하위 path", `{"a":1,"a.b":2}`, true},
+		{"null과 겹치는 path", `{"a.b":null,"a":{"b":2}}`, true},
+		{"빈 객체와 겹치는 path", `{"a.b":1,"a":{"b":{}}}`, true},
+		{"대소문자가 다른 키", `{"a":1,"A":2}`, true},
+		{"빈 키", `{"":1}`, true},
+		{"path 총량 초과", `{"` + longKey + `":{` + leaves.String() + `"z":1}}`, false},
+		{"긴 키 하나", `{"` + longKey + `":1}`, true},
+		{"객체 배열", `{"a":[` + wide + `]}`, true},
+
+		{"uint64 최대", `{"a":18446744073709551615}`, true},
+		{"uint64 초과", `{"a":18446744073709551616}`, false},
+		{"int64 최소", `{"a":-9223372036854775808}`, true},
+		{"int64 미만", `{"a":[-9223372036854775809]}`, false},
+		{"음의 0", `{"a":-0}`, true},
+		{"float64 최대", `{"a":1.7976931348623157e308}`, true},
+		{"float64 초과", `{"a":1e400}`, false},
+		{"0으로 내려가는 실수", `{"a":1e-400}`, true},
+		{"큰 정수의 실수 표기", `{"a":18446744073709551616.0}`, true},
+		{"긴 가수로 범위를 숨긴 실수", `{"a":0.` + strings.Repeat("0", 150_000) + `1e150400}`, false},
+		{"문자열 속 큰 수", `{"a":"1e400"}`, true},
+
+		{"짝 있는 surrogate", `{"a":"\ud83d\ude00"}`, true},
+		{"high surrogate", `{"a":"\ud800"}`, false},
+		{"low surrogate", `{"a":"\udc00"}`, false},
+		{"high 두 번", `{"a":"\ud800\ud800"}`, false},
+		{"high 뒤 일반 escape", `{"a":"\ud800\u0041"}`, false},
+		{"키의 surrogate", `{"a":[{"\ud800":1}]}`, false},
+		{"escape된 역슬래시", `{"a":"\\ud800"}`, true},
+		{"NUL", `{"\u0000":"\u0000"}`, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ev, err := Parse(raw(t, "", `"attributes":`+tt.attributes), now)
+			invalid := fieldErrors(t, err)
+			if tt.ok {
+				if err != nil || string(ev.Attributes) != tt.attributes {
+					t.Fatalf("Attributes = %.100s, err = %v", ev.Attributes, err)
+				}
+			} else if len(invalid) != 1 || invalid[0].Field != "attributes" {
+				t.Fatalf("err = %v, want attributes 필드 오류 하나", err)
+			}
+		})
+	}
+}
+
+func TestParseTopLevel(t *testing.T) {
+	long := strings.Repeat("9", 1000)
+	for _, tt := range []struct {
+		name, omit, fields string
+		want               []string // 오류 필드. nil이면 허용한다.
+	}{
+		{"대소문자 변형은 모르는 필드", "", `"Severity":5,"MESSAGE":"x","Tags":1`, nil},
+		{"변형만으로는 필수 필드를 채우지 못함", "severity", `"Severity":5`, []string{"severity"}},
+		{"escape로 쓴 정확한 이름", "severity", `"s\u0065verity":3`, nil},
+		{"중복 필드", "", `"severity":3`, []string{"severity"}},
+		{"null 중복 필드", "", `"message":null`, []string{"message"}},
+		{"모르는 필드의 중복", "", `"x":1,"x":2,"tenant_id":"a","tenant_id":"b"`, nil},
+		{"모르는 필드의 큰 수와 surrogate", "", `"x":[1e400,"\ud800"]`, nil},
+		{"긴 severity", "severity", `"severity":` + long, []string{"severity"}},
+		{"실수 severity", "severity", `"severity":3.5`, []string{"severity"}},
+		{"타입 오류 여러 개", "message", `"message":` + long + `,"host":{"a":"` + long + `"},"tags":["a",` + long + `]`,
+			[]string{"message", "host", "tags"}},
+		{"message의 surrogate", "message", `"message":"a\ud800"`, []string{"message"}},
+		{"tag의 surrogate", "", `"tags":["\udc00"]`, []string{"tags"}},
+		{"message의 짝 있는 surrogate", "message", `"message":"\ud83d\ude00"`, nil},
+		{"잘못된 UTF-8", "message", "\"message\":\"a\xff\"", []string{""}},
+		{"모르는 필드의 잘못된 UTF-8", "", "\"x\":\"\xed\xa0\x80\"", []string{""}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ev, err := Parse(raw(t, tt.omit, tt.fields), now)
+			var got []string
+			for _, f := range fieldErrors(t, err) {
+				got = append(got, f.Field)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("오류 필드 = %q, want %q", got, tt.want)
+			}
+			if err != nil && len(err.Error()) > 200 {
+				t.Errorf("오류에 입력값이 들어 있다: %.200s", err)
+			}
+			if err == nil && ev.Severity != 3 {
+				t.Errorf("Severity = %d, want 3", ev.Severity)
+			}
+		})
+	}
+}
+
+func TestParseBulkBOM(t *testing.T) {
+	good := string(sample(t, nil))
+	for name, body := range map[string]string{
+		"배열":     "\ufeff [" + good + "]",
+		"NDJSON": "\ufeff" + good + "\n" + good,
+	} {
+		events, rejected, err := ParseBulk([]byte(body), now)
+		if err != nil || len(events) == 0 || len(rejected) != 0 {
+			t.Errorf("%s: events = %d, rejected = %v, err = %v", name, len(events), rejected, err)
+		}
+	}
+	if _, _, err := ParseBulk([]byte("\ufeff"), now); !errors.Is(err, ErrEmptyBulk) {
+		t.Errorf("BOM만 있는 본문: err = %v", err)
+	}
+}
+
+// 배열의 잘못된 이벤트 하나가 나머지를 막지 않는다.
+func TestParseBulkIsolatesInvalidEvent(t *testing.T) {
+	good := string(sample(t, nil))
+	items := []string{good}
+	for _, bad := range []string{
+		`"attributes":{"a":1,"a":2}`, `"attributes":{"a":1e400}`, `"attributes":{"a":"\ud800"}`, "\"x\":\"\xff\"",
+	} {
+		items = append(items, string(raw(t, "", bad)))
+	}
+	items = append(items, good)
+	events, rejected, err := ParseBulk([]byte("["+strings.Join(items, ",")+"]"), now)
+	if err != nil || len(events) != 2 || len(rejected) != len(items)-2 {
+		t.Errorf("events = %d, rejected = %+v, err = %v", len(events), rejected, err)
 	}
 }
