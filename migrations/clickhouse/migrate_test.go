@@ -147,20 +147,117 @@ func checkEvents(t *testing.T, ctx context.Context, conn driver.Conn) {
 	if !strings.Contains(strings.Join(plan, "\n"), "message_text") {
 		t.Errorf("text index is not used:\n%s", strings.Join(plan, "\n"))
 	}
+}
 
-	// event.Parse가 통과시키는 중복 path 하나가 batch 전체를 실패시킨다. 이 설정을 켜면 첫 값만 남는다.
-	dup := parse(0, 1, `"message":"dup","attributes":{"a.b":1,"a":{"b":2}}`)
-	good := parse(0, 1, `"message":"good"`)
-	if err := insert(ctx, conn, good, dup); err == nil {
-		t.Error("duplicate JSON path was accepted")
+// event.Parse가 통과시킨 attributes는 모두 저장되고, 거부한 attributes는 실제로 batch 전체를 실패시켜야 한다.
+func TestAttributesBoundary(t *testing.T) {
+	dsn := os.Getenv("CLICKHOUSE_DSN")
+	if dsn == "" {
+		t.Skip("CLICKHOUSE_DSN is not set")
 	}
-	expectCount(5, "SELECT count() FROM events")
-	expectCount(5, "SELECT sum(events) FROM events_per_minute")
-	skip := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"type_json_skip_duplicated_paths": 1}))
-	if err := insert(skip, conn, good, dup); err != nil {
-		t.Error(err)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	conn := openTestDB(t, dsn)
+	if _, err := Migrate(ctx, conn); err != nil {
+		t.Fatal(err)
 	}
-	expectCount(7, "SELECT count() FROM events")
+
+	// checkAttributes가 전제하는 insert 설정이다.
+	ctx = clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
+		"input_format_try_infer_dates": 0, "input_format_try_infer_datetimes": 0,
+	}))
+
+	now := time.Now()
+	parse := func(attributes string) (event.Event, error) {
+		return event.Parse(fmt.Appendf(nil, `{"timestamp":%q,"source_type":"test","source":"test","severity":1,"message":"m","attributes":%s}`,
+			now.Format(time.RFC3339), attributes), now)
+	}
+	count := func(query string) (n uint64) {
+		t.Helper()
+		if err := conn.QueryRow(ctx, query).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// 짧은 값 여러 개가 긴 키를 공유해 path 총량 한도에 가까운 256KiB 이벤트
+	var expanded strings.Builder
+	fmt.Fprintf(&expanded, `{"%s":{"x":0`, strings.Repeat("k", 280))
+	for i := range 22_000 {
+		fmt.Fprintf(&expanded, `,"%d":1`, i)
+	}
+	expanded.WriteString("}}")
+
+	// 날짜로 추론하면 저장에 실패하거나 다른 값으로 바뀌는 문자열. 저장한 뒤 원문과 비교한다.
+	dates := []string{
+		`{"a":["2026-02-30","2026-01-01 00:00:00"]}`, `{"a":["2026-01/01","2026-01-01 00:00:00"]}`,
+		`{"a":[["2025-02-29"],["2026-01-01 00:00:00.5"]]}`,
+		`{"a":"2026-02-30"}`, `{"a":"2026-01-01T09:00:00+09:00"}`, `{"a":"1900-01-01"}`,
+	}
+	accepted := append(slices.Clone(dates),
+		`{}`, `{"":1}`, `{"a":1,"A":2}`, `{"a":1,"a.b":2}`, `{"a":{"b":2},"a.b":null}`, `{"a.b":1,"a":{"b":{}}}`,
+		`{"a":[{"x":1},{"x":2}]}`, `{"a":[1,"b",null,true,{"c":1},[2]]}`,
+		`{"a":18446744073709551615,"b":-9223372036854775808,"c":-0}`, `{"a":[18446744073709551615,-1,1.5]}`,
+		`{"a":1.7976931348623157e308,"b":1e-400,"c":18446744073709551616.0}`, `{"a":0.`+strings.Repeat("9", 1000)+`}`,
+		`{"a":[18446744073709551615,-1]}`, `{"a":[{"b":-1},{"b":18446744073709551615}]}`,
+		`{"a":[{"b":[-1,1]},{"b":[18446744073709551615]}]}`, `{"a":[[-1,1],["x"]],"b":[[1,2],[1.5]]}`,
+		`{"a":"9999-12-31 23:59:59"}`, `{"a":["2026-01-01","9999-12-31 23:59:59","x"]}`,
+		`{"\u0000":"\u0000"}`, `{"a":"\ud83d\ude00","b":"\\ud800"}`, `{"a":"0000-00-00","b":["2026-01-31","x"]}`,
+		strings.Repeat(`{"a":`, 31)+"1"+strings.Repeat("}", 31),
+		`{"a":`+strings.Repeat("[", 30)+"1"+strings.Repeat("]", 30)+"}",
+		expanded.String(),
+	)
+	events := make([]event.Event, len(accepted))
+	for i, attributes := range accepted {
+		var err error
+		if events[i], err = parse(attributes); err != nil {
+			t.Fatalf("Parse(%.60s): %v", attributes, err)
+		}
+	}
+	if err := insert(ctx, conn, events...); err != nil {
+		t.Fatalf("통과한 이벤트를 저장하지 못했다: %v", err)
+	}
+	stored := uint64(len(accepted))
+	if got := count("SELECT count() FROM events"); got != stored {
+		t.Fatalf("events = %d, want %d", got, stored)
+	}
+	for i, want := range dates {
+		var got string
+		if err := conn.QueryRow(ctx, "SELECT toString(attributes) FROM events WHERE id = ?", events[i].ID).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		// ClickHouse는 JSON을 출력할 때 /를 escape한다.
+		if got = strings.ReplaceAll(got, `\/`, "/"); got != want {
+			t.Errorf("attributes = %s, want %s", got, want)
+		}
+	}
+
+	for _, attributes := range []string{
+		`{"a":1,"a":2}`, `{"a":1,"\u0061":2}`, `{"a":null,"a":1}`, `{"a":[1,[{"x":1,"x":2}]]}`,
+		`{"a.b":1,"a":{"b":2}}`, `{"a.b":[],"a":{"b":2}}`, `{"a.":1,"a":{"":2}}`, `{"a":[{"x.y":1,"x":{"y":2}}]}`,
+		`{"a":18446744073709551616}`, `{"a":-9223372036854775809}`, `{"a":1e400}`, `{"a":1.7976931348623159e308}`,
+		`{"a":0.` + strings.Repeat("0", 150_000) + `1e150400}`,
+		`{"a":[[-1,1],[18446744073709551615]]}`, `{"a":[[[-1],[1]],[[18446744073709551615]]]}`,
+		`{"a":[{"b":[[-1,1],[18446744073709551615]]}]}`,
+		`{"a":"\ud800"}`, `{"a":"\udc00"}`, `{"a":"\ud800\u0041"}`, `{"\ud800":1}`,
+	} {
+		if _, err := parse(attributes); err == nil {
+			t.Errorf("Parse(%.60s) 오류가 없다", attributes)
+		}
+		bad := events[0]
+		bad.Attributes = []byte(attributes)
+		if err := insert(ctx, conn, events[0], bad); err == nil {
+			t.Errorf("%.60s: ClickHouse가 저장했다. 검증이 필요 이상으로 엄격하다", attributes)
+			stored += 2
+		}
+	}
+	// 실패한 batch는 정상 이벤트와 집계에도 흔적을 남기지 않는다.
+	if got := count("SELECT count() FROM events"); got != stored {
+		t.Errorf("events = %d, want %d", got, stored)
+	}
+	if got := count("SELECT sum(events) FROM events_per_minute"); got != stored {
+		t.Errorf("events_per_minute = %d, want %d", got, stored)
+	}
 }
 
 func insert(ctx context.Context, conn driver.Conn, events ...event.Event) error {

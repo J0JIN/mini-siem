@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/netip"
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -49,29 +49,84 @@ func (e *ValidationError) add(field, format string, args ...any) {
 // input은 클라이언트가 보내는 형식이다. 시각과 IP는 필드별 오류를 만들기 위해 문자열로 받는다.
 // tenant_id와 ingested_at은 서버가 정하므로 받지 않는다.
 type input struct {
-	ID          string          `json:"id"`
-	Timestamp   string          `json:"timestamp"`
-	SourceType  string          `json:"source_type"`
-	Source      string          `json:"source"`
-	Host        string          `json:"host"`
-	Severity    int             `json:"severity"`
-	Category    string          `json:"category"`
-	Action      string          `json:"action"`
-	Message     string          `json:"message"`
-	SrcIP       string          `json:"src_ip"`
-	DstIP       string          `json:"dst_ip"`
-	Username    string          `json:"username"`
-	ProcessName string          `json:"process_name"`
-	EventCode   string          `json:"event_code"`
-	Tags        []string        `json:"tags"`
-	Attributes  json.RawMessage `json:"attributes"`
+	ID, Timestamp, SourceType, Source, Host, Category, Action, Message string
+	SrcIP, DstIP, Username, ProcessName, EventCode                     string
+	Severity                                                           int
+	Tags                                                               []string
+	Attributes                                                         json.RawMessage
+}
+
+// decodeInput은 유효한 JSON 객체에서 이름이 정확히 같은 필드만 읽는다. json.Unmarshal에 구조체를 넘기면
+// 대소문자가 다른 키도 받아들이고 중복 키는 마지막 값으로 덮어쓴다.
+func decodeInput(data []byte) (input, error) {
+	var in input
+	targets := map[string]any{
+		"id": &in.ID, "timestamp": &in.Timestamp, "source_type": &in.SourceType, "source": &in.Source,
+		"host": &in.Host, "severity": &in.Severity, "category": &in.Category, "action": &in.Action,
+		"message": &in.Message, "src_ip": &in.SrcIP, "dst_ip": &in.DstIP, "username": &in.Username,
+		"process_name": &in.ProcessName, "event_code": &in.EventCode, "tags": &in.Tags, "attributes": &in.Attributes,
+	}
+
+	var errs ValidationError
+	seen := map[string]int{}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if _, err := dec.Token(); err != nil {
+		return input{}, err
+	}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return input{}, err
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return input{}, err
+		}
+		name, _ := tok.(string)
+		target, known := targets[name]
+		if !known {
+			continue
+		}
+		if seen[name]++; seen[name] > 1 {
+			if seen[name] == 2 { // 수만 번 반복해도 오류는 하나만 남긴다.
+				errs.add(name, "is duplicated")
+			}
+			continue
+		}
+		if hasLoneSurrogate(value) {
+			errs.add(name, "has an unpaired surrogate escape")
+		} else if json.Unmarshal(value, target) != nil {
+			// 표준 라이브러리의 오류에는 입력값이 들어 있어 쓰지 않는다.
+			switch target.(type) {
+			case *int:
+				errs.add(name, "must be an integer between 1 and 5")
+			case *[]string:
+				errs.add(name, "must be an array of strings")
+			default:
+				errs.add(name, "must be a string")
+			}
+		}
+	}
+	if len(errs) > 0 {
+		return input{}, errs
+	}
+	return in, nil
+}
+
+// trim은 공백과 Windows 도구가 맨 앞에 붙이는 UTF-8 BOM을 제거한다.
+func trim(data []byte) []byte {
+	return bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(data), []byte("\ufeff")))
 }
 
 // Parse는 JSON 객체 하나를 검증하고 정규화한다. 입력 오류는 ValidationError로 반환한다.
 func Parse(data []byte, now time.Time) (Event, error) {
-	data = bytes.TrimSpace(data)
+	data = trim(data)
 	if len(data) > MaxEventBytes {
 		return Event{}, ValidationError{{Message: fmt.Sprintf("event exceeds %d bytes", MaxEventBytes)}}
+	}
+	// encoding/json은 잘못된 UTF-8을 오류 없이 U+FFFD로 바꾼다.
+	if !utf8.Valid(data) {
+		return Event{}, ValidationError{{Message: "event is not valid UTF-8"}}
 	}
 	if !json.Valid(data) {
 		return Event{}, ValidationError{{Message: "invalid JSON"}}
@@ -83,13 +138,9 @@ func Parse(data []byte, now time.Time) (Event, error) {
 		return Event{}, ValidationError{{Message: fmt.Sprintf("JSON nesting exceeds %d levels", maxJSONDepth)}}
 	}
 
-	var in input
-	if err := json.Unmarshal(data, &in); err != nil {
-		var typeErr *json.UnmarshalTypeError
-		if errors.As(err, &typeErr) {
-			return Event{}, ValidationError{{Field: typeErr.Field, Message: "unexpected type " + typeErr.Value}}
-		}
-		return Event{}, ValidationError{{Message: "invalid JSON"}}
+	in, err := decodeInput(data)
+	if err != nil {
+		return Event{}, err
 	}
 
 	var errs ValidationError
@@ -175,6 +226,8 @@ func Parse(data []byte, now time.Time) (Event, error) {
 		ev.Attributes = json.RawMessage("{}")
 	} else if in.Attributes[0] != '{' {
 		errs.add("attributes", "must be a JSON object")
+	} else if err := checkAttributes(in.Attributes); err != nil {
+		errs.add("attributes", "%s", err)
 	}
 
 	if len(errs) > 0 {
