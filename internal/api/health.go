@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -68,14 +67,7 @@ type healthResponse struct {
 	Status     string            `json:"status"`
 	Components map[string]string `json:"components"`
 	// 503일 때만 공통 오류 형식의 필드를 함께 넣는다.
-	*healthError
-}
-
-type healthError struct {
-	Code      string        `json:"code"`
-	Message   string        `json:"message"`
-	Details   healthDetails `json:"details"`
-	RequestID string        `json:"request_id"`
+	*errorBody
 }
 
 type healthDetails struct {
@@ -143,7 +135,7 @@ func healthHandler(logger *slog.Logger, dbs map[string]Pinger, timeout time.Dura
 			slices.Sort(unavailable)
 			code = http.StatusServiceUnavailable
 			resp.Status = "degraded"
-			resp.healthError = &healthError{
+			resp.errorBody = &errorBody{
 				Code:      "database_unavailable",
 				Message:   "일부 DB가 준비되지 않았습니다.",
 				Details:   healthDetails{Unavailable: unavailable},
@@ -151,9 +143,7 @@ func healthHandler(logger *slog.Logger, dbs map[string]Pinger, timeout time.Dura
 			}
 		}
 
-		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(code)
-		json.NewEncoder(w).Encode(resp)
+		writeJSON(w, code, resp)
 	}
 }

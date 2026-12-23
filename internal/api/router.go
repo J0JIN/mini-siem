@@ -10,12 +10,15 @@ import (
 )
 
 // New는 API 라우터와 미들웨어를 구성한다.
-func New(logger *slog.Logger, clickhouse, postgres Pinger) http.Handler {
+func New(logger *slog.Logger, clickhouse, postgres Pinger, store EventStore) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", healthHandler(logger, map[string]Pinger{
 		"clickhouse": clickhouse,
 		"postgres":   postgres,
 	}, healthTimeout))
+	ingest := newIngester(logger, store)
+	mux.HandleFunc("POST /api/v1/events", ingest.handler(singleRoute))
+	mux.HandleFunc("POST /api/v1/events/bulk", ingest.handler(bulkRoute))
 	// 그 외 경로에는 임베디드 웹 UI를 제공한다.
 	mux.Handle("/", http.FileServerFS(web.Assets))
 

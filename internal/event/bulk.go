@@ -24,7 +24,8 @@ type Rejection struct {
 
 // ParseBulk는 JSON 배열 또는 NDJSON을 읽는다. 잘못된 이벤트는 거부 목록에 담고 나머지는 계속 처리한다.
 // 요청 전체를 처리할 수 없을 때만 error를 반환한다. body 크기는 호출자가 제한해야 한다.
-func ParseBulk(body []byte, now time.Time) ([]Event, []Rejection, error) {
+// key는 ParseKeyed에 넘기는 Idempotency-Key이며 없으면 빈 문자열이다.
+func ParseBulk(body []byte, now time.Time, key string) ([]Event, []Rejection, error) {
 	items, err := split(trim(body))
 	if err != nil {
 		return nil, nil, err
@@ -33,7 +34,7 @@ func ParseBulk(body []byte, now time.Time) ([]Event, []Rejection, error) {
 	events := make([]Event, 0, len(items))
 	var rejected []Rejection
 	for i, item := range items {
-		ev, err := Parse(item, now)
+		ev, err := ParseKeyed(item, now, key, i)
 		if err != nil {
 			var invalid ValidationError
 			if !errors.As(err, &invalid) {

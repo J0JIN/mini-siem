@@ -12,11 +12,14 @@ type contextKey int
 const requestIDKey contextKey = 0
 const RequestIDHeader = "X-Request-ID"
 
+// 응답과 로그에 그대로 들어가므로 더 긴 값은 쓰지 않는다.
+const maxRequestIDBytes = 128
+
 // WithRequestID는 요청 ID를 헤더와 Context에 추가한다.
 func WithRequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := r.Header.Get(RequestIDHeader)
-		if id == "" {
+		if id == "" || len(id) > maxRequestIDBytes {
 			id = newRequestID()
 		}
 		w.Header().Set(RequestIDHeader, id)
