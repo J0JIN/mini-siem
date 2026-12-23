@@ -4,6 +4,7 @@ go 1.26.5
 
 require (
 	github.com/ClickHouse/clickhouse-go/v2 v2.53.0
+	github.com/alecthomas/participle/v2 v2.1.4
 	github.com/jackc/pgx/v5 v5.13.0
 )
 
