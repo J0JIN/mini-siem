@@ -65,7 +65,7 @@ SPL 전체 호환, 에이전트 설치, 분산 메시지 브로커, 머신러닝
 
 ## 실행
 
-Docker Compose로 DB, migration, API, worker를 한 번에 실행한다.
+Docker Compose로 DB, migration, API, worker를 한 번에 실행한다. 전에 이 Compose를 실행한 적이 있으면 [이전 구성에서 옮기기](#이전-구성에서-옮기기)를 먼저 한다. 옛 컨테이너가 남아 있으면 외부에 열린 포트도 그대로 남는다.
 
 ```sh
 docker compose up -d --build --wait
@@ -78,18 +78,38 @@ docker compose down      # 종료. 데이터까지 지우려면 -v를 붙인다.
 - DB 비밀번호의 로컬 기본값은 `minisiem`이다. `CLICKHOUSE_PASSWORD`, `POSTGRES_PASSWORD` 환경 변수나 `.env`로 바꾼다. DSN에 그대로 들어가므로 영문자와 숫자만 쓴다.
 - PostgreSQL 비밀번호는 볼륨을 처음 만들 때만 적용된다. 이후에는 DB에서 직접 바꾸거나 볼륨을 새로 만든다.
 - Docker Engine 28.0.0 이상을 쓴다. [이전 버전에서는](https://docs.docker.com/engine/network/port-publishing/) 같은 L2 네트워크의 다른 장비가 `127.0.0.1`에 게시한 포트에 접근할 수 있다.
+- 모든 worktree와 clone이 `minisiem` 프로젝트의 컨테이너와 볼륨을 함께 쓴다. 한쪽에서 `down -v`를 실행하면 공용 데이터가 지워진다. 분리하려면 모든 명령에 `-p <작업 이름>`을 붙인다. 호스트 포트가 같아 동시에 띄울 수는 없다.
 
 ### 이전 구성에서 옮기기
 
-포트 제한과 계정 변경은 컨테이너를 다시 만들어야 적용된다. 프로젝트 이름을 `minisiem`으로 고정했으므로, 예전에 폴더 이름으로 만든 컨테이너는 먼저 내린다.
+포트 제한과 계정 변경은 컨테이너를 다시 만들어야 적용된다. 프로젝트 이름이 폴더 이름에서 `minisiem`으로 바뀌었으므로 이전 이름을 먼저 확인한다.
 
 ```sh
-docker compose ls -a                      # 이전 프로젝트 이름 확인
-docker compose -p <이전 이름> down         # -v를 붙이지 않으면 이전 볼륨은 남는다
+docker compose ls -a    # 컨테이너가 남아 있는 프로젝트
+docker volume ls        # 컨테이너를 이미 내렸으면 볼륨 이름의 앞부분(<이전 이름>_clickhouse-data)으로 확인
+```
+
+**데이터가 필요 없으면** 이전 컨테이너를 내리고 새로 시작한다. 새 프로젝트는 새 볼륨을 쓰고 이전 볼륨은 남는다.
+
+```sh
+docker compose -p <이전 이름> down
 docker compose up -d --build --wait --remove-orphans
 ```
 
-새 프로젝트는 새 볼륨을 쓴다. 이전 볼륨의 데이터는 자동으로 옮겨지지 않는다.
+**데이터를 유지하려면** 이전 이름을 계속 쓴다. 이후 모든 명령에도 같은 `-p`를 붙인다.
+
+```sh
+docker compose -p <이전 이름> up -d --build --wait --remove-orphans
+```
+
+- PostgreSQL은 볼륨을 만들 때의 비밀번호를 그대로 쓴다. 이전 구성의 비밀번호는 `minisiem`이다.
+- PostgreSQL 볼륨 경로를 고친 커밋 `ab10e0b`보다 오래된 구성에서는 PostgreSQL 18 이미지가 시작 단계에서 멈춰 볼륨에 데이터가 저장되지 않았다. 이 경우 PostgreSQL은 빈 상태로 시작한다.
+- 이전 구성에서 `cmd/migrate`를 `default` 사용자로 실행했다면, 집계 뷰가 이제 없는 `default` 권한으로 동작해 이벤트 저장이 실패할 수 있다. 위 명령 뒤에 뷰의 실행 사용자를 바꾼다. 이 절차는 문서와 소스로만 확인했고 실제로 실행해 보지는 않았다.
+
+```sh
+docker compose -p <이전 이름> exec clickhouse sh -c \
+  'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" -d minisiem -q "ALTER TABLE events_per_minute_mv MODIFY DEFINER = minisiem SQL SECURITY DEFINER"'
+```
 
 ### 503이 계속될 때
 
@@ -99,7 +119,7 @@ docker compose up -d --build --wait --remove-orphans
 |---|---|
 | `sqlstate:28P01` | PostgreSQL 비밀번호 불일치. 볼륨을 만들 때의 비밀번호로 되돌리거나 `docker compose exec postgres psql -U minisiem -c '\password'`로 바꾼다 |
 | `clickhouse:516` | ClickHouse 계정 또는 비밀번호 불일치. `up`을 다시 실행해 같은 값으로 컨테이너를 만든다 |
-| `connect`, `timeout` | DB가 꺼져 있거나 응답하지 않음. `docker compose ps -a`로 확인한다 |
+| `connect`, `timeout` | DB가 꺼져 있거나 응답하지 않음, 또는 DSN의 주소나 포트가 틀림. `docker compose ps -a`와 DSN을 확인한다 |
 
 ### API 직접 실행
 
