@@ -226,7 +226,7 @@ func Parse(data []byte, now time.Time) (Event, error) {
 		ev.Attributes = json.RawMessage("{}")
 	} else if in.Attributes[0] != '{' {
 		errs.add("attributes", "must be a JSON object")
-	} else if err := checkAttributes(in.Attributes); err != nil {
+	} else if ev.AttributesOverhead, err = checkAttributes(in.Attributes); err != nil {
 		errs.add("attributes", "%s", err)
 	}
 

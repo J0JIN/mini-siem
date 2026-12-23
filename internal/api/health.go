@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"minisiem/internal/platform/database"
@@ -18,6 +19,49 @@ const healthTimeout = 2 * time.Second
 // Pinger는 DB가 요청을 받을 준비가 됐는지 확인한다.
 type Pinger interface {
 	Ping(ctx context.Context) error
+}
+
+// sharedPing은 동시에 온 확인을 하나로 합친다. ClickHouse 드라이버는 handshake에서 context를 무시하고
+// DialTimeout까지 연결 풀의 자리를 차지하므로, 요청마다 확인하면 멈춘 DB에서 이벤트 저장이 자리를 얻지 못한다.
+// 그래서 DB가 복구돼도 진행 중인 확인이 끝날 때까지는 실패로 보일 수 있다.
+type sharedPing struct {
+	db      Pinger
+	timeout time.Duration
+
+	mu      sync.Mutex
+	current *pingCall // 진행 중인 확인. 없으면 nil이다.
+}
+
+type pingCall struct {
+	done chan struct{}
+	err  error // done이 닫힌 뒤에만 읽는다.
+}
+
+func (p *sharedPing) Ping(ctx context.Context) error {
+	p.mu.Lock()
+	call := p.current
+	if call == nil {
+		call = &pingCall{done: make(chan struct{})}
+		p.current = call
+		go func() {
+			// 먼저 온 요청이 끊겨도 함께 기다리는 요청에는 영향이 없도록 요청의 ctx를 쓰지 않는다.
+			ctx, cancel := context.WithTimeout(context.Background(), p.timeout)
+			defer cancel()
+			call.err = p.db.Ping(ctx)
+			p.mu.Lock()
+			p.current = nil
+			p.mu.Unlock()
+			close(call.done)
+		}()
+	}
+	p.mu.Unlock()
+
+	select {
+	case <-call.done:
+		return call.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 type healthResponse struct {
@@ -41,6 +85,10 @@ type healthDetails struct {
 // healthHandler는 API 프로세스와 각 DB의 준비 상태를 구분해 응답한다.
 // 응답 자체가 프로세스 정상을 뜻하고, 준비되지 않은 DB가 있으면 503이다.
 func healthHandler(logger *slog.Logger, dbs map[string]Pinger, timeout time.Duration) http.HandlerFunc {
+	shared := make(map[string]*sharedPing, len(dbs))
+	for name, db := range dbs {
+		shared[name] = &sharedPing{db: db, timeout: timeout}
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
@@ -51,7 +99,7 @@ func healthHandler(logger *slog.Logger, dbs map[string]Pinger, timeout time.Dura
 		}
 		// 버퍼가 있어 응답이 먼저 끝나도 고루틴이 전송에서 막히지 않는다.
 		pings := make(chan pingResult, len(dbs))
-		for name, db := range dbs {
+		for name, db := range shared {
 			go func() { pings <- pingResult{name, db.Ping(ctx)} }()
 		}
 
