@@ -49,8 +49,11 @@ services:
       dockerfile: build/migrate.Dockerfile
     environment:
       CLICKHOUSE_DSN: "clickhouse://minisiem:${CLICKHOUSE_PASSWORD:-minisiem}@clickhouse:9000/minisiem"
+      POSTGRES_DSN: "postgres://minisiem:${POSTGRES_PASSWORD:-minisiem}@postgres:5432/minisiem?sslmode=disable"
     depends_on:
       clickhouse:
+        condition: service_healthy
+      postgres:
         condition: service_healthy
 
   api:

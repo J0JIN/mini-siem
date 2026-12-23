@@ -1,0 +1,84 @@
+// Package metastore는 탐지 규칙, 실행 이력, Alert를 PostgreSQL에 저장한다.
+//
+// 메서드의 오류에는 접속 정보, SQL, 입력값을 담지 않는다. 입력이 잘못되면 event.ValidationError를 반환한다.
+package metastore
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"minisiem/internal/event"
+	"minisiem/internal/platform/database"
+)
+
+var (
+	ErrNotFound = errors.New("not found")
+	// ErrLeaseLost는 lease가 만료됐거나, 다른 worker가 가져갔거나, 실행 중에 규칙이 수정 또는 삭제됐다는 뜻이다.
+	ErrLeaseLost = errors.New("rule lease lost")
+	// ErrTransition은 Alert의 현재 상태에서 요청한 상태로 바꿀 수 없다는 뜻이다.
+	ErrTransition = errors.New("alert status transition not allowed")
+)
+
+// Store는 동시에 사용해도 된다.
+type Store struct {
+	pool *pgxpool.Pool
+	// clock은 현재 시각을 구하는 SQL 식이다. worker마다 다를 수 있는 프로세스 시각은 쓰지 않는다. 테스트만 바꾼다.
+	clock string
+}
+
+func New(pool *pgxpool.Pool) *Store {
+	// now()는 트랜잭션을 시작한 시각이라, 잠금을 기다리는 동안 지난 시간이 빠진다.
+	return &Store{pool: pool, clock: "statement_timestamp()"}
+}
+
+// safeError는 err를 입력값과 주소가 없는 오류로 바꾼다.
+func safeError(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	for _, known := range []error{ErrNotFound, ErrLeaseLost, ErrTransition} {
+		if errors.Is(err, known) {
+			return known
+		}
+	}
+	return errors.New(database.ErrorKind(err))
+}
+
+// parseID는 형식이 잘못된 id를 NULL로 바꾼다. NULL은 어떤 행과도 같지 않다.
+func parseID(id string) pgtype.UUID {
+	var parsed pgtype.UUID
+	if parsed.Scan(id) != nil {
+		return pgtype.UUID{}
+	}
+	return parsed
+}
+
+type validator struct{ errs event.ValidationError }
+
+func (v *validator) check(ok bool, field, format string, args ...any) {
+	if !ok {
+		v.errs = append(v.errs, event.FieldError{Field: field, Message: fmt.Sprintf(format, args...)})
+	}
+}
+
+// text는 value가 minBytes~maxBytes이고 PostgreSQL text에 저장할 수 있는지 확인한다.
+func (v *validator) text(field, value string, minBytes, maxBytes int) {
+	v.check(len(value) >= minBytes && len(value) <= maxBytes, field, "must be %d to %d bytes", minBytes, maxBytes)
+	v.check(utf8.ValidString(value) && !strings.Contains(value, "\x00"), field, "must be valid UTF-8 without NUL")
+}
+
+func (v *validator) err() error {
+	if len(v.errs) == 0 {
+		return nil
+	}
+	return v.errs
+}
