@@ -24,7 +24,7 @@ func main() {
 	slog.SetDefault(logger)
 
 	// 현재는 규칙 스케줄러가 없어, 설정이 로드됐는지만 로그로 확인한다.
-	logger.Info("worker starting", "clickhouse_dsn", cfg.ClickHouseDSN, "postgres_dsn", cfg.PostgresDSN)
+	logger.Info("worker starting")
 
 	// Ctrl+C(SIGINT) 또는 SIGTERM을 받으면 ctx.Done()이 준비된다.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

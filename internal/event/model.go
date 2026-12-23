@@ -1,0 +1,34 @@
+// Package event는 정규화 이벤트와 입력 검증을 정의한다.
+package event
+
+import (
+	"encoding/json"
+	"net/netip"
+	"time"
+)
+
+// DefaultTenant는 인증이 없는 MVP에서 모든 이벤트에 할당하는 테넌트다.
+const DefaultTenant = "default"
+
+// Event는 저장소에 들어가는 정규화 이벤트다.
+type Event struct {
+	ID          string          `json:"id"`
+	TenantID    string          `json:"tenant_id"`
+	Timestamp   time.Time       `json:"timestamp"`
+	IngestedAt  time.Time       `json:"ingested_at"`
+	SourceType  string          `json:"source_type"`
+	Source      string          `json:"source"`
+	Host        string          `json:"host,omitempty"`
+	Severity    uint8           `json:"severity"`
+	Category    string          `json:"category,omitempty"`
+	Action      string          `json:"action,omitempty"`
+	Message     string          `json:"message"`
+	SrcIP       netip.Addr      `json:"src_ip,omitzero"`
+	DstIP       netip.Addr      `json:"dst_ip,omitzero"`
+	Username    string          `json:"username,omitempty"`
+	ProcessName string          `json:"process_name,omitempty"`
+	EventCode   string          `json:"event_code,omitempty"`
+	Tags        []string        `json:"tags,omitempty"`
+	Attributes  json.RawMessage `json:"attributes"`
+	Raw         json.RawMessage `json:"raw"`
+}
