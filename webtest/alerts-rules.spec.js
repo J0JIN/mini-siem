@@ -175,7 +175,11 @@ test("키보드만으로 규칙을 만들고 켜고, Alert를 열어 상태를 �
 	await expect(page).toHaveURL(/#\/alerts\?rule_id=[0-9a-f-]{36}$/);
 	await page.locator("#alerts-status-filter").focus();
 	await page.keyboard.press("End"); // 닫힘
+	// 앞의 목록도 한 줄이라 줄 수로는 새 목록인지 알 수 없다. 새 목록을 받아 그린 뒤에 줄로 옮긴다.
+	const listed = page.waitForResponse((res) => /\/api\/v1\/alerts\?.*status=closed/.test(res.url()));
 	await act(page.getByRole("button", { name: "조회" }));
+	await listed;
+	await expect(page.locator("#alerts-results")).not.toHaveAttribute("aria-busy");
 	await expect(page).toHaveURL(/status=closed/);
 	await expect(page.locator("#alerts-list li")).toHaveCount(1);
 
