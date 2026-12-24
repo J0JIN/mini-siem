@@ -142,7 +142,7 @@ jobs:
         run: |
           body=$(curl -fsS --retry 10 --retry-delay 1 --retry-all-errors --max-time 5 http://127.0.0.1:8080/api/v1/health)
           echo "$body"
-          jq -e '. == {status: "ok", components: {api: "ok", clickhouse: "ok", postgres: "ok"}}' <<<"$body"
+          jq -e '{status, components} == {status: "ok", components: {api: "ok", clickhouse: "ok", postgres: "ok"}}' <<<"$body"
           curl -fsS --max-time 5 http://127.0.0.1:8080/ | grep -q '<title>MiniSIEM</title>'
           curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:8080/assets/js/app.js
       - name: 브라우저 테스트
@@ -242,6 +242,58 @@ jobs:
           rows=$(query "SELECT (SELECT count(*) FROM alerts), (SELECT count(*) - $runs FROM rule_runs)")
           echo "alerts|runs=$rows"
           [ "$rows" = '1|2' ]
+      - name: Alert API와 대시보드, 지표 확인
+        run: |
+          # worker가 멈춰 있어 값이 바뀌지 않는다.
+          url=http://127.0.0.1:8080/api/v1
+          query() { docker compose exec -T postgres psql -U minisiem -d minisiem -Atc "$1"; }
+          alert=$(curl -fsS --max-time 15 "$url/alerts" |
+            jq -er '.items | if length == 1 and .[0].group_key == "src_ip=192.0.2.77" and .[0].status == "open" then .[0].id else error("Alert가 1건이 아님") end')
+          curl -fsS --max-time 15 "$url/alerts/$alert" | tee alert.json
+          jq -e '.event_count == 5 and .evidence.error == null and .evidence.missing_event_ids == []
+            and (.evidence.events | length) == 5 and all(.evidence.events[]; .src_ip == "192.0.2.77")
+            and ([.evidence.events[].id] | sort) == (.evidence_event_ids | sort)' alert.json
+          stored=$(docker compose exec -T clickhouse sh -c \
+            'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" -d minisiem -q "SELECT count() FROM events"')
+          curl -fsS --max-time 15 "$url/dashboard/summary?from=$(date -u -d '-1 hour' +%FT%TZ)&to=$(date -u -d '+5 minutes' +%FT%TZ)" | tee dashboard.json
+          jq -e --argjson stored "$stored" '.events.error == null and .events.total == $stored and .alerts.error == null
+            and .alerts.open == 1 and .alerts.severity == [{value: 4, count: 1}]' dashboard.json
+
+          # 이름과 label이 같은 줄의 값 하나. 없으면 실패한다.
+          metric() { awk -v name="$2" '$1 == name { print $2; found = 1 } END { exit !found }' "$1"; }
+          scrape() { curl -fsS --max-time 5 http://127.0.0.1:8080/metrics > "$1"; }
+          increased() {
+            # 따로 대입해야 없는 지표에서 멈춘다. local이나 $(( )) 안에서는 metric의 실패가 사라진다.
+            local before after
+            before=$(metric before.txt "$1")
+            after=$(metric after.txt "$1")
+            echo "$1 +$((after - before))"
+            [ "$((after - before))" -eq "$2" ]
+          }
+          # 앞에서 저장한 묶음을 같은 키로 다시 보내면 2건이 중복이고 1건이 거부다.
+          scrape before.txt
+          curl -fsS --max-time 15 -H 'Content-Type: application/x-ndjson' -H 'Idempotency-Key: smoke' --data-binary @bulk.ndjson "$url/events/bulk"
+          curl -sS --max-time 15 -o /dev/null -H 'Content-Type: text/plain' --data-binary @bulk.ndjson "$url/events/bulk"
+          scrape after.txt
+          cat after.txt
+          increased 'minisiem_ingest_requests_total{result="ok"}' 1
+          increased 'minisiem_ingest_requests_total{result="unsupported_media_type"}' 1
+          increased 'minisiem_ingest_events_total{result="stored"}' 0
+          increased 'minisiem_ingest_events_total{result="duplicate"}' 2
+          increased 'minisiem_ingest_events_total{result="rejected"}' 1
+          # API가 시작한 뒤에 저장한 이벤트다. 브라우저 테스트의 이벤트는 지웠으므로 DB보다 적을 수 없다.
+          [ "$(metric after.txt 'minisiem_ingest_events_total{result="stored"}')" -ge "$stored" ]
+          [ "$(metric after.txt 'minisiem_db_pool_connections_max{db="clickhouse"}')" -gt 0 ]
+          [ "$(metric after.txt minisiem_rule_stats_up)" = 1 ]
+          # 방금 수동으로 두 번 실행했다. 구간이 지나는 순간에 걸릴 수 있어 몇 번 비교한다.
+          for _ in $(seq 5); do
+            scrape after.txt
+            runs=$(query "SELECT count(*) FROM rule_runs WHERE error_code = '' AND finished_at >= now() - interval '5 minutes'")
+            [ "$(metric after.txt 'minisiem_rule_runs_last_5m{result="ok"}')" != "$runs" ] || break
+          done
+          echo "최근 성공한 실행=$runs"
+          [ "$runs" -ge 2 ]
+          [ "$(metric after.txt 'minisiem_rule_runs_last_5m{result="ok"}')" = "$runs" ]
       - name: worker 두 개의 탐지 확인
         run: |
           query() { docker compose exec -T postgres psql -U minisiem -d minisiem -Atc "$1"; }
@@ -302,6 +354,12 @@ jobs:
           }
           docker compose stop postgres
           wait_health 503 ok unavailable
+          jq -e '.summary.rule_runs == null and .summary.rule_failures == null and .summary.rule_delay_seconds == null' health.json
+          # 읽지 못한 규칙의 값은 빼고 나머지를 준다.
+          curl -fsS --max-time 5 http://127.0.0.1:8080/metrics > metrics.txt
+          grep -qx 'minisiem_rule_stats_up 0' metrics.txt
+          if grep -E '^minisiem_rule(s_|_runs|_max)' metrics.txt; then echo "읽지 못한 값이 있음"; exit 1; fi
+          grep -q '^minisiem_ingest_requests_total{result="ok"} ' metrics.txt
           curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:8080/
           # DB가 꺼진 상태에서도 API와 worker가 새로 시작되어야 한다.
           docker restart "$(docker compose ps -q api)" "$(docker compose ps -q worker)"
@@ -315,8 +373,14 @@ jobs:
           echo "$code $(cat store.json)"
           [ "$code" = 503 ]
           jq -e '.details.stored == 0 and .request_id != ""' store.json
+          # API를 다시 시작한 뒤의 수집은 이 요청 하나뿐이다. 저장하지 못한 2건과 거부한 1건만 늘어야 한다.
+          curl -fsS --max-time 5 http://127.0.0.1:8080/metrics | grep -E '^minisiem_ingest_.* [1-9]' | tee metrics.txt
+          [ "$(grep -v '^minisiem_ingest_requests' metrics.txt)" = "$(printf 'minisiem_ingest_events_total{result="%s"} %s\n' rejected 1 unconfirmed 2)" ]
+          grep -qxE 'minisiem_ingest_requests_total\{result="storage_(failed|timeout)"\} 1' metrics.txt
+          [ "$(grep -c '^minisiem_ingest_requests' metrics.txt)" = 1 ]
           docker compose start clickhouse
           wait_health 200 ok ok
+          jq -e '.summary.ingest_failures == 1 and .summary.rule_runs != null' health.json
           # worker도 다시 시작하지 않고 규칙을 이어서 실행해야 한다.
           query() { docker compose exec -T postgres psql -U minisiem -d minisiem -Atc "$1"; }
           recovered=$(query 'SELECT now()')

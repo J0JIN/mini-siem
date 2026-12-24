@@ -105,6 +105,11 @@ func (s stubRules) CountOpenAlerts(ctx context.Context) ([]metastore.SeverityCou
 	return nil, s.call(ctx, "count alerts")
 }
 
+func (s stubRules) RuleStats(ctx context.Context, _ time.Duration) (metastore.RuleStats, error) {
+	return metastore.RuleStats{Runs: map[string]int64{"": 3, "timeout": 1, "canceled": 1, "result_too_large": 1, "clickhouse:241": 1, "clickhouse:60": 1, "secret_value": 1}, Overdue: 2,
+		Delay: 1500 * time.Millisecond}, s.call(ctx, "stats")
+}
+
 func TestRuleRequests(t *testing.T) {
 	handler := New(slog.New(slog.DiscardHandler), nil, nil, nil, searchFunc(func(context.Context) error { return nil }),
 		stubRules{func(context.Context, string) error { return nil }, new([]metastore.Result)})

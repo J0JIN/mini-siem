@@ -2,11 +2,14 @@
 package api
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
+	"minisiem/internal/metastore"
 	"minisiem/internal/platform/httpserver"
 	"minisiem/web"
 )
@@ -15,12 +18,16 @@ import (
 type MetaStore interface {
 	RuleStore
 	AlertStore
+	RuleStats(ctx context.Context, window time.Duration) (metastore.RuleStats, error)
 }
 
 // New는 API 라우터와 미들웨어를 구성한다.
 func New(logger *slog.Logger, clickhouse, postgres Pinger, store EventStore, events EventSearcher, meta MetaStore) http.Handler {
 	mux := http.NewServeMux()
-	ingest, search := newIngester(logger, store), newSearcher(logger, events)
+	m := newMetrics(logger, meta)
+	ingest, search := newIngester(logger, m, store), newSearcher(logger, m, events)
+	m.pools = []namedPool{{"clickhouse", clickhouse}, {"postgres", postgres}}
+	m.slots = []namedSlots{{slotStore, ingest.storing}, {slotSearch, search.searching}, {slotResponse, search.responding}}
 	rule, alert := &ruler{logger, meta, search}, &alerter{logger, meta, search}
 	for _, route := range []struct {
 		path    string
@@ -30,10 +37,11 @@ func New(logger *slog.Logger, clickhouse, postgres Pinger, store EventStore, eve
 		{"/api/v1/health", []string{"GET", "HEAD"}, healthHandler(logger, map[string]Pinger{
 			"clickhouse": clickhouse,
 			"postgres":   postgres,
-		}, healthTimeout)},
-		{"/api/v1/events", []string{"POST"}, ingest.handler(singleRoute)},
-		{"/api/v1/events/bulk", []string{"POST"}, ingest.handler(bulkRoute)},
-		{"/api/v1/events/search", []string{"POST"}, search.search},
+		}, m.summary, healthTimeout)},
+		{"/metrics", []string{"GET", "HEAD"}, m.handler},
+		{"/api/v1/events", []string{"POST"}, m.countIngest(ingest.handler(singleRoute))},
+		{"/api/v1/events/bulk", []string{"POST"}, m.countIngest(ingest.handler(bulkRoute))},
+		{"/api/v1/events/search", []string{"POST"}, countResults(m.searchRequests.addResult, search.search)},
 		{"/api/v1/events/{id}", []string{"GET", "HEAD"}, search.detail},
 		{"/api/v1/rules", []string{"GET", "HEAD", "POST"}, rule.collection},
 		{"/api/v1/rules/{id}", []string{"GET", "HEAD", "PUT", "DELETE"}, rule.item},
