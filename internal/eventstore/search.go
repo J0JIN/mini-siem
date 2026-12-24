@@ -246,8 +246,16 @@ func searchContext(ctx context.Context) context.Context {
 		"max_memory_usage":                   maxSearchMemory,
 		"max_bytes_before_external_group_by": maxGroupMemory,
 		"max_result_bytes":                   maxResultBytes,
-		// 끄면 텍스트 검색이 대소문자를 구분해 건수가 틀린다. DSN의 설정보다 우선한다.
-		"use_skip_indexes": 1,
+		// 아래는 서버의 기본값이다. 연결이나 사용자 프로파일이 다른 값을 쓰면 건수가 오류 없이 틀리거나 검색이 실패한다.
+		// 텍스트 검색은 인덱스를 써야 대소문자를 무시한다.
+		"use_skip_indexes":             1,
+		"ignore_data_skipping_indices": "",
+		// summaryQuery가 읽는 grouping()의 비트와, 묶는 데 쓰지 않은 컬럼의 값
+		"force_grouping_standard_compatibility": 1,
+		"group_by_use_nulls":                    0,
+		// 상한을 넘으면 일부만 돌려주지 않고 실패해야 한다.
+		"timeout_overflow_mode": "throw",
+		"result_overflow_mode":  "throw",
 	}))
 }
 

@@ -263,6 +263,111 @@ func TestSearchLimitsConcurrency(t *testing.T) {
 	})
 }
 
+// slowWriter는 release가 닫힐 때까지 본문을 받지 않는 클라이언트다.
+type slowWriter struct {
+	*httptest.ResponseRecorder
+	release chan struct{}
+}
+
+func (w slowWriter) Write(data []byte) (int, error) {
+	<-w.release
+	return w.ResponseRecorder.Write(data)
+}
+
+// 응답을 천천히 읽는 클라이언트는 DB 자리를 막지 않고, 메모리에 쌓이는 응답의 수도 제한된다.
+func TestSearchLimitsResponses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		handler := newSearchAPI(searchFunc(func(context.Context) error { return nil }))
+		release, done := make(chan struct{}), make(chan int, maxResponding)
+		read := func(i int) *http.Request {
+			if i%2 == 0 {
+				return httptest.NewRequest(http.MethodGet, "/api/v1/events/"+testID, nil)
+			}
+			return newRequest("events/search", "application/json", strings.NewReader(searchBody(nil)))
+		}
+		for i := range maxResponding {
+			// 천천히 읽는 요청이 하나 모자랄 때까지는 다른 검색을 바로 처리한다.
+			if rec := do(handler, read(1)); rec.Code != 200 {
+				t.Errorf("응답 %d개가 밀렸을 때 %d", i, rec.Code)
+			}
+			go func() {
+				rec := slowWriter{httptest.NewRecorder(), release}
+				handler.ServeHTTP(rec, read(i))
+				done <- rec.Code
+			}()
+			synctest.Wait()
+		}
+		start := time.Now()
+		for i := range 2 {
+			if rec := do(handler, read(i)); rec.Code != 429 || rec.Header().Get("Retry-After") == "" || time.Since(start) != 0 {
+				t.Errorf("자리가 없을 때 %d (%s)", rec.Code, time.Since(start))
+			}
+		}
+		close(release)
+		for range maxResponding {
+			if code := <-done; code != 200 {
+				t.Errorf("천천히 읽은 요청 = %d", code)
+			}
+		}
+		if rec := do(handler, read(1)); rec.Code != 200 {
+			t.Errorf("자리가 난 뒤 %d", rec.Code)
+		}
+	})
+}
+
+// itemsStore는 정해진 결과를 돌려준다.
+type itemsStore struct {
+	searchFunc
+	result eventstore.SearchResult
+}
+
+func (s itemsStore) Search(context.Context, search.Query, search.Scope, search.Page) (eventstore.SearchResult, error) {
+	return s.result, nil
+}
+
+// 저장된 크기는 작아도 JSON에서 크게 늘어나는 결과는 거부한다.
+func TestSearchEncodedSize(t *testing.T) {
+	for _, tt := range []struct {
+		char   string
+		status int
+	}{{"<", 200}, {"\x01", 422}} {
+		text := strings.Repeat(tt.char, 8<<20) // 제어 문자면 JSON에서 48MiB다.
+		for query, result := range map[string]eventstore.SearchResult{
+			"":                      {Events: []event.Event{{Message: text, Attributes: []byte("{}")}}},
+			"| stats count by host": {Groups: []eventstore.Group{{Key: text}}},
+		} {
+			rec := postSearch(newSearchAPI(itemsStore{result: result}), searchBody(fields{"query": query}))
+			if rec.Code != tt.status || rec.Code != 200 && !strings.Contains(rec.Body.String(), "result_too_large") {
+				t.Errorf("%q %q: %d %.200s", query, tt.char, rec.Code, rec.Body)
+			}
+		}
+	}
+}
+
+// brokenStore는 올바르지 않은 JSON이 저장된 이벤트를 돌려준다.
+type brokenStore struct{ searchFunc }
+
+func (brokenStore) Search(context.Context, search.Query, search.Scope, search.Page) (eventstore.SearchResult, error) {
+	return eventstore.SearchResult{Events: []event.Event{{Attributes: []byte(`{"a":secret-value`)}}}, nil
+}
+
+func (brokenStore) Event(context.Context, string, search.Scope) (event.Event, error) {
+	return event.Event{Raw: []byte(`secret-value`)}, nil
+}
+
+func TestSearchEncodingFailure(t *testing.T) {
+	var logs bytes.Buffer
+	handler := New(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, nil, brokenStore{})
+	for _, rec := range []*httptest.ResponseRecorder{postSearch(handler, searchBody(nil)), getEvent(handler, testID)} {
+		if rec.Code != 500 || !strings.HasPrefix(rec.Body.String(), `{"code":"internal_error"`) {
+			t.Errorf("%d %s", rec.Code, rec.Body)
+		}
+	}
+	if got := logs.String(); strings.Count(got, "search response encoding failed") != 2 || strings.Contains(got, "secret") || strings.Contains(got, "invalid character") {
+		t.Errorf("로그 = %s", got)
+	}
+}
+
 // 검색과 저장, health가 동시에 쓰는 연결이 풀보다 적어야 서로 기다리지 않는다.
 func TestConnectionBudget(t *testing.T) {
 	conn, err := database.OpenClickHouse("clickhouse://127.0.0.1:1/minisiem")
@@ -499,7 +604,7 @@ func TestSearchDatabase(t *testing.T) {
 	detail := getEvent(handler, first).Body.String()
 	for _, body := range []string{list, detail} {
 		if !strings.Contains(body, `"n":18446744073709551615`) || !strings.Contains(body, `"src_ip":"10.0.0.8"`) ||
-			!strings.Contains(body, `"timestamp":"`+at(0)+`"`) || !strings.Contains(body, `"한글 \"키\"":"\u003cx\u003e"`) {
+			!strings.Contains(body, `"timestamp":"`+at(0)+`"`) || !strings.Contains(body, `"한글 \"키\"":"<x>"`) {
 			t.Errorf("응답 = %s", body)
 		}
 	}
@@ -525,11 +630,24 @@ func TestSearchDatabase(t *testing.T) {
 func TestSearchCursorTraversal(t *testing.T) {
 	handler, conn, ctx := openSearchAPI(t)
 	base := time.Now().UTC().Truncate(time.Hour).Add(-time.Hour)
-	// 시각은 4개뿐이고 id는 무작위다. 5건 중 하나는 수집 시각만 다르게 4번 저장돼 있다.
-	clickhousetest.Exec(t, ctx, conn, fmt.Sprintf(`INSERT INTO events (id, tenant_id, timestamp, ingested_at, source_type, host)
-		SELECT id, 'default', fromUnixTimestamp64Milli(%d + number %% 4), now64(3) + copy, ['auth', 'network'][number %% 2 + 1], toString(number)
-		FROM (SELECT number, generateUUIDv4(number) AS id FROM numbers(15)) ARRAY JOIN range(if(number %% 5 = 0, 4, 1)) AS copy`, base.UnixMilli()))
+	// 적은 행으로도 여러 part와 granule을 읽도록 granule을 줄이고 병합을 막는다.
+	clickhousetest.Exec(t, ctx, conn, "RENAME TABLE events TO original")
+	clickhousetest.Exec(t, ctx, conn, `CREATE TABLE events AS original ENGINE = MergeTree PARTITION BY toYYYYMMDD(timestamp)
+		ORDER BY (tenant_id, toDate(timestamp), source_type, timestamp, id) SETTINGS index_granularity = 2`)
+	clickhousetest.Exec(t, ctx, conn, "SYSTEM STOP MERGES events")
+	// 시각은 4개뿐이고 id의 순서는 섞여 있다. 5건 중 하나는 수집 시각만 다르게 4번, 여러 part에 나눠 저장돼 있다.
+	for part := range 3 {
+		clickhousetest.Exec(t, ctx, conn, fmt.Sprintf(`INSERT INTO events (id, tenant_id, timestamp, ingested_at, source_type, host)
+			SELECT reinterpretAsUUID(MD5(toString(number))), 'default', fromUnixTimestamp64Milli(%d + number %% 4),
+				toDateTime64('2026-01-01 00:00:00', 3, 'UTC') + copy, ['auth', 'network'][number %% 2 + 1], toString(number)
+			FROM numbers(15) ARRAY JOIN range(if(number %% 5 = 0, 4, 1)) AS copy WHERE (number + copy) %% 3 = %d`, base.UnixMilli(), part))
+	}
 	const total = 15 + 3*3
+	var parts, granules uint64
+	if err := conn.QueryRow(ctx, `SELECT count(), sum(marks) FROM system.parts
+		WHERE database = currentDatabase() AND table = 'events' AND active`).Scan(&parts, &granules); err != nil || parts != 3 || granules < 4*parts {
+		t.Fatalf("part %d개, granule %d개, %v", parts, granules, err)
+	}
 	for _, order := range []string{"", "| sort timestamp asc"} {
 		request := func(size int) fields {
 			return fields{"query": order, "from": base.Format(time.RFC3339), "to": base.Add(time.Second).Format(time.RFC3339), "page_size": size}

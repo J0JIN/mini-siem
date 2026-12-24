@@ -244,18 +244,20 @@ curl -H 'Content-Type: application/json' http://127.0.0.1:8080/api/v1/events/sea
 - `next_cursor`는 시각으로 정렬한 목록에 다음 페이지가 있을 때만 있다. `| limit`, 다른 필드 정렬, 집계에서는 항상 `null`이다. 이 결과가 상한에서 잘렸는지는 따로 알리지 않는다.
 - 두 번 저장된 이벤트는 목록과 건수에 두 번 나온다.
 - `attributes`와 `raw`의 수는 저장된 그대로 응답한다. 2^53을 넘는 수는 JavaScript의 `JSON.parse`에서 값이 달라진다.
+- `{"a":1,"a.b":2}`처럼 이름과 경로가 겹치는 `attributes`는 `a`가 두 번 있는 JSON으로 응답한다. JavaScript에서는 그중 하나가 사라진다. 원문은 상세 조회의 `raw`에 있다.
 
-`GET /api/v1/events/{id}`는 이벤트 하나를 `raw`까지 돌려준다. `?timestamp=<이벤트의 timestamp>`를 붙이면 그 시각만 읽어 빠르고, 없으면 보관 중인 기간 전체에서 찾는다. 두 번 저장된 이벤트는 먼저 수집된 것 하나만 나온다.
+`GET /api/v1/events/{id}`는 이벤트 하나를 `raw`까지 돌려준다. 목록에서 받은 `timestamp`를 `?timestamp=`로 함께 넘기는 것이 좋다. 그 시각만 읽어 빠르다. 없으면 최근 30일에서 찾으므로, 보관 기간이 지났지만 아직 지워지지 않은 이벤트는 목록에 있어도 404가 된다. 두 번 저장된 이벤트는 먼저 수집된 것 하나만 나온다.
 
 | 상태 | `code` | 뜻 |
 |---|---|---|
 | 400 | `invalid_query` | 검색식 오류. `details`에 `position`(1부터 세는 문자 위치)과 `reason`이 있다 |
 | 400 | `invalid_request`, `invalid_time`, `invalid_time_range`, `invalid_page_size`, `invalid_cursor`, `invalid_id` | 요청을 고친다 |
 | 404 | `event_not_found` | 그 id의 이벤트가 없다 |
-| 422 | `result_too_large` | 결과가 32MiB를 넘는다. `page_size`나 `limit`을 줄인다. 커서는 그대로 쓸 수 있다 |
-| 429 | `too_many_requests` | 검색과 상세 조회를 합쳐 동시에 3개까지 처리한다. `Retry-After` 뒤에 보낸다 |
+| 422 | `result_too_large` | 결과가 32MiB, 또는 JSON으로 바꾼 `items`가 40MiB를 넘는다. `page_size`나 `limit`을 줄인다. 커서는 그대로 쓸 수 있다 |
+| 429 | `too_many_requests` | 검색과 상세 조회를 합쳐 DB에서 동시에 3개까지 실행하고, 응답을 다 받지 않은 요청까지 6개를 받는다. `Retry-After` 뒤에 보낸다 |
 | 503 | `search_timeout` | 9초 안에 끝나지 않았다. 기간을 좁히거나 조건을 더한다 |
 | 503 | `search_memory_limit` | 쿼리 하나의 상한 256MiB를 넘었거나 DB의 메모리가 부족하다. 기간이나 `page_size`를 줄인다 |
+| 500 | `internal_error` | 저장된 값을 JSON 응답으로 만들지 못했다 |
 | 503 | `search_failed` | DB 오류. 원인은 API 로그의 `event search failed`에서 `cause`로 확인한다 |
 
 본문 오류(408, 413, 415)와 405는 수집과 같다. 대표 쿼리의 실행 계획은 [검색 쿼리의 실행 계획](docs/SEARCH_PLANS.md)에 있다.

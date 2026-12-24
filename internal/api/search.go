@@ -26,7 +26,14 @@ import (
 
 const (
 	// 연결 풀은 10개다. 저장 4개와 health 1개가 쓸 자리를 남긴다. 메모리는 eventstore의 maxSearchMemory가 이 값을 전제한다.
-	maxSearching    = 3
+	maxSearching = 3
+	// 응답을 다 쓸 때까지 쥐는 자리다. 결과 32MiB와 인코딩한 본문 약 40MiB를 함께 들 수 있어 모두 약 430MiB이고,
+	// 인코딩 중의 임시 사본까지 잰 최대치는 약 740MiB다.
+	// maxSearching보다 커서 천천히 읽는 클라이언트가 있어도 다른 검색을 실행할 수 있다.
+	maxResponding = 6
+	// 제어 문자 하나는 JSON에서 6바이트가 된다. 이벤트의 크기만 제한하면 본문이 결과의 여섯 배까지 늘 수 있다.
+	maxItemsBytes = 40 << 20
+
 	maxSearchBody   = 64 << 10
 	defaultPageSize = 100
 )
@@ -38,13 +45,15 @@ type EventSearcher interface {
 }
 
 type searcher struct {
-	logger    *slog.Logger
-	store     EventSearcher
-	searching chan struct{}
+	logger     *slog.Logger
+	store      EventSearcher
+	searching  chan struct{}
+	responding chan struct{}
 }
 
 func newSearcher(logger *slog.Logger, store EventSearcher) *searcher {
-	return &searcher{logger: logger, store: store, searching: make(chan struct{}, maxSearching)}
+	return &searcher{logger: logger, store: store, searching: make(chan struct{}, maxSearching),
+		responding: make(chan struct{}, maxResponding)}
 }
 
 type searchRequest struct {
@@ -122,10 +131,18 @@ func (s *searcher) search(w http.ResponseWriter, r *http.Request) {
 		page.After = &after
 	}
 
+	if !s.reserve(w, r) {
+		return
+	}
+	defer func() { <-s.responding }()
 	res, ok := runSearch(s, w, r, start, func(ctx context.Context) (eventstore.SearchResult, error) {
 		return s.store.Search(ctx, q, scope, page)
 	})
 	if !ok {
+		return
+	}
+	if encodedSize(res.Events)+encodedSize(res.Groups) > maxItemsBytes {
+		s.writeSearchError(w, r, eventstore.ErrResultTooLarge)
 		return
 	}
 	resp := searchResponse{Total: res.Total, Histogram: res.Histogram, Facets: res.Facets}
@@ -142,7 +159,7 @@ func (s *searcher) search(w http.ResponseWriter, r *http.Request) {
 		resp.NextCursor = &cursor
 	}
 	resp.TookMS = time.Since(start).Milliseconds()
-	writeJSON(w, http.StatusOK, resp)
+	s.respond(w, r, resp)
 }
 
 // detail은 이벤트 하나를 읽는다. timestamp를 넘기면 그 밀리초만 읽고, 없으면 보관 중인 기간 전체에서 찾는다.
@@ -163,12 +180,52 @@ func (s *searcher) detail(w http.ResponseWriter, r *http.Request) {
 		scope.From = at.Truncate(time.Millisecond)
 		scope.To = scope.From.Add(time.Millisecond)
 	}
+	if !s.reserve(w, r) {
+		return
+	}
+	defer func() { <-s.responding }()
 	ev, ok := runSearch(s, w, r, start, func(ctx context.Context) (event.Event, error) {
 		return s.store.Event(ctx, id, scope)
 	})
 	if ok {
 		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, http.StatusOK, ev)
+		s.respond(w, r, ev)
+	}
+}
+
+// reserve는 응답 하나를 메모리에 둘 자리를 얻는다. 얻으면 호출자가 응답을 다 쓴 뒤 responding에서 비운다.
+func (s *searcher) reserve(w http.ResponseWriter, r *http.Request) bool {
+	select {
+	case s.responding <- struct{}{}:
+		return true
+	default:
+		writeBusy(w, r)
+		return false
+	}
+}
+
+// encodedSize는 items가 JSON에서 차지하는 크기다. 하나씩 인코딩하고 버려 메모리를 거의 쓰지 않는다.
+func encodedSize[T any](items []T) int {
+	var size byteCounter
+	enc := newEncoder(&size)
+	for i := range items {
+		_ = enc.Encode(&items[i]) // 여기서 실패하면 respond도 실패해 오류로 응답한다.
+	}
+	return int(size)
+}
+
+type byteCounter int
+
+func (n *byteCounter) Write(data []byte) (int, error) {
+	*n += byteCounter(len(data))
+	return len(data), nil
+}
+
+func (s *searcher) respond(w http.ResponseWriter, r *http.Request, body any) {
+	if writeJSON(w, http.StatusOK, body) != nil {
+		// 인코딩 오류에는 이벤트의 값이 들어갈 수 있어 남기지 않는다.
+		s.logger.Error("search response encoding failed", "request_id", httpserver.RequestIDFromContext(r.Context()))
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "응답을 만들지 못했습니다.", nil)
 	}
 }
 
