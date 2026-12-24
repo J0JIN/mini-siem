@@ -1,47 +1,27 @@
-QUnit.module("app.js health 표시", function () {
-	let reply;
-	let requested;
-
-	// 네트워크만 대신하고 응답 해석은 실제 jQuery에 맡긴다.
-	$.ajaxTransport("json", function (options) {
-		return {
-			send: function (headers, complete) {
-				requested = options.type + " " + options.url;
-				complete(reply.status, reply.status ? "" : "error", { text: reply.body });
-			},
-			abort: function () {},
-		};
+QUnit.module("app.js 시작", function () {
+	QUnit.test("상태를 확인하고 기본 화면을 연다", async function (assert) {
+		// 기본 화면으로 옮기는 hashchange는 스크립트를 모두 불러온 뒤에 온다.
+		while (network.count() < 2) await new Promise(function (resolve) { setTimeout(resolve); });
+		assert.equal(location.hash, "#/search");
+		assert.equal(network.take().name, "GET /api/v1/health");
+		assert.equal(network.take().name, "POST /api/v1/events/search");
+		await visit("#/rules");
 	});
+});
 
-	// app.js는 불러올 때 한 번 실행되므로 테스트마다 다시 불러온다.
-	async function statusFor(status, body) {
-		reply = { status: status, body: typeof body === "string" ? body : JSON.stringify(body) };
-		requested = "";
-		// jQuery는 ready 콜백의 예외를 나중에 알린다. 뒤에 등록한 콜백의 예외(done)가 도착하면
-		// app.js의 예외도 이미 도착한 것이므로, 테스트가 끝난 뒤에 나오는 예외를 놓치지 않는다.
-		const done = {};
-		const ready = new Promise(function (resolve, reject) {
-			$.readyException = function (error) {
-				if (error === done) resolve();
-				else reject(error);
-			};
-		});
-		await new Promise(function (resolve, reject) {
-			const script = document.createElement("script");
-			script.src = "../web/assets/js/app.js";
-			script.onload = resolve;
-			script.onerror = reject;
-			document.body.append(script);
-		});
-		$(function () { throw done; });
-		await ready;
+QUnit.module("app.js health 표시", function () {
+	async function statusFor(assert, status, body) {
+		const checked = MiniSIEM.checkHealth();
+		const request = network.take();
+		assert.equal(request.name, "GET /api/v1/health");
+		request.reply(status, body);
+		await checked;
 		return $("#health-status").text();
 	}
 
 	QUnit.test("정상", async function (assert) {
 		const body = { status: "ok", components: { api: "ok", clickhouse: "ok", postgres: "ok" } };
-		assert.equal(await statusFor(200, body), "정상");
-		assert.equal(requested, "GET /api/v1/health");
+		assert.equal(await statusFor(assert, 200, body), "정상");
 	});
 
 	QUnit.test.each("503이면 준비되지 않은 DB만 표시", {
@@ -50,17 +30,78 @@ QUnit.module("app.js health 표시", function () {
 		"둘 다": [{ clickhouse: "unavailable", postgres: "unavailable" }, "DB 준비 안 됨: clickhouse, postgres"],
 	}, async function (assert, [dbs, want]) {
 		const body = { status: "degraded", components: { api: "ok", ...dbs }, code: "database_unavailable" };
-		assert.equal(await statusFor(503, body), want);
+		assert.equal(await statusFor(assert, 503, body), want);
 	});
 
 	QUnit.test("API 응답 없음", async function (assert) {
-		assert.equal(await statusFor(0, ""), "API 응답 없음");
+		assert.equal(await statusFor(assert, 0, ""), "API 응답 없음");
 	});
 
 	QUnit.test.each("components가 없는 오류", {
 		JSON: [500, { code: "internal_error", message: "오류", details: null, request_id: "r" }],
 		HTML: [502, "<h1>Bad Gateway</h1>"],
 	}, async function (assert, [status, body]) {
-		assert.equal(await statusFor(status, body), "상태 확인 실패");
+		assert.equal(await statusFor(assert, status, body), "상태 확인 실패");
+	});
+});
+
+QUnit.module("app.js 탐색", function () {
+	QUnit.test("없는 화면은 준비 중으로, 모르는 주소는 기본 화면으로 간다", async function (assert) {
+		await visit("#/alerts");
+		assert.equal($("#app-root").text(), "Alerts 화면은 준비 중입니다.");
+		assert.equal($("#app-nav a[aria-current]").text(), "Alerts");
+		await visit("#/constructor");
+		await hashChanged();
+		assert.equal(location.hash, "#/search");
+		assert.equal($("#app-nav a[aria-current]").text(), "Search");
+		network.take();
+		await visit("#/rules");
+	});
+
+	QUnit.test("화면은 들어올 때 한 번 열리고, 주소가 바뀔 때마다 조건을 받고, 떠날 때 닫힌다", async function (assert) {
+		const calls = [];
+		MiniSIEM.views.alerts = {
+			open: function ($root) { calls.push("open " + $root.children().length); $root.append("<p>"); },
+			update: function (params) { calls.push("update " + params.get("status")); },
+			close: function () { calls.push("close " + $("#app-root").children().length); },
+		};
+		await visit("#/alerts?status=open");
+		await visit("#/alerts?status=closed");
+		MiniSIEM.go("alerts", { status: "closed" }); // 같은 주소로 가도 다시 조회한다.
+		await visit("#/rules");
+		delete MiniSIEM.views.alerts;
+		assert.deepEqual(calls, ["open 0", "update open", "update closed", "update closed", "close 1"]);
+	});
+});
+
+QUnit.module("api.js 오류", function () {
+	const json = { code: "search_failed", message: "서버의 문구", details: { a: 1 }, request_id: "r-1" };
+	QUnit.test.each("종류마다 다르게 알린다", {
+		"연결 끊김": [0, "", "", "연결 끊김", /API가 켜져 있는지/],
+		"429": [429, { ...json, code: "too_many_requests" }, "Retry-After: 7", "요청이 몰림", /7초 뒤에 다시/],
+		"503": [503, json, "", "서버가 처리하지 못함", /^서버의 문구$/],
+		HTML: [502, "<h1>Bad Gateway</h1>", "", "오류 (HTTP 502)", /해석하지 못했습니다/],
+		"깨진 200": [200, "{", "", "오류 (HTTP 200)", /해석하지 못했습니다/],
+	}, async function (assert, [status, body, headers, title, message]) {
+		const failed = MiniSIEM.api.request("GET", "/x").then(function () { assert.true(false, "성공함"); }, function (error) { return error; });
+		network.take().reply(status, body, headers);
+		const error = await failed;
+		assert.equal(error.title, title);
+		assert.true(message.test(error.message), error.message);
+		if (body.code) assert.deepEqual([error.code, error.details, error.requestId], [body.code, { a: 1 }, "r-1"]);
+	});
+
+	QUnit.test("시간 초과는 연결 끊김과 구분한다", async function (assert) {
+		await assert.rejects(MiniSIEM.api.request("GET", "/x", { timeout: 1 }), function (error) {
+			return error.title === "응답 시간 초과" && error.code === "timeout";
+		});
+		assert.true(network.take().aborted);
+	});
+
+	QUnit.test("이미 취소한 요청은 보내지 않은 것과 같다", async function (assert) {
+		const controller = new AbortController();
+		controller.abort();
+		await assert.rejects(MiniSIEM.api.request("GET", "/x", { signal: controller.signal }));
+		assert.true(network.take().aborted);
 	});
 });

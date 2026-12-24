@@ -1,0 +1,352 @@
+QUnit.module("search.js", function (hooks) {
+	const HTML = "<img src=x onerror=alert(1)>";
+	const RANGE = { from: "2026-12-24T00:00:00.000Z", to: "2026-12-24T00:02:00.000Z" };
+
+	hooks.beforeEach(function () { localStorage.clear(); });
+	hooks.afterEach(async function (assert) {
+		await visit("#/rules");
+		assert.equal(network.count(), 0, "확인하지 않은 요청이 없음");
+	});
+
+	function event(i, fields) {
+		return { id: "00000000-0000-4000-8000-" + String(i).padStart(12, "0"), tenant_id: "default", timestamp: "2026-12-24T00:01:00.12Z",
+			ingested_at: "2026-12-24T00:01:01Z", source_type: "auth", source: "sshd", severity: 3, message: "m" + i, attributes: {}, ...fields };
+	}
+
+	function result(items, fields) {
+		return {
+			items: items, total: items.length, took_ms: 41, next_cursor: null,
+			histogram: { interval_seconds: 60, buckets: [{ start: RANGE.from, count: 0 }, { start: "2026-12-24T00:01:00Z", count: items.length }] },
+			facets: { severity: [{ value: 3, count: items.length }], source_type: [{ value: "auth", count: items.length }], action: [{ value: "", count: 1 }] },
+			...fields,
+		};
+	}
+
+	async function start(query) {
+		await visit(MiniSIEM.format.link("search", { q: query, ...RANGE }));
+		return network.take();
+	}
+
+	function button(text) { return $("#app-root button").filter(function () { return $(this).text() === text; }); }
+	function submit(query) {
+		$("#search-q").val(query);
+		$("#search-form").trigger("submit");
+	}
+
+	QUnit.test("불러오는 중, 성공", async function (assert) {
+		const request = await start("source=sshd");
+		assert.equal(request.name, "POST /api/v1/events/search");
+		assert.deepEqual(request.body, { query: "source=sshd", ...RANGE, page_size: 100 });
+		assert.equal($("#search-status").text(), "검색 중…");
+		assert.equal($("#search-results").attr("aria-busy"), "true");
+
+		await request.reply(200, result([event(1, { message: HTML }), event(2)], { total: 1234 }));
+		assert.equal($("#search-status").text(), "이벤트 1,234건 중 1~2번째 · 41ms");
+		assert.equal($("#search-results").attr("aria-busy"), undefined);
+		assert.equal($("#search-table tbody tr").length, 2);
+		assert.equal($("#search-table .cell-message").first().text(), HTML);
+		assert.equal($("#search-table .severity").first().text(), "3 보통");
+		assert.equal($("#app-root img").length, 0);
+		assert.true($("#time-range").text().startsWith(MiniSIEM.format.time(RANGE.from).slice(0, 19)));
+	});
+
+	QUnit.test("결과 없음", async function (assert) {
+		const none = { severity: [], source_type: [], action: [] };
+		await (await start("source=x")).reply(200, result([], { facets: none }));
+		assert.equal($("#search-status").text(), "이벤트 0건 · 41ms");
+		assert.true($("#search-results").text().includes("조건에 맞는 이벤트가 없습니다"));
+		assert.equal($("#search-table, .histogram").length, 0);
+	});
+
+	QUnit.test("오류는 0건으로 보이지 않고, 다시 시도하면 같은 요청을 보낸다", async function (assert) {
+		const first = await start("source=x");
+		await first.reply(503, { code: "search_timeout", message: "기간을 좁히세요." + HTML, details: {}, request_id: HTML });
+		assert.equal($("#search-status").text(), "검색하지 못했습니다.");
+		assert.true($("#search-error p").text() === "기간을 좁히세요." + HTML);
+		assert.true($("#search-error").text().includes(HTML));
+		assert.equal($("#search-results").children().length, 0);
+
+		button("다시 시도").trigger("click");
+		const second = network.take();
+		assert.deepEqual(second.body, first.body);
+		await second.reply(200, result([event(1)]));
+		assert.equal($("#search-error").children().length, 0);
+		assert.equal($("#search-table tbody tr").length, 1);
+	});
+
+	QUnit.test.each("검색식 오류의 위치는 문자 단위다", {
+		중간: ["😀 host=(", 8, "("],
+		끝: ["host=", 6, "\u00a0"],
+	}, async function (assert, [query, position, mark]) {
+		await (await start(query)).reply(400, { code: "invalid_query", message: "m", details: { position: position, reason: HTML }, request_id: "r" });
+		assert.equal($("#search-error p").text(), position + "번째 글자: " + HTML);
+		assert.equal($("#search-error mark").text(), mark);
+		assert.equal($("#search-error pre").text().replace(/\u00a0$/, ""), query);
+		assert.equal($("#search-q").attr("aria-invalid"), "true");
+		assert.equal(button("다시 시도").length, 0);
+	});
+
+	QUnit.test("늦게 온 이전 응답은 새 결과를 덮지 않는다", async function (assert) {
+		const first = await start("source=first");
+		const second = await start("source=second");
+		assert.true(first.aborted);
+		await first.reply(200, result([event(1)]));
+		assert.equal($("#search-status").text(), "검색 중…");
+		await second.reply(200, result([event(2)]));
+		await first.reply(503, {});
+		assert.equal($("#search-table .cell-message").text(), "m2");
+		assert.equal($("#search-error").children().length, 0);
+	});
+
+	QUnit.test("화면을 떠나면 검색과 상세 조회를 취소한다", async function (assert) {
+		const searching = await start("");
+		await visit("#/rules");
+		assert.true(searching.aborted);
+		await (await start("")).reply(200, result([event(1)]));
+		$("#search-table .time").trigger("click");
+		const reading = network.take();
+		await visit("#/rules");
+		assert.true(reading.aborted);
+	});
+
+	QUnit.test("다음 페이지는 처음의 기간과 커서를 쓰고, 이전 페이지로 돌아온다", async function (assert) {
+		await (await start("")).reply(200, result([event(1)], { total: 101, next_cursor: "c1" }));
+		button("다음").trigger("click");
+		const next = network.take();
+		assert.deepEqual(next.body, { query: "", ...RANGE, page_size: 100, cursor: "c1" });
+		await next.reply(200, result([event(2)], { total: 101 }));
+		assert.equal($("#search-status").text(), "이벤트 101건 중 101~101번째 · 41ms");
+		assert.true(button("다음").prop("disabled"));
+		assert.equal($("#search-table tbody tr").length, 1, "현재 페이지만 있다");
+		button("이전").trigger("click");
+		const previous = network.take();
+		assert.deepEqual(previous.body, { query: "", ...RANGE, page_size: 100 });
+		await previous.reply(200, result([event(1)]));
+	});
+
+	QUnit.test("페이지 크기를 바꾸면 첫 페이지부터 다시 찾고, 열과 함께 기억한다", async function (assert) {
+		await (await start("")).reply(200, result([event(1, { username: "kim" })], { next_cursor: "c1" }));
+		$("#search-size").val("50").trigger("change");
+		const resized = network.take();
+		assert.deepEqual(resized.body, { query: "", ...RANGE, page_size: 50 });
+		await resized.reply(200, result([event(1, { username: "kim" })]));
+
+		assert.equal($("#search-table .cell-username").text(), "kim");
+		$("#search-columns input[value=username]").prop("checked", false).trigger("change");
+		$("#search-columns input[value=id]").prop("checked", true).trigger("change");
+		assert.equal($("#search-table .cell-username").length, 0);
+		assert.equal($("#search-table .cell-id").text(), event(1).id);
+
+		await visit("#/rules");
+		const again = await start("");
+		assert.equal(again.body.page_size, 50);
+		assert.false($("#search-columns input[value=username]").prop("checked"));
+		assert.true($("#search-columns input[value=id]").prop("checked"));
+	});
+
+	QUnit.test.each("응답을 기다리는 동안 열을 바꾸면 응답이 온 뒤에 반영한다", {
+		"목록에서 집계로": ["source=sshd", [event(1, { username: "kim" })], "| stats count by host", [{ key: "h", count: 40 }], ["h", "40"]],
+		"집계에서 목록으로": ["| stats count by host", [{ key: "h", count: 40 }], "source=sshd", [event(1, { username: "kim" })], null],
+	}, async function (assert, [before, old, after, items, cells]) {
+		const text = function () { return $("#search-table").text(); };
+		await (await start(before)).reply(200, result(old));
+		const shown = text();
+		const waiting = await start(after);
+		$("#search-columns input[value=username]").prop("checked", false).trigger("change");
+		assert.equal(text(), shown, "이전 결과를 새 검색식으로 다시 그리지 않는다");
+		await waiting.reply(200, result(items));
+		if (cells) assert.deepEqual($("#search-table td").map(function () { return $(this).text(); }).get(), cells);
+		else assert.deepEqual([$("#search-table .cell-host").length, $("#search-table .cell-username").length], [1, 0]);
+	});
+
+	QUnit.test("다시 시도를 누르면 focus가 결과 요약으로 간다", async function (assert) {
+		await (await start("")).reply(503, { code: "search_failed", message: "m", details: {}, request_id: "r" });
+		button("다시 시도").trigger("focus").trigger("click");
+		await network.take().reply(200, result([event(1)]));
+		assert.equal(document.activeElement.id, "search-status");
+	});
+
+	QUnit.test("응답을 기다리는 동안 옮긴 focus는 가져가지 않는다", async function (assert) {
+		await (await start("")).reply(200, result([event(1)], { total: 101, next_cursor: "c1" }));
+		button("다음").trigger("focus").trigger("click");
+		$("#search-q").trigger("focus");
+		await network.take().reply(200, result([event(2)], { total: 101 }));
+		assert.equal(document.activeElement.id, "search-q");
+
+		button("이전").trigger("focus").trigger("click");
+		await network.take().reply(200, result([event(1)]));
+		assert.equal(document.activeElement.id, "search-status", "옮기지 않았으면 요약으로 간다");
+	});
+
+	QUnit.test("깨진 설정은 기본값으로 연다", async function (assert) {
+		for (const saved of ["{", "null", '{"columns":[1,"x"],"size":7}']) {
+			localStorage.setItem("minisiem.search", saved);
+			assert.equal((await start("")).body.page_size, 100, saved);
+			await visit("#/rules");
+		}
+	});
+
+	QUnit.test("분포를 누르면 조건이 더해진다", async function (assert) {
+		await (await start("source=sshd | sort host asc")).reply(200, result([event(1)]));
+		const changed = hashChanged();
+		$("#search-facets button").last().trigger("click"); // action의 값 없음
+		await changed;
+		assert.deepEqual(network.take().body, { query: 'source=sshd action="" | sort host asc', ...RANGE, page_size: 100 });
+	});
+
+	QUnit.test("집계는 그룹을 보여 주고, 그룹을 누르면 이벤트를 찾는다", async function (assert) {
+		const groups = [{ key: "2001:db8::1", count: 5000 }, { key: null, count: 1 }];
+		await (await start("source=sshd | stats count by src_ip")).reply(200, result(groups, { total: 5001 }));
+		assert.equal($("#search-status").text(), "이벤트 5,001건 · 그룹 2개 · 41ms");
+		assert.deepEqual($("#search-table td").map(function () { return $(this).text(); }).get(), ["2001:db8::1", "5,000", "(값 없음)", "1"]);
+		const changed = hashChanged();
+		$("#search-table button").last().trigger("click");
+		await changed;
+		assert.equal(network.take().body.query, 'source=sshd src_ip=""');
+	});
+
+	QUnit.test("조건으로 만들 수 없는 그룹은 누를 수 없다", async function (assert) {
+		await (await start("| stats count by attributes.x")).reply(200, result([{ key: "a".repeat(5000), count: 1 }]));
+		assert.equal($("#search-table button").length, 0);
+		assert.equal($("#search-table .value").text().length, 301);
+	});
+
+	QUnit.test.each("잘렸을 수 있으면 알린다", {
+		"다른 필드 정렬": ["| sort host asc", { total: 2 }, true],
+		"limit을 쓴 정렬": ["| sort host asc | limit 1", { total: 2 }, false],
+		"모두 표시한 정렬": ["| sort host asc", {}, false],
+		"다음 페이지가 있음": ["| sort timestamp asc", { total: 2, next_cursor: "c" }, false],
+	}, async function (assert, [query, fields, want]) {
+		await (await start(query)).reply(200, result([event(1)], fields));
+		assert.equal($("#search-results .note").length === 1, want);
+	});
+
+	QUnit.test("그룹이 페이지 크기만큼 있으면 더 있을 수 있다고 알린다", async function (assert) {
+		const groups = Array.from({ length: 100 }, function (_, i) { return { key: "h" + i, count: 1 }; });
+		await (await start("| stats count by host")).reply(200, result(groups));
+		assert.true($("#search-status").text().includes("그룹 100개 이상"));
+		assert.equal($("#search-results .note").length, 1);
+	});
+
+	QUnit.test("stats count는 건수만 보여 준다", async function (assert) {
+		await (await start("| stats count")).reply(200, result([{ count: 1234 }], { total: 1234 }));
+		assert.equal($("#search-table td").text(), "1,234");
+		assert.equal($("#search-results .note").length, 0);
+	});
+
+	QUnit.test("히스토그램은 키로 구간을 고른다", async function (assert) {
+		await (await start("")).reply(200, result([event(1)]));
+		const $bars = $(".histogram-bars");
+		$bars.trigger($.Event("keydown", { key: "End" }));
+		assert.true($(".histogram-readout").text().endsWith(" · 1건"));
+		assert.equal($bars.attr("aria-valuenow"), "1");
+		$bars.trigger($.Event("keydown", { key: "ArrowRight" }));
+		assert.equal($bars.attr("aria-valuenow"), "1", "끝을 넘지 않는다");
+		$bars.trigger($.Event("keydown", { key: "ArrowLeft" }));
+		assert.true($(".histogram-readout").text().endsWith(" · 0건"));
+		$bars.trigger($.Event("keydown", { key: "ArrowUp" }));
+		assert.equal($bars.attr("aria-valuenow"), "1");
+		$bars.trigger($.Event("keydown", { key: "ArrowDown" }));
+		assert.equal($bars.attr("aria-valuenow"), "0");
+	});
+
+	QUnit.test("상세는 시각을 함께 넘기고, 원문의 수를 그대로 보여 준다", async function (assert) {
+		await (await start("source=sshd")).reply(200, result([event(1)]));
+		const opener = $("#search-table .time")[0];
+		$("#search-table tbody tr").trigger("click");
+		const $drawer = $("#event-drawer");
+		assert.true($drawer[0].open);
+		assert.true($drawer.text().includes("불러오는 중"));
+		const request = network.take();
+		assert.equal(request.name, "GET /api/v1/events/" + event(1).id + "?timestamp=2026-12-24T00%3A01%3A00.12Z");
+
+		const text = JSON.stringify(event(1, { username: HTML, tags: ["a", "b c"], attributes: "ATTRIBUTES", raw: "RAW" }))
+			.replace('"ATTRIBUTES"', '{"n":18446744073709551615,"n.x":1,"o":{"ok":true},"none":"","null":"null","l":[1]}')
+			.replace('"RAW"', '{"n":9007199254740993,"n":1.0}');
+		await request.reply(200, text);
+		assert.equal($drawer.find("pre").text(), '{\n  "n": 9007199254740993,\n  "n": 1.0\n}');
+		const values = {};
+		$drawer.find("dl:eq(1) dt").each(function () { values[$(this).text()] = [$(this).next().text(), $(this).next().find("button").length]; });
+		assert.deepEqual(values, {
+			"attributes.n": ["18446744073709551615", 1], "attributes.n.x": ["1", 1], "attributes.o.ok": ["true", 1],
+			"attributes.none": ["", 0], "attributes.null": ["null", 1], "attributes.l": ["[1]", 0],
+		});
+		assert.equal($drawer.find("img").length, 0);
+		assert.equal($drawer.find("ul a").length, 1);
+		const related = new URLSearchParams($drawer.find("ul a").attr("href").split("?")[1]);
+		assert.deepEqual(Object.fromEntries(related),
+			{ q: 'username="' + HTML + '"', from: "2026-12-23T23:31:00.120Z", to: "2026-12-24T00:31:00.120Z" });
+
+		$("#event-close").trigger("click");
+		assert.false($drawer[0].open);
+		assert.equal(document.activeElement, opener);
+	});
+
+	QUnit.test("상세 오류는 상세 안에 보이고 검색 결과는 남는다", async function (assert) {
+		await (await start("")).reply(200, result([event(1)]));
+		$("#search-table .time").trigger("click");
+		await network.take().reply(404, { code: "event_not_found", message: "찾지 못했습니다.", details: {}, request_id: "r" });
+		assert.true($("#event-drawer [role=alert]").text().includes("찾지 못했습니다."));
+		assert.equal($("#search-table tbody tr").length, 1);
+		button("다시 시도").trigger("focus").trigger("click");
+		assert.true(network.take().name.startsWith("GET /api/v1/events/"));
+		assert.equal(document.activeElement.id, "event-close", "focus가 상세 안에 남는다");
+	});
+
+	QUnit.test("Enter로 검색하고, 한글 조합 중의 Enter와 Shift+Enter는 넘긴다", async function (assert) {
+		await (await start("")).reply(200, result([event(1)]));
+		const press = function (init) {
+			$("#search-q")[0].dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init }));
+		};
+		$("#search-q").val("로그인");
+		press({ isComposing: true });
+		press({ shiftKey: true });
+		assert.equal(network.count(), 0);
+		const changed = hashChanged();
+		press({});
+		await changed;
+		assert.equal(network.take().body.query, "로그인");
+	});
+
+	QUnit.test("고치지 않은 검색식과 기간은 다시 검색해도 그대로다", async function (assert) {
+		// textarea는 \r을 버리고, 날짜 입력은 시간대와 밀리초 아래를 버린다.
+		await visit(MiniSIEM.format.link("search", { q: 'host="a\r\nb"', from: "2026-12-24T09:00:00.0005+09:00", to: RANGE.to }));
+		const first = network.take();
+		await first.reply(200, result([event(1)]));
+		$("#search-form").trigger("submit");
+		assert.deepEqual(network.take().body, first.body);
+	});
+
+	QUnit.test("기간", async function (assert) {
+		await visit("#/search?range=24h");
+		const relative = network.take().body;
+		assert.equal(new Date(relative.to) - new Date(relative.from), 24 * 3600 * 1000);
+		assert.true(new Date(relative.to) >= Date.now() - 1000);
+		await visit("#/search?range=toString");
+		const unknown = network.take().body;
+		assert.equal(new Date(unknown.to) - new Date(unknown.from), 3600 * 1000);
+
+		$("#search-range").val("custom").trigger("change");
+		$("#search-from").val("");
+		submit("x");
+		assert.true($("#search-error").text().includes("시작과 끝"));
+		assert.equal(document.activeElement.id, "search-from");
+		$("#search-from").val("275000-01-01T00:00");
+		submit("x");
+		assert.true($("#search-error").text().includes("기간을 읽을 수 없음"));
+		assert.equal(document.activeElement.id, "search-from");
+		$("#search-from").val("2026-12-24T09:00:00");
+		$("#search-to").val("2026-12-24T10:00:00");
+		const changed = hashChanged();
+		submit("x");
+		await changed;
+		assert.deepEqual(network.take().body, { query: "x", page_size: 100,
+			from: new Date(2026, 11, 24, 9).toISOString(), to: new Date(2026, 11, 24, 10).toISOString() });
+
+		// 주소를 잘못 고쳐도 화면은 멈추지 않고 서버의 오류를 보여 준다.
+		await visit("#/search?from=x&to=" + encodeURIComponent(HTML));
+		await network.take().reply(400, { code: "invalid_time", message: "시각 오류", details: { field: "from" }, request_id: "r" });
+		assert.true($("#search-error").text().includes("시각 오류"));
+		assert.true($("#time-range").text().includes(HTML));
+	});
+});
