@@ -888,6 +888,83 @@ func TestCooldown(t *testing.T) {
 	}
 }
 
+// 평가 구간이 앞으로 움직여 오래된 이벤트만 빠진 결과는 Alert를 바꾸지 않는다. 함께 기록하는 다른 그룹은 영향을 받지 않는다.
+func TestReevaluationKeepsAlert(t *testing.T) {
+	s, ctx := openStore(t)
+	must[Rule](t)(s.at(0).CreateRule(ctx, spec("r")))
+	run := func(offset time.Duration, d ...Detection) {
+		t.Helper()
+		now := s.at(offset)
+		if err := now.CompleteRule(ctx, mustClaim(t, ctx, now), Result{Detections: d}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var evidence []string // 최신순
+	for i := range 8 {
+		evidence = append(evidence, fmt.Sprintf("00000000-0000-4000-8000-%012d", i))
+	}
+	group := func(key string, d Detection) Detection {
+		d.GroupKey = key
+		return d
+	}
+	run(0, detection(8, evidence...))
+	want := alerts(t, ctx, s)[0]
+	expect := func(step string) {
+		t.Helper()
+		if got := must[Alert](t)(s.GetAlert(ctx, want.ID)); !sameAlert(got, want) {
+			t.Fatalf("%s = %+v\nwant %+v", step, got, want)
+		}
+	}
+	updated := func(offset time.Duration, d Detection) {
+		want.EventCount, want.EvidenceEventIDs, want.UpdatedAt = d.EventCount, d.EvidenceEventIDs, base.Add(offset)
+	}
+
+	run(235*time.Second, detection(7, evidence[:7]...))
+	expect("7건")
+	run(250*time.Second, detection(6, evidence[:6]...), group("b", detection(5, eventA)))
+	expect("6건")
+	run(265*time.Second, group("c", detection(5, eventA)), detection(5, evidence[:5]...), group("b", detection(6, eventB)))
+	expect("5건")
+	others := map[string]int64{}
+	for _, a := range alerts(t, ctx, s) {
+		if a.ID != want.ID {
+			others[a.GroupKey] = a.EventCount
+		}
+	}
+	if len(others) != 2 || others["b"] != 6 || others["c"] != 5 {
+		t.Errorf("다른 그룹 = %v", others)
+	}
+	earlier := detection(7, evidence[1:]...)
+	earlier.LastSeen = base.Add(-time.Second)
+	run(280*time.Second, earlier)
+	expect("더 이른 7건")
+
+	// 건수가 같거나 늘면 last_seen이 그대로여도 바꾼다.
+	same := detection(8, eventA)
+	run(295*time.Second, same)
+	updated(295*time.Second, same)
+	expect("같은 8건")
+	more := detection(9, eventB)
+	run(310*time.Second, more)
+	updated(310*time.Second, more)
+	expect("9건")
+
+	// 새 이벤트가 있으면 건수가 줄어도 바꾼다.
+	newer := detection(5, eventA)
+	newer.LastSeen = base.Add(time.Microsecond)
+	run(325*time.Second, newer)
+	updated(325*time.Second, newer)
+	want.LastSeen = newer.LastSeen
+	expect("새 이벤트가 있는 5건")
+
+	// closed면 건수가 늘어도, 새 이벤트가 있어도 바꾸지 않는다.
+	want = must[Alert](t)(s.at(330*time.Second).SetAlertStatus(ctx, want.ID, StatusClosed))
+	newest := detection(10, eventB)
+	newest.LastSeen = base.Add(time.Minute)
+	run(340*time.Second, newest)
+	expect("closed")
+}
+
 func sameAlert(a, b Alert) bool {
 	for _, alert := range []*Alert{&a, &b} {
 		for _, at := range []*time.Time{&alert.FirstSeen, &alert.LastSeen, &alert.CreatedAt, &alert.UpdatedAt} {
