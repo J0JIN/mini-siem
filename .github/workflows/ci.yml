@@ -151,6 +151,11 @@ jobs:
           npm ci
           npx playwright install --with-deps --only-shell chromium
           npx playwright test
+          # 테스트가 넣은 이벤트를 지운다. 뒤의 단계는 빈 DB에서 저장된 건수를 센다.
+          for table in events events_per_minute; do
+            docker compose exec -T clickhouse sh -c \
+              'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" -d minisiem -q "TRUNCATE TABLE $1"' sh "$table"
+          done
       - name: 이벤트 수집과 재시도 확인
         run: |
           url=http://127.0.0.1:8080/api/v1/events

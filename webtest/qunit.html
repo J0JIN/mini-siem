@@ -7,9 +7,22 @@
 </head>
 <body>
 	<div id="qunit"></div>
-	<div id="qunit-fixture"><span id="health-status">상태 확인 중</span></div>
+	<!-- index.html과 같은 자리다. 화면이 주소를 따라 스스로 바꾸므로 QUnit이 되돌리는 qunit-fixture에 두지 않는다. -->
+	<div style="position: absolute; left: -9999px">
+		<span id="time-range"></span>
+		<span id="health-status">상태 확인 중</span>
+		<nav id="app-nav"><a href="#/overview">Overview</a><a href="#/search">Search</a><a href="#/alerts">Alerts</a><a href="#/rules">Rules</a></nav>
+		<main id="app-root"></main>
+	</div>
 	<script src="node_modules/qunit/qunit/qunit.js"></script>
 	<script src="../web/assets/vendor/jquery-3.7.1.min.js"></script>
+	<script src="network.js"></script>
+	<script src="../web/assets/js/api.js"></script>
+	<script src="../web/assets/js/format.js"></script>
+	<script src="../web/assets/js/search.js"></script>
+	<script src="../web/assets/js/app.js"></script>
 	<script src="app.qunit.js"></script>
+	<script src="format.qunit.js"></script>
+	<script src="search.qunit.js"></script>
 </body>
 </html>

@@ -139,9 +139,11 @@ Node.js 20 이상과 Chrome이 필요하다. 의존성은 `webtest` 폴더에만
 ```sh
 cd webtest
 npm ci
-npx playwright test qunit    # app.js의 QUnit 테스트. 서버가 필요 없다
+npx playwright test qunit    # 화면 코드의 QUnit 테스트. 서버가 필요 없다
 npx playwright test          # Compose가 떠 있을 때. 실제 화면까지 확인한다
 ```
+
+전체 테스트는 실행할 때마다 합성 이벤트 121건을 그 API의 DB에 넣고 지우지 않는다. `source`가 `e2e-`로 시작한다. 다른 주소의 API는 `MINISIEM_URL`로 지정한다.
 
 ## 이벤트 수집
 
@@ -220,6 +222,8 @@ go run ./cmd/generator -count 100000 -batch 10000 -range 24h -rate 5000
 - 종료 코드는 `count`건이 모두 저장된 것을 확인했을 때만 0이다. 옵션이 잘못되면 2, 나머지는 1이다. `go run`은 0이 아니면 항상 1로 끝난다.
 
 ## 이벤트 검색
+
+브라우저에서 `http://127.0.0.1:8080/#/search`를 연다. 검색식과 기간은 주소에 남아 새로고침, 뒤로 가기, 링크 공유에 쓸 수 있다. 시각은 브라우저의 시간대로 보인다. 이벤트의 시각을 누르면 상세가 열리고, 상세나 분포의 값을 누르면 검색 조건에 더해진다. 아래는 화면이 쓰는 API다.
 
 `POST /api/v1/events/search`에 `Content-Type: application/json`으로 보낸다. 문법은 [명세 6장](docs/PROJECT_SPEC.md)을 따른다.
 

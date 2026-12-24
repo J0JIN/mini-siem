@@ -1,0 +1,82 @@
+// 모든 HTTP 호출과 공통 오류를 맡는다. 화면은 MiniSIEM.api만 쓴다.
+window.MiniSIEM = { views: {} };
+
+(function () {
+	// 서버는 요청을 받은 뒤 10초 안에 응답을 끝낸다. 이보다 길면 응답이 오지 않는 것이다.
+	const TIMEOUT_MS = 15000;
+
+	const TITLES = {
+		400: "요청을 처리할 수 없음",
+		404: "찾을 수 없음",
+		409: "지금은 처리할 수 없음",
+		422: "처리할 수 없는 결과",
+		429: "요청이 몰림",
+		503: "서버가 처리하지 못함",
+	};
+
+	// 화면이 받는 오류는 title, message, status, code, details, requestId를 항상 갖는다. body는 응답의 원래 JSON이다.
+	function toError(xhr, reason) {
+		const body = xhr.responseJSON || {};
+		const error = {
+			status: xhr.status,
+			code: body.code || reason,
+			title: TITLES[xhr.status] || "오류 (HTTP " + xhr.status + ")",
+			message: body.message,
+			details: body.details || {},
+			requestId: body.request_id || "",
+			body: body,
+		};
+		if (reason === "timeout") {
+			error.title = "응답 시간 초과";
+			error.message = "기다렸지만 응답이 오지 않았습니다. 잠시 뒤 다시 시도하고, 반복되면 API와 DB의 상태를 확인하세요.";
+		} else if (xhr.status === 0) {
+			error.title = "연결 끊김";
+			error.message = "API에 연결하지 못했거나 응답이 중간에 끊겼습니다. API가 켜져 있는지 확인하고 다시 시도하세요.";
+		} else if (!error.message) {
+			error.message = "API의 응답을 해석하지 못했습니다. 주소와 API 로그를 확인하세요.";
+		} else if (xhr.status === 429) {
+			const seconds = Number(xhr.getResponseHeader("Retry-After")) || 1;
+			error.message = "처리 중인 요청이 많습니다. " + seconds + "초 뒤에 다시 시도하세요.";
+		}
+		return error;
+	}
+
+	// signal은 AbortSignal이다. 취소한 요청도 거부되므로 호출한 쪽은 signal.aborted이면 결과를 버린다.
+	function send(method, path, options) {
+		const { body, signal, timeout } = options || {};
+		return new Promise(function (resolve, reject) {
+			const xhr = $.ajax({
+				url: "/api/v1" + path,
+				method: method,
+				dataType: "json",
+				contentType: "application/json",
+				data: body && JSON.stringify(body),
+				timeout: timeout || TIMEOUT_MS,
+			});
+			xhr.then(function (data) { resolve({ data: data, text: xhr.responseText }); },
+				function (failed, reason) { reject(toError(xhr, reason)); });
+			if (!signal) return;
+			if (signal.aborted) xhr.abort();
+			signal.addEventListener("abort", function () { xhr.abort(); }, { once: true });
+		});
+	}
+
+	async function request(method, path, options) {
+		return (await send(method, path, options)).data;
+	}
+
+	MiniSIEM.api = {
+		request: request,
+
+		health: function () { return request("GET", "/health", { timeout: 5000 }); },
+
+		search: function (body, signal) { return request("POST", "/events/search", { body: body, signal: signal }); },
+
+		// 이벤트의 응답 원문을 돌려준다. JSON.parse를 거치면 2^53을 넘는 수와 이름이 겹치는 키가 달라진다.
+		// timestamp가 없으면 보관 기간 전체에서 찾으므로 항상 넘긴다.
+		eventText: async function (id, timestamp, signal) {
+			const path = "/events/" + encodeURIComponent(id) + "?timestamp=" + encodeURIComponent(timestamp);
+			return (await send("GET", path, { signal: signal })).text;
+		},
+	};
+})();

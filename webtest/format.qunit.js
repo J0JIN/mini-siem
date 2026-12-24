@@ -1,0 +1,95 @@
+QUnit.module("format.js", function () {
+	const { condition, addCondition, splitQuery, prettyJSON, jsonMembers, time, clip, link } = MiniSIEM.format;
+
+	QUnit.test.each("값에서 조건을 만든다", [
+		["source_type", "auth", "source_type=auth"],
+		["severity", 4, "severity=4"],
+		["src_ip", "10.0.0.8", "src_ip=10.0.0.8"],
+		["src_ip", "2001:db8::1", "src_ip=2001:db8::1"],
+		["src_ip", null, 'src_ip=""'],
+		["host", "", 'host=""'],
+		["username", 'a "b" \\ c', 'username="a \\"b\\" \\\\ c"'],
+		["username", "AND", 'username="AND"'],
+		["username", "x|y\nz", 'username="x|y\nz"'],
+		["action", "<b>", 'action="<b>"'],
+		["host", "호스트", 'host="호스트"'],
+		["attributes.http.status", "200", "attributes.http.status=200"],
+		["attributes.한글-_@1", "true", "attributes.한글-_@1=true"],
+		["message", "a".repeat(4088), "message=" + "a".repeat(4088)],
+		// 만들 수 없는 값
+		["message", "a".repeat(4089), null],
+		["message", "가".repeat(1400), null],
+		["tenant_id", "default", null],
+		["raw", "x", null],
+		["attributes", "x", null],
+		["attributes.a b", "x", null],
+		["attributes.a..b", "x", null],
+		["attributes.`a`", "x", null],
+		["attributes.__special_subcolumn", "x", null],
+		["attributes." + Array(33).fill("a").join("."), "x", null],
+	], function (assert, [field, value, want]) {
+		assert.equal(condition(field, value), want);
+	});
+
+	QUnit.test.each("조건을 명령 앞에 더한다", [
+		["", "a=1", "a=1"],
+		["a=1", "b=2", "a=1 b=2"],
+		["a=1 b=2", "a=1", "a=1 b=2"],
+		["  a=1  | stats count by x", "b=2", "  a=1 b=2 | stats count by x"],
+		["| limit 5", "b=2", "b=2 | limit 5"],
+		['m="x | y" | limit 5', "b=2", 'm="x | y" b=2 | limit 5'],
+		['m="\\"|"', "b=2", 'm="\\"|" b=2'],
+		['"see b=2 there"', "b=2", '"see b=2 there" b=2'], // 문구 안의 같은 글자는 조건이 아니다.
+		["a".repeat(4093), "b=2", null],
+	], function (assert, [query, extra, want]) {
+		assert.equal(addCondition(query, extra), want);
+	});
+
+	QUnit.test("명령을 나눈다", function (assert) {
+		assert.deepEqual(splitQuery('a="|" b | stats count | limit 1'), { terms: ['a="|"', "b"], filter: 'a="|" b', commands: "| stats count | limit 1" });
+	});
+
+	QUnit.test("JSON 원문의 수, 겹친 키, 이스케이프를 바꾸지 않는다", function (assert) {
+		const raw = '{"n":9007199254740993,"f":1.0,"n":2,"s":"a\\"{,\\\\","e":{},"l":[],"o":{"x":[1,{"y":null}]}}';
+		assert.equal(prettyJSON(raw), `{
+  "n": 9007199254740993,
+  "f": 1.0,
+  "n": 2,
+  "s": "a\\"{,\\\\",
+  "e": {},
+  "l": [],
+  "o": {
+    "x": [
+      1,
+      {
+        "y": null
+      }
+    ]
+  }
+}`);
+		assert.deepEqual(jsonMembers(raw), [["n", "9007199254740993"], ["f", "1.0"], ["n", "2"], ["s", '"a\\"{,\\\\"'],
+			["e", "{}"], ["l", "[]"], ["o", '{"x":[1,{"y":null}]}']]);
+		assert.deepEqual(jsonMembers("{}"), []);
+	});
+
+	QUnit.test("이벤트의 최대 크기인 문자열도 처리한다", function (assert) {
+		const raw = JSON.stringify({ s: "\\".repeat(128 << 10), t: "a".repeat(256 << 10) });
+		assert.equal(prettyJSON(raw).length, raw.length + 9); // 줄바꿈 3개, 들여쓰기 4칸, 콜론 뒤 공백 2개
+	});
+
+	QUnit.test("시각은 브라우저 시간대로, 해석할 수 없으면 그대로", function (assert) {
+		const at = new Date(2026, 0, 2, 3, 4, 5, 6);
+		assert.equal(time(at.toISOString()), "2026-01-02 03:04:05.006");
+		assert.equal(time("<b>"), "<b>");
+	});
+
+	QUnit.test("긴 값은 문자 중간에서 자르지 않는다", function (assert) {
+		assert.equal(clip("a".repeat(299) + "😀"), "a".repeat(299) + "…");
+		assert.equal(clip("짧은 값"), "짧은 값");
+	});
+
+	QUnit.test("주소에 넣은 값이 그대로 돌아온다", function (assert) {
+		const q = 'a="1 & 2 # + % \\ ? = \n 가" | limit 1';
+		assert.equal(new URLSearchParams(link("search", { q: q }).split("?")[1]).get("q"), q);
+	});
+});

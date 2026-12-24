@@ -1,0 +1,262 @@
+const { randomUUID } = require("node:crypto");
+const { test, expect } = require("@playwright/test");
+
+// 실제 API와 DB에 합성 이벤트를 넣는다. source가 실행마다 달라 다른 데이터가 있어도 결과가 같다.
+// 기본 탐지 규칙(severity 5, 로그인 실패, 악성코드 차단)에 걸리는 값은 쓰지 않는다.
+const source = "e2e-" + randomUUID();
+const at = new Date(Date.now() - 10 * 60 * 1000);
+const HTML = `<img src=x onerror="window.xss=1"><script>window.xss=1</script>`;
+const BIG = "9007199254740993"; // 2^53 + 1
+
+function event(fields) {
+	return { timestamp: at.toISOString(), source_type: "application", source, severity: 2, message: "e2e filler", ...fields };
+}
+
+// JSON.stringify는 2^53을 넘는 수를 쓸 수 없어 문자열로 넣고 따옴표를 벗긴다.
+const special = JSON.stringify(event({
+	timestamp: new Date(at.getTime() + 1000).toISOString(),
+	source_type: `q"uo\\te`, host: "호스트 1", severity: 4, category: "AND", action: HTML, message: `e2e special ${HTML}`,
+	src_ip: "192.0.2.10", dst_ip: "2001:db8::a", username: `kim "k" \\ | stats count\n<b>`, process_name: "tab\there", event_code: "nul\u0000end",
+	tags: ["tag one", `<i>"`],
+	attributes: {
+		port: 443, ratio: 0.1, small: 1e-7, large: 1.5e300, whole: 2.0, negative: -5, big: "BIG", max: "MAX", yes: true, no: false,
+		digits: "00443", text: `a "b" \\ c`, html: HTML, 한글: "값", "dotted.key": "d", nested: { deep: { id: 7 } },
+		list: [1, "a"], "공백 키": "x", empty: "",
+	},
+})).replace('"BIG"', BIG).replace('"MAX"', "18446744073709551615");
+
+test.beforeAll(async ({ request }) => {
+	const lines = [special];
+	for (let i = 0; i < 120; i++) lines.push(JSON.stringify(event({ src_ip: `198.51.100.${i % 3}` }))); // 모두 같은 시각
+	const res = await request.post("/api/v1/events/bulk", {
+		headers: { "Content-Type": "application/x-ndjson" }, data: lines.join("\n"),
+	});
+	expect(await res.json()).toMatchObject({ accepted: 121, rejected: 0 });
+});
+
+let problems;
+test.beforeEach(({ page }) => {
+	problems = [];
+	page.on("pageerror", (err) => problems.push(String(err)));
+});
+test.afterEach(async ({ page }) => {
+	expect(problems).toEqual([]);
+	expect(await page.evaluate(() => window.xss)).toBeUndefined();
+});
+
+const status = (page) => page.locator("#search-status");
+const rows = (page) => page.locator("#search-table tbody tr");
+
+async function openSearch(page, query, params = {}) {
+	await page.goto("/#/search?" + new URLSearchParams({ q: query, range: "1h", ...params }));
+	await expect(status(page)).toHaveText(/^이벤트 [\d,]+건/);
+}
+
+async function search(page, query) {
+	await page.getByLabel("검색식").fill(query);
+	await page.getByRole("button", { name: "검색", exact: true }).click();
+}
+
+async function expectNoSideScroll(page) {
+	expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+}
+
+for (const [name, viewport] of Object.entries({
+	desktop: { width: 1280, height: 800 },
+	mobile: { width: 375, height: 812 },
+})) {
+	test.describe(name, () => {
+		test.use({ viewport });
+
+		test("검색하고, 페이지를 넘기고, 상세를 열고, 값으로 조건을 더한다", async ({ page }) => {
+			await page.goto("/");
+			await expect(page.locator("#health-status")).toHaveText("정상");
+			await expect(page.locator("#app-nav a[aria-current]")).toHaveText("Search");
+			await page.getByLabel("기간").selectOption("4h");
+			await search(page, `source=${source}`);
+			await expect(status(page)).toHaveText(/^이벤트 121건 중 1~100번째 · [\d,]+ms$/);
+			await expect(page.locator("#time-range")).toHaveText(/^\d{4}-.+ ~ \d{4}-.+ \(UTC[+-]\d\d:\d\d\)$/);
+			await expect(rows(page)).toHaveCount(100);
+			await expect(page.locator(".histogram-bars > div")).not.toHaveCount(0);
+			await expectNoSideScroll(page);
+
+			await page.getByRole("button", { name: "다음" }).click();
+			await expect(status(page)).toHaveText(/중 101~121번째/);
+			await expect(status(page)).toBeFocused();
+			await expect(rows(page)).toHaveCount(21);
+			await expect(page.getByRole("button", { name: "다음" })).toBeDisabled();
+			await page.getByRole("button", { name: "이전" }).click();
+			await expect(status(page)).toHaveText(/중 1~100번째/);
+
+			await rows(page).first().locator(".time").click();
+			const drawer = page.getByRole("dialog");
+			await expect(drawer.locator("pre")).toContainText(`"source": "${source}"`);
+			await expectNoSideScroll(page);
+			await drawer.getByRole("button", { name: "192.0.2.10", exact: true }).click();
+			await expect(drawer).toBeHidden();
+			await expect(page.getByLabel("검색식")).toHaveValue(`source=${source} src_ip=192.0.2.10`);
+			await expect(status(page)).toHaveText(/^이벤트 1건/);
+
+			// 새로고침과 뒤로 가기에서 검색식과 기간이 유지된다.
+			await page.reload();
+			await expect(status(page)).toHaveText(/^이벤트 1건/);
+			await expect(page.getByLabel("기간")).toHaveValue("4h");
+			await page.goBack();
+			await expect(page.getByLabel("검색식")).toHaveValue(`source=${source}`);
+			await expect(status(page)).toHaveText(/^이벤트 121건/);
+		});
+	});
+}
+
+test("상세의 값마다 만든 조건은 그 이벤트를 찾는다", async ({ page }) => {
+	test.slow(); // 값마다 상세를 열고 검색한다.
+	const base = `source=${source}`;
+	await openSearch(page, base);
+	const drawer = page.getByRole("dialog");
+	const buttons = drawer.locator("dl button.value");
+	const open = async () => {
+		await rows(page).first().locator(".time").click();
+		await expect(drawer.locator("pre")).toBeVisible();
+	};
+	await open();
+
+	// 누를 수 없는 것은 tenant와, 같은 값을 찾는 조건이 없는 attributes뿐이다.
+	const fixed = await drawer.locator("dl span.value").evaluateAll((all) => all.map((el) => el.closest("dd").previousElementSibling.textContent));
+	expect(fixed.sort()).toEqual(["attributes.empty", "attributes.list", "attributes.공백 키", "tenant_id"]);
+
+	const count = await buttons.count();
+	expect(count).toBe(16 + 1 + 16); // 필드 16개(태그 2개), attributes 16개
+	for (let i = 0; i < count; i++) {
+		if (i > 0) await open();
+		const field = await buttons.nth(i).evaluate((el) => el.closest("dd").previousElementSibling.textContent);
+		await buttons.nth(i).click();
+		// source는 이미 있는 조건이라 더하지 않는다. ingested_at은 함께 보낸 이벤트가 모두 같다.
+		const want = field === "source" || field === "ingested_at" ? /^이벤트 121건/ : /^이벤트 1건/;
+		await expect(status(page), field).toHaveText(want);
+		if (field !== "source") {
+			// 입력란의 값을 고치지 않고 다시 검색해도 같다.
+			await page.getByRole("button", { name: "검색", exact: true }).click();
+			await expect(status(page), field).toHaveText(want);
+			await page.goBack();
+			await expect(status(page), field).toHaveText(/^이벤트 121건/);
+		}
+	}
+});
+
+test("HTML은 글자 그대로 보이고, 큰 수는 원문과 같다", async ({ page }) => {
+	await openSearch(page, `source=${source} src_ip=192.0.2.10`);
+	await expect(rows(page).locator(".cell-message")).toHaveText(`e2e special ${HTML}`);
+	await expect(page.locator("#search-facets")).toContainText(HTML);
+	await rows(page).first().click();
+	const drawer = page.getByRole("dialog");
+	await expect(drawer.locator("pre")).toContainText(`"big": ${BIG}`);
+	await expect(drawer.locator("pre")).toContainText('"max": 18446744073709551615');
+	await expect(drawer.locator("dt", { hasText: /^attributes\.big$/ }).locator("+ dd")).toHaveText(BIG);
+	await expect(drawer.locator("dt", { hasText: /^attributes\.html$/ }).locator("+ dd")).toHaveText(HTML);
+	await page.keyboard.press("Escape");
+	await openSearch(page, `source=${source} | stats count by action`);
+	await expect(rows(page)).toHaveCount(2);
+	await expect(page.locator("#search-table")).toContainText(HTML);
+	await expect(page.locator("#app-root img, #app-root script")).toHaveCount(0);
+});
+
+test("같은 시각의 이벤트가 페이지 경계에서 빠지거나 겹치지 않는다", async ({ page }) => {
+	await openSearch(page, `source=${source}`);
+	await page.getByLabel("페이지 크기").selectOption("50");
+	await expect(status(page)).toHaveText(/중 1~50번째/);
+	await page.getByText("열 선택").click();
+	await page.getByRole("checkbox", { name: "id", exact: true }).check();
+
+	const ids = [];
+	for (const range of ["1~50", "51~100", "101~121"]) {
+		if (range !== "1~50") await page.getByRole("button", { name: "다음" }).click();
+		await expect(status(page)).toHaveText(new RegExp(`중 ${range}번째`));
+		ids.push(...await page.locator("#search-table .cell-id").allTextContents());
+	}
+	expect(ids).toHaveLength(121);
+	expect(new Set(ids).size).toBe(121);
+});
+
+test("집계의 그룹을 누르면 그 그룹의 이벤트가 나온다", async ({ page }) => {
+	await openSearch(page, `source=${source} | stats count by src_ip`);
+	await expect(status(page)).toHaveText(/^이벤트 121건 · 그룹 4개/);
+	await expect(rows(page).first().locator("td")).toHaveText(["198.51.100.0", "40"]);
+	await rows(page).first().getByRole("button").click();
+	await expect(page.getByLabel("검색식")).toHaveValue(`source=${source} src_ip=198.51.100.0`);
+	await expect(status(page)).toHaveText(/^이벤트 40건/);
+
+	// 값이 없는 그룹도 같은 건수를 낸다.
+	await openSearch(page, `source=${source} | stats count by host`);
+	await page.getByRole("button", { name: "(값 없음)" }).last().click();
+	await expect(status(page)).toHaveText(/^이벤트 120건/);
+	await openSearch(page, `source=${source} | stats count`);
+	await expect(rows(page).locator("td")).toHaveText(["121"]);
+});
+
+test("키보드만으로 검색, 상세, 히스토그램, 페이지 이동을 한다", async ({ page }) => {
+	const tabTo = async (locator) => {
+		for (let i = 0; i < 200; i++) {
+			await page.keyboard.press("Tab");
+			if (await locator.evaluate((el) => el === document.activeElement)) return;
+		}
+		throw new Error("Tab으로 닿지 않음: " + locator);
+	};
+	await openSearch(page, "severity=1 severity=2");
+	await tabTo(page.getByLabel("검색식"));
+	expect(await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle)).toBe("solid");
+	await page.keyboard.press("Control+A");
+	await page.keyboard.type(`source=${source}`);
+	await page.keyboard.press("Enter");
+	await expect(status(page)).toHaveText(/^이벤트 121건/);
+
+	await tabTo(page.getByRole("slider"));
+	await page.keyboard.press("End");
+	await expect(page.locator(".histogram-readout")).toHaveText(/ ~ .+ · 0건$/);
+
+	const first = rows(page).first().locator(".time");
+	await tabTo(first);
+	await page.keyboard.press("Enter");
+	const drawer = page.getByRole("dialog");
+	await expect(drawer.locator("pre")).toBeVisible();
+	expect(await drawer.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+	await page.keyboard.press("Escape");
+	await expect(drawer).toBeHidden();
+	await expect(first).toBeFocused();
+
+	await tabTo(page.getByRole("button", { name: "다음" }));
+	await page.keyboard.press("Enter");
+	await expect(status(page)).toHaveText(/중 101~121번째/);
+	await expect(status(page)).toBeFocused();
+});
+
+test("직접 지정한 기간은 다음 페이지와 새로고침에서 그대로다", async ({ page }) => {
+	const sent = [];
+	page.on("request", (req) => { if (req.url().endsWith("/search")) sent.push(req.postDataJSON()); });
+	const range = { from: new Date(at.getTime() - 1500).toISOString(), to: new Date(at.getTime() + 1).toISOString() };
+	await page.goto("/#/search?" + new URLSearchParams({ q: `source=${source}`, ...range }));
+	await expect(status(page)).toHaveText(/^이벤트 120건/); // 1초 뒤의 이벤트는 빠진다.
+	await expect(page.getByLabel("기간")).toHaveValue("custom");
+	await page.getByRole("button", { name: "다음" }).click();
+	await expect(status(page)).toHaveText(/중 101~120번째/);
+	await page.getByRole("button", { name: "검색", exact: true }).click();
+	await expect(status(page)).toHaveText(/중 1~100번째/);
+	expect(sent).toHaveLength(3);
+	for (const body of sent) expect(body).toMatchObject(range);
+});
+
+test("검색식 오류는 위치를 보여 주고, 연결이 끊기면 다시 시도할 수 있다", async ({ page }) => {
+	await openSearch(page, `source=${source}`);
+	await search(page, `source=${source} 한글=x`);
+	const error = page.getByRole("alert");
+	await expect(error).toContainText(`${source.length + 9}번째 글자`);
+	await expect(error.locator("mark")).toHaveText("한");
+	await expect(rows(page)).toHaveCount(0);
+
+	await page.route("**/events/search", (route) => route.abort());
+	await search(page, `source=${source}`);
+	await expect(error).toContainText("연결 끊김");
+	await page.unroute("**/events/search");
+	await error.getByRole("button", { name: "다시 시도" }).click();
+	await expect(status(page)).toHaveText(/^이벤트 121건/);
+	await expect(error).toBeEmpty();
+});
