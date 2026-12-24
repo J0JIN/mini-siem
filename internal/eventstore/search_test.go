@@ -271,7 +271,7 @@ func TestEvents(t *testing.T) {
 	}
 
 	clickhousetest.Exec(t, ctx, conn, fmt.Sprintf(`INSERT INTO events (id, tenant_id, timestamp, message)
-		SELECT toUUID('00000000-0000-4000-8000-' || leftPad(toString(100 + number), 12, '0')), 'default', fromUnixTimestamp64Milli(%d), repeat('x', 400000) FROM numbers(100)`, base.UnixMilli()))
+		SELECT toUUID('00000000-0000-4000-8000-' || leftPad(toString(100 + number), 12, '0')), 'default', fromUnixTimestamp64Milli(%d), repeat('x', 400000) FROM numbers(100) SETTINGS max_memory_usage = 536870912`, base.UnixMilli()))
 	var large []string
 	for n := range 100 {
 		large = append(large, id(100+n))

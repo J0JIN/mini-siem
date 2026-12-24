@@ -224,8 +224,10 @@ func (h *alerter) detail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		// eventstore의 오류에는 SQL, 주소, 이벤트의 값이 없다.
-		h.logger.Error("alert evidence failed", "request_id", httpserver.RequestIDFromContext(r.Context()), "cause", err.Error())
+		if !errors.Is(err, errBusy) { // 검색의 429처럼 장애로 남기지 않는다.
+			// eventstore의 오류에는 SQL, 주소, 이벤트의 값이 없다.
+			h.logger.Error("alert evidence failed", "request_id", httpserver.RequestIDFromContext(r.Context()), "cause", err.Error())
+		}
 		resp.Evidence = evidence{Error: newEvidenceError(err)}
 	}
 	respondFresh(w, http.StatusOK, resp)
@@ -241,7 +243,7 @@ func (h *alerter) readEvidence(ctx context.Context, alert metastore.Alert) (evid
 		return res, nil
 	}
 	// 근거는 마지막으로 갱신한 평가의 구간 [기준 시각 - window, 기준 시각)에 있다. last_seen은 그때까지의 평가에서 본 가장 늦은
-	// 시각이라, 근거보다 이르지 않고 기준 시각보다는 이르다. 그래서 규칙을 고친 뒤 더 이른 이벤트로 갱신됐어도 모든 근거가
+	// 시각이라, 근거보다 이르지 않고 기준 시각보다는 이르다. 그래서 더 이른 이벤트로 갱신됐어도 모든 근거가
 	// last_seen 전의 window 하나 안에 있다. first_seen은 갱신되지 않아 쓸 수 없다.
 	scope := search.Scope{TenantID: event.DefaultTenant, From: alert.LastSeen.Add(-evidenceSpan), To: alert.LastSeen.Add(time.Millisecond)}
 	events, err := readSlot(ctx, h.search, func(ctx context.Context) ([]event.Event, error) {
@@ -299,11 +301,14 @@ func (h *alerter) setStatus(w http.ResponseWriter, r *http.Request) {
 		Status string `json:"status"`
 	}
 	var wrongType *json.UnmarshalTypeError
-	if err := decodeStrict(body, &req); err != nil && !(errors.As(err, &wrongType) && wrongType.Field == "status") {
+	err := decodeStrict(body, &req)
+	badStatus := errors.As(err, &wrongType) && wrongType.Field == "status"
+	if err != nil && !badStatus {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "요청은 status만 있는 JSON 객체여야 합니다.", nil)
 		return
 	}
-	if !slices.Contains(alertStatuses, req.Status) { // 타입이 다르면 비어 있다.
+	// status가 되풀이되면 타입 오류가 있어도 다른 값이 채워질 수 있다.
+	if badStatus || !slices.Contains(alertStatuses, req.Status) {
 		writeError(w, r, http.StatusBadRequest, "invalid_status", "상태가 올바르지 않습니다.", map[string]any{
 			"errors": event.ValidationError{{Field: "status", Message: "must be open, investigating or closed"}}})
 		return

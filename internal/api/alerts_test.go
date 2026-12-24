@@ -92,6 +92,9 @@ func TestAlertRequests(t *testing.T) {
 		{"모르는 상태로", "PATCH", status, `{"status":"secret-value"}`, 400, `"code":"invalid_status","message":"상태가 올바르지 않습니다.","details":{"errors":[{"field":"status"`},
 		{"상태 없음", "PATCH", status, `{}`, 400, `"code":"invalid_status"`},
 		{"상태의 타입", "PATCH", status, `{"status":1}`, 400, `"code":"invalid_status"`},
+		{"되풀이한 상태의 타입", "PATCH", status, `{"status":"closed","status":1}`, 400, `"code":"invalid_status"`},
+		{"타입 오류와 모르는 필드", "PATCH", status, `{"status":1,"status":"closed","x":2}`, 400, `"code":"invalid_status"`},
+		{"타입 오류와 뒤의 내용", "PATCH", status, `{"status":1,"status":"closed"} trailing`, 400, `"code":"invalid_status"`},
 		{"모르는 필드", "PATCH", status, `{"status":"closed","secret-value":1}`, 400, `"code":"invalid_request"`},
 		{"배열", "PATCH", status, `[]`, 400, `"code":"invalid_request"`},
 		{"빈 본문", "PATCH", status, ``, 400, `"code":"invalid_request"`},
@@ -214,7 +217,8 @@ func alertCalls(id string) []struct{ method, path, body string } {
 func TestAlertEvidenceLimits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
-		handler := New(slog.New(slog.DiscardHandler), nil, nil, nil, searchFunc(func(context.Context) error { <-release; return nil }), okRules())
+		var logs bytes.Buffer
+		handler := New(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, nil, searchFunc(func(context.Context) error { <-release; return nil }), okRules())
 		read := func(code string) time.Duration {
 			start := time.Now()
 			rec := callAlerts(handler, "GET", "/"+testID, "")
@@ -269,6 +273,25 @@ func TestAlertEvidenceLimits(t *testing.T) {
 		if rec := callAlerts(handler, "GET", "/"+testID, ""); !strings.Contains(rec.Body.String(), `"error":null`) {
 			t.Errorf("자리가 난 뒤 %s", rec.Body)
 		}
+		// 자리가 없어 읽지 않은 것은 장애로 남기지 않는다.
+		if got := logs.String(); strings.Count(got, "alert evidence failed") != maxSearching || strings.Contains(got, "too_many_requests") {
+			t.Errorf("로그 = %s", got)
+		}
+	})
+}
+
+// PostgreSQL이 쓴 시간은 근거 조회의 제한 시간에서 빠져, 둘 다 느려도 쓰기 제한 안에 응답한다.
+func TestAlertTimeBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		handler := New(slog.New(slog.DiscardHandler), nil, nil, nil, searchFunc(func(context.Context) error { <-release; return nil }),
+			stubRules{func(context.Context, string) error { time.Sleep(ruleStoreTimeout - time.Millisecond); return nil }, nil})
+		start := time.Now()
+		rec := callAlerts(handler, "GET", "/"+testID, "")
+		if elapsed := time.Since(start); rec.Code != 200 || !strings.Contains(rec.Body.String(), "evidence_timeout") || elapsed != requestTimeout+storeGrace {
+			t.Errorf("%d %s (%s)", rec.Code, rec.Body, elapsed)
+		}
+		close(release)
 	})
 }
 
@@ -527,7 +550,7 @@ func TestAlertLargeEvidence(t *testing.T) {
 		env.ingest(t, slices.Repeat([]fields{large}, 50)...)
 	}
 	call[any](t, env, "POST", "/"+id+"/run", "", 200)
-	clickhousetest.Exec(t, env.ctx, env.conn, "INSERT INTO events SELECT * FROM events")
+	clickhousetest.Exec(t, env.ctx, env.conn, "INSERT INTO events SELECT * FROM events SETTINGS max_memory_usage = 536870912")
 	alert := env.alerts(t)[0]
 	rec := callAlerts(env, "GET", "/"+alert.ID, "")
 	var got alertDetailResponse
