@@ -381,7 +381,7 @@ jobs:
           awk '/^```/ { on = /^```sh$/; next } on' docs/PERFORMANCE.md > "$RUNNER_TEMP/perf.sh"
           [ "$(grep -c '^MODE=' "$RUNNER_TEMP/perf.sh")" -eq 4 ]
           bash -ex "$RUNNER_TEMP/perf.sh"
-          # 판정을 켜면 실패해야 한다. 이벤트가 적어 결과 없는 검색이 많고 수집도 없어 시간과 관계없이 목표에 못 미친다.
+          # 판정을 켜면 실패해야 한다. 이벤트와 표본이 적고 수집도 없어 시간과 관계없이 목표에 못 미친다.
           sed '/^generator -count/,$d' "$RUNNER_TEMP/perf.sh" > "$RUNNER_TEMP/functions.sh"
           . "$RUNNER_TEMP/functions.sh"
           code=0

@@ -35,5 +35,5 @@ FROM system.query_log
 WHERE event_date >= yesterday() AND event_time > now() - INTERVAL 15 MINUTE AND type = 'QueryFinish'
 	AND query_kind = 'Select' AND has(databases, currentDatabase())
 	AND hasAny(tables, [currentDatabase() || '.events', currentDatabase() || '.events_per_minute'])
-GROUP BY normalized_query_hash ORDER BY p95_ms DESC LIMIT 20
+GROUP BY normalized_query_hash ORDER BY p95_ms DESC LIMIT 50
 FORMAT Vertical;

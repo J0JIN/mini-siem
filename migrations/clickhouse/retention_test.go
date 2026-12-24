@@ -15,8 +15,9 @@ import (
 // 실제 스키마의 TTL이 30일이 지난 이벤트와 분 집계를 partition째 지우고 나머지는 남겨야 한다.
 func TestRetention(t *testing.T) {
 	const day = 24 * time.Hour
-	// 테스트하는 동안 UTC 자정이 지나면 만료되는 날이 바뀐다. 1분 안에 자정이면 지난 뒤에 시작한다.
-	if left := time.Until(time.Now().Truncate(day).Add(day)); left < time.Minute {
+	// 테스트하는 동안 UTC 자정이 지나면 만료되는 날이 바뀐다. 분 집계는 마지막 1분이 시작할 때 이미 만료되므로
+	// 자정까지 2분이 남지 않았으면 지난 뒤에 시작한다.
+	if left := time.Until(time.Now().Truncate(day).Add(day)); left < 2*time.Minute {
 		time.Sleep(left)
 	}
 	now := time.Now().UTC()
@@ -39,7 +40,7 @@ func TestRetention(t *testing.T) {
 		boundary.Add(-10 * day),
 		boundary.Add(-time.Minute), // 바로 전날의 마지막 1분
 		boundary,                   // 30일이 지났지만 아래 이벤트와 같은 part에 있다.
-		boundary.Add(day - time.Minute),
+		boundary.Add(day - time.Second),
 		boundary.Add(day),
 		now,
 	} {

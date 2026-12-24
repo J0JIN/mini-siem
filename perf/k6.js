@@ -6,7 +6,7 @@ import { Counter, Gauge, Rate, Trend } from 'k6/metrics';
 
 const url = (__ENV.URL || 'http://127.0.0.1:8080').replace(/\/$/, '');
 const mode = __ENV.MODE;
-const duration = Number(__ENV.DURATION || 180); // 초
+const duration = Number(__ENV.DURATION || 480); // 초
 const vus = Number(__ENV.VUS || 3);
 const detections = Number(__ENV.DETECTIONS || 8);
 // off면 시간과 처리량을 판정하지 않는다. 작은 데이터로 스크립트가 동작하는지만 볼 때 쓴다.
@@ -14,7 +14,15 @@ const judge = __ENV.TARGETS !== 'off';
 
 // API가 DB에서 함께 실행하는 검색과 대시보드의 수다. 넘기면 성능이 아니라 429를 재게 된다.
 const maxVUs = 3;
-const ranges = [1, 7, 30]; // 일
+// past는 최근 하루와 겹치지 않는 구간이다. 적재한 기간이 29일이라 30일에는 과거 구간이 없다.
+const ranges = {
+  '1d-now': { days: 1 },
+  '1d-past': { days: 1, past: true },
+  '7d-now': { days: 7 },
+  '7d-past': { days: 7, past: true },
+  '30d-now': { days: 30 },
+};
+const minSamples = 50; // 이보다 적으면 p95가 요청 두세 개로 정해진다.
 const loadedDays = 29; // 적재한 이벤트가 퍼진 기간
 const minute = 60 * 1000;
 const day = 24 * 60 * minute;
@@ -22,7 +30,8 @@ const detectionLimit = 45; // 초. 목표 30초를 넘긴 값도 잰다.
 
 const busy = new Counter('busy'); // 429
 const failed = new Counter('failed'); // 그 밖의 실패
-const found = new Rate('found'); // 결과가 1건 이상인 검색
+const found = new Rate('found'); // 이벤트가 1건 이상 나온 검색과 대시보드
+const samples = new Counter('samples'); // 끝까지 잰 횟수
 const ingestRate = new Gauge('ingest_rate'); // 겹친 부하에서 초당 저장한 이벤트
 const detectionDelay = new Trend('detection_delay', true); // 수집 시각부터 Alert의 created_at까지
 const detectionSeen = new Trend('detection_seen', true); // 보내기 전부터 Alert를 볼 때까지. k6의 시계만 쓴다.
@@ -55,15 +64,18 @@ const queries = {
 };
 
 const load = (fn, count) => ({ executor: 'constant-vus', exec: fn, vus: count, duration: `${duration}s` });
-const once = (fn, iterations) => ({ executor: 'per-vu-iterations', exec: fn, vus: 1, iterations, maxDuration: '10m' });
+// k6는 maxDuration이 지나면 남은 횟수를 조용히 버리므로 가장 오래 걸리는 경우보다 길게 준다.
+const once = (fn, iterations, seconds) => ({
+  executor: 'per-vu-iterations', exec: fn, vus: 1, iterations, maxDuration: `${iterations * (seconds + 120)}s`,
+});
 const modes = {
   search: { scenarios: { search: load('search', vus) }, kinds: ['field', 'word'] },
   dashboard: { scenarios: { dashboard: load('dashboard', vus) }, kinds: ['dashboard'] },
   mixed: {
-    scenarios: { search: load('search', vus - 1), dashboard: load('dashboard', 1), ingest: once('ingest', 1) },
+    scenarios: { search: load('search', vus - 1), dashboard: load('dashboard', 1), ingest: once('ingest', 1, duration) },
     kinds: ['field', 'word', 'dashboard'],
   },
-  detection: { scenarios: { detection: once('detection', detections) }, kinds: [] },
+  detection: { scenarios: { detection: once('detection', detections, detectionLimit) }, kinds: [] },
 };
 if (!modes[mode]) throw new Error(`MODE는 ${Object.keys(modes).join(', ')} 중 하나여야 합니다`);
 if (!(vus >= (mode === 'mixed' ? 2 : 1) && vus <= maxVUs)) throw new Error(`VUS는 ${maxVUs} 이하여야 합니다. mixed는 2 이상입니다`);
@@ -76,20 +88,24 @@ export const options = {
 
 function thresholds() {
   const limits = { busy: ['count==0'], failed: ['count==0'] };
-  // 넓은 기간의 느린 요청이 좁은 기간에 묻히지 않게 기간마다 판정한다.
+  // 표본이 없는 Trend는 0이라 상한만 두면 통과한다.
+  const atMost = (stat, limit) => (judge ? [`${stat}<=${limit}`, `${stat}>0`] : [`${stat}>0`]);
+  // 느린 구간의 요청이 나머지에 묻히지 않게 구간마다 판정한다.
   const p95 = { field: 2000, word: 3000, dashboard: 2000 };
   for (const kind of modes[mode].kinds) {
-    for (const days of ranges) {
-      limits[`http_req_duration{kind:${kind},days:${days}}`] = [judge ? `p(95)<=${p95[kind]}` : 'p(95)>=0'];
+    for (const range of Object.keys(ranges)) {
+      limits[`http_req_duration{kind:${kind},range:${range}}`] = atMost('p(95)', p95[kind]);
+      if (judge) limits[`samples{kind:${kind},range:${range}}`] = [`count>=${minSamples}`];
     }
-    for (const name of Object.keys(queries[kind] || {})) {
+    for (const name of Object.keys(queries[kind] || { dashboard: null })) {
       limits[`found{query:${name}}`] = [judge ? 'rate>0.99' : 'rate>0'];
     }
   }
   if (mode === 'mixed') limits.ingest_rate = [judge ? 'value>=5000' : 'value>0'];
   if (mode === 'detection') {
-    limits.detection_delay = [judge ? 'max<=30000' : 'max>0'];
-    limits.detection_seen = [judge ? 'max<=30000' : 'max>0'];
+    limits.detection_delay = atMost('max', 30000);
+    limits.detection_seen = atMost('max', 30000);
+    limits['samples{kind:detection}'] = [`count==${detections}`];
   }
   return limits;
 }
@@ -99,12 +115,18 @@ export function setup() {
   if (res.status !== 200) throw new Error(`API가 준비되지 않았습니다: HTTP ${res.status} ${res.error}`);
 }
 
-// period는 적재한 기간 안에서 임의로 고른 days일이다. 대시보드가 양 끝을 분에 맞추므로 분 단위로 고른다.
-function period(days) {
-  const now = Math.floor(Date.now() / minute) * minute;
-  const to = now - int(0, Math.max(loadedDays - days, 1) * 24 * 60) * minute;
-  return { from: new Date(to - days * day).toISOString(), to: new Date(to).toISOString() };
+// period는 지금 끝나거나 적재한 기간 안의 과거에서 끝나는 구간이다. 대시보드가 양 끝을 분에 맞추므로 분 단위로 고른다.
+function period({ days, past }) {
+  let to = Math.ceil(Date.now() / minute) * minute;
+  if (past) to -= int(24 * 60, (loadedDays - days) * 24 * 60) * minute;
+  // 지금 끝나는 요청도 서로 다르게 시작을 한 시간 안에서 늦춘다.
+  const from = to - days * day + int(0, 59) * minute;
+  return { from: new Date(from).toISOString(), to: new Date(to).toISOString() };
 }
+
+// turn은 VU마다 다른 곳에서 시작해 조합을 차례로 고른다. 무작위로 고르면 표본이 적은 구간이 생긴다.
+const turn = (list) => list[(exec.vu.iterationInScenario + exec.vu.idInTest) % list.length];
+const searches = Object.keys(queries).flatMap((kind) => Object.keys(ranges).map((range) => ({ kind, range })));
 
 // body는 성공한 응답의 JSON이다. 실패하면 429와 나머지를 나눠 세고 null을 준다.
 function body(res) {
@@ -130,23 +152,27 @@ function fail(reason, counter = failed) {
 }
 
 export function search() {
-  const kind = pick(Object.keys(queries));
+  const { kind, range } = turn(searches);
   const query = pick(Object.keys(queries[kind]));
-  const days = pick(ranges);
-  const res = http.post(`${url}/api/v1/events/search`, JSON.stringify({ query: queries[kind][query](), ...period(days) }), {
+  const res = http.post(`${url}/api/v1/events/search`, JSON.stringify({ query: queries[kind][query](), ...period(ranges[range]) }), {
     headers: { 'Content-Type': 'application/json' },
-    tags: { kind, days: String(days), name: 'search' },
+    tags: { kind, range, name: 'search' },
   });
   const data = body(res);
-  if (data) found.add(data.total > 0, { query });
+  if (!data) return;
+  found.add(data.total > 0, { query });
+  samples.add(1, { kind, range });
 }
 
 export function dashboard() {
-  const days = pick(ranges);
-  const { from, to } = period(days);
-  body(http.get(`${url}/api/v1/dashboard/summary?from=${from}&to=${to}`, {
-    tags: { kind: 'dashboard', days: String(days), name: 'dashboard' },
+  const range = turn(Object.keys(ranges));
+  const { from, to } = period(ranges[range]);
+  const data = body(http.get(`${url}/api/v1/dashboard/summary?from=${from}&to=${to}`, {
+    tags: { kind: 'dashboard', range, name: 'dashboard' },
   }));
+  if (!data) return;
+  found.add(Boolean(data.events && data.events.total > 0), { query: 'dashboard' });
+  samples.add(1, { kind: 'dashboard', range });
 }
 
 // ingest는 측정하는 동안 generator가 저장한 속도와 수집 요청의 실패를 API의 지표로 구한다.
@@ -217,6 +243,7 @@ export function detection() {
     return;
   }
   detectionDelay.add(time(alert.created_at) - Math.min(...detail.evidence.events.map((event) => time(event.ingested_at))));
+  samples.add(1, { kind: 'detection' });
   // 규칙의 실행 주기 15초 안에서 보내는 시점을 바꾼다.
   if (exec.scenario.iterationInTest < detections - 1) sleep(Math.random() * 15);
 }
