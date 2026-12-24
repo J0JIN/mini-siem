@@ -21,6 +21,10 @@ go.work.sum
 .DS_Store
 Thumbs.db
 
+# 브라우저 테스트
+node_modules/
+/webtest/test-results/
+
 # Claude Code local settings (machine-specific permissions)
 .claude/settings.local.json
 
