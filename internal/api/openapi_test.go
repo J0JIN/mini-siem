@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -35,11 +36,14 @@ type openAPI struct {
 		Responses map[string]apiResponse
 		Schemas   map[string]*schema
 	}
+	objects map[*schema]string // 응답에서 본 객체의 스키마와 처음 본 위치
 }
 
 type apiOperation struct {
 	Parameters []struct {
 		Name, In string
+		Required bool
+		Schema   *schema
 		Example  any
 	}
 	RequestBody struct{ Content map[string]mediaType }
@@ -48,6 +52,7 @@ type apiOperation struct {
 
 type apiResponse struct {
 	Ref     string `json:"$ref"`
+	Headers map[string]any
 	Content map[string]mediaType
 }
 
@@ -64,10 +69,37 @@ type schema struct {
 	Properties   map[string]*schema
 	Items        *schema
 	AllOf, AnyOf []*schema
+
+	Minimum, Maximum, Default *int
+
+	// 응답에서 본 객체의 수와, 그중 필드마다 나온 수다.
+	seen    int
+	present map[string]int
+}
+
+func TestOpenAPI(t *testing.T) {
+	doc, ops := readOpenAPI(t)
+	t.Run("경로", func(t *testing.T) { testOpenAPIRoutes(t, doc, ops) })
+	t.Run("요청", func(t *testing.T) { testOpenAPIInputs(t, doc, ops) })
+	complete := t.Run("응답", func(t *testing.T) { testOpenAPIResponses(t, doc, ops) })
+	ran := false // DB가 없거나 -run으로 골랐으면 false다.
+	complete = t.Run("예시", func(t *testing.T) { testOpenAPIExamples(t, doc, ops); ran = true }) && complete
+	if !ran || !complete {
+		return
+	}
+	// 필수인데 빠진 필드는 check가 찾는다. 여기서는 언제나 나왔는데 필수가 아닌 필드를 찾는다.
+	for s, name := range doc.objects {
+		for field, n := range s.present {
+			if n == s.seen && !slices.Contains(doc.flatten(s).Required, field) {
+				t.Errorf("%s: 언제나 나오는 %s가 required에 없다", name, field)
+			}
+		}
+	}
 }
 
 func readOpenAPI(t *testing.T) (doc openAPI, ops map[string]apiOperation) {
 	t.Helper()
+	doc.objects = map[*schema]string{}
 	data, err := os.ReadFile("../../docs/openapi.json")
 	if err != nil {
 		t.Fatal(err)
@@ -174,6 +206,20 @@ func (doc openAPI) check(ref *schema, at string, value any) error {
 				return err
 			}
 		}
+		if s.Properties == nil {
+			break
+		}
+		target := ref
+		if ref.Ref != "" {
+			target = doc.Components.Schemas[strings.TrimPrefix(ref.Ref, "#/components/schemas/")]
+		}
+		if doc.objects[target] == "" {
+			doc.objects[target], target.present = at, map[string]int{}
+		}
+		target.seen++
+		for name := range v {
+			target.present[name]++
+		}
 	}
 	types, ok := s.Type.([]any)
 	if !ok {
@@ -190,6 +236,11 @@ func (doc openAPI) checkResponse(op apiOperation, rec *httptest.ResponseRecorder
 	res, ok := op.Responses[fmt.Sprint(rec.Code)]
 	if !ok {
 		return fmt.Errorf("문서에 없는 상태 코드 %d %.300s", rec.Code, rec.Body)
+	}
+	for _, name := range []string{"Retry-After", "Allow"} {
+		if _, documented := res.Headers[name]; documented != (rec.Header().Get(name) != "") {
+			return fmt.Errorf("%d: %s 헤더가 문서와 다르다", rec.Code, name)
+		}
 	}
 	if rec.Body.Len() == 0 && res.Content == nil {
 		return nil
@@ -240,8 +291,7 @@ func (op apiOperation) requests(name, id string) (reqs []func() *http.Request) {
 	return reqs
 }
 
-func TestOpenAPIRoutes(t *testing.T) {
-	doc, ops := readOpenAPI(t)
+func testOpenAPIRoutes(t *testing.T, doc openAPI, ops map[string]apiOperation) {
 	var documented, actual []string
 	for name := range ops {
 		documented = append(documented, name)
@@ -335,9 +385,157 @@ func (s docStore) CompleteRule(ctx context.Context, _ metastore.Claim, _ metasto
 	return s.call(ctx, "complete")
 }
 
+// inputStore는 저장소가 받은 페이지 크기를 남긴다.
+type inputStore struct {
+	docStore
+	size *int
+}
+
+func (s inputStore) Search(ctx context.Context, q search.Query, scope search.Scope, page search.Page) (eventstore.SearchResult, error) {
+	*s.size = page.Size
+	return s.docStore.Search(ctx, q, scope, page)
+}
+
+func (s inputStore) ListAlerts(ctx context.Context, f metastore.AlertFilter) ([]metastore.Alert, error) {
+	*s.size = f.Limit - 1 // 다음 페이지가 있는지 보려고 하나 더 읽는다.
+	return s.docStore.ListAlerts(ctx, f)
+}
+
+// 문서의 제한값, 기본값, 필수 여부, 조건과 헤더의 이름이 실제로 받는 것과 같은지 본다.
+func testOpenAPIInputs(t *testing.T, doc openAPI, ops map[string]apiOperation) {
+	var size int
+	store := inputStore{docStore{stubRules: okRules(), query: "host=a"}, &size}
+	handler := New(slog.New(slog.DiscardHandler), store, store, store, store, store)
+	// send는 상태 코드와, 요청마다 달라지지 않는 오류 내용을 돌려준다.
+	send := func(req *http.Request) (int, string) {
+		rec := do(handler, req)
+		var body struct {
+			Code    string
+			Details json.RawMessage
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		return rec.Code, fmt.Sprintf("%d %s %s", rec.Code, body.Code, body.Details)
+	}
+	// checkInteger는 한계값은 받고 하나라도 넘으면 거부하는지, 생략하면 기본값을 쓰는지 본다. set은 nil이면 값을 뺀다.
+	checkInteger := func(at string, s *schema, hasDefault bool, set func(value any) *http.Request) {
+		if s.Minimum == nil || s.Maximum == nil || (s.Default != nil) != hasDefault {
+			t.Errorf("%s: 최솟값, 최댓값, 기본값 중 빠진 것이 있다", at)
+			return
+		}
+		for value, ok := range map[int]bool{*s.Minimum - 1: false, *s.Minimum: true, *s.Maximum: true, *s.Maximum + 1: false} {
+			if status, got := send(set(value)); (status < 300) != ok || !ok && status != 400 {
+				t.Errorf("%s=%d: %s", at, value, got)
+			}
+		}
+		if s.Default != nil {
+			if _, got := send(set(nil)); size != *s.Default {
+				t.Errorf("%s: 기본값 %d, 문서 %d (%s)", at, size, *s.Default, got)
+			}
+		}
+	}
+
+	names := map[string]bool{"zz": true} // 확인할 조건과 헤더의 이름. zz는 어디에도 없다.
+	for _, in := range []string{"query status", "query severity", "query rule_id", "query from", "query to", "query page_size",
+		"query cursor", "query timestamp", "header Idempotency-Key"} {
+		names[in] = true
+	}
+	for _, op := range ops {
+		for _, p := range op.Parameters {
+			names[p.In+" "+p.Name] = true
+		}
+	}
+	for name, op := range ops {
+		good := op.requests(name, testID)[0]
+		// 잘못된 값에 대한 응답이 없는 이름과 다르면 API가 읽는 이름이다.
+		withBad := func(in, field string) string {
+			req := good()
+			if in == "header" {
+				req.Header.Set(field, "")
+			} else {
+				query := req.URL.Query()
+				query.Set(field, "x")
+				req.URL.RawQuery = query.Encode()
+			}
+			_, got := send(req)
+			return got
+		}
+		for full := range names {
+			in, field, ok := strings.Cut(full, " ")
+			if !ok {
+				continue
+			}
+			documented := false
+			for _, p := range op.Parameters {
+				documented = documented || p.In == in && p.Name == field
+			}
+			if used := withBad(in, field) != withBad(in, "zz"); used != documented {
+				t.Errorf("%s: %s를 읽는지 %v, 문서에 있는지 %v", name, full, used, documented)
+			}
+		}
+		for _, p := range op.Parameters {
+			if p.In != "query" {
+				if p.Required {
+					t.Errorf("%s: %s는 필수가 아니다", name, p.Name)
+				}
+				continue
+			}
+			set := func(value any) *http.Request {
+				req := good()
+				query := req.URL.Query()
+				query.Del(p.Name)
+				if value != nil {
+					query.Set(p.Name, fmt.Sprint(value))
+				}
+				req.URL.RawQuery = query.Encode()
+				return req
+			}
+			if status, got := send(set(nil)); (status == 400) != p.Required {
+				t.Errorf("%s: %s를 빼면 %s, 문서의 required는 %v", name, p.Name, got, p.Required)
+			}
+			if p.Schema.Type == "integer" {
+				checkInteger(name+" "+p.Name, p.Schema, p.Name == "page_size", set)
+			}
+		}
+
+		media, ok := op.RequestBody.Content["application/json"]
+		if !ok || doc.flatten(media.Schema).Type != "object" {
+			continue
+		}
+		body := doc.flatten(media.Schema)
+		for field, s := range body.Properties {
+			set := func(value any) *http.Request {
+				req := good()
+				content := map[string]any{}
+				if err := json.NewDecoder(req.Body).Decode(&content); err != nil {
+					t.Fatal(err)
+				}
+				if _, ok := content["schedule_seconds"]; ok && value != nil {
+					// 규칙의 세 시간은 서로 묶여 있다. 하나를 한계까지 바꿀 수 있게 나머지를 맞춘다.
+					content["schedule_seconds"], content["window_seconds"], content["cooldown_seconds"] = 1, 62, 2_592_000
+					if field == "schedule_seconds" {
+						content["window_seconds"] = 86_400
+					}
+				}
+				if content[field] = value; value == nil {
+					delete(content, field)
+				}
+				data, _ := json.Marshal(content)
+				req.Body = io.NopCloser(bytes.NewReader(data))
+				return req
+			}
+			required := slices.Contains(body.Required, field)
+			if status, got := send(set(nil)); (status == 400) != required {
+				t.Errorf("%s: %s를 빼면 %s, 문서의 required는 %v", name, field, got, required)
+			}
+			if s.Type == "integer" {
+				checkInteger(name+" "+field, s, field == "page_size", set)
+			}
+		}
+	}
+}
+
 // 잘못된 요청과 저장소가 낼 수 있는 모든 오류를 경로마다 넣어, 실제로 나온 상태와 코드가 문서와 정확히 같은지 본다.
-func TestOpenAPIResponses(t *testing.T) {
-	doc, ops := readOpenAPI(t)
+func testOpenAPIResponses(t *testing.T, doc openAPI, ops map[string]apiOperation) {
 	other := errors.New("other")
 	// 저장소의 호출마다 계약에 있는 오류다.
 	failures := map[string][]error{
@@ -462,8 +660,8 @@ func record(t *testing.T, doc openAPI, op apiOperation, observed map[string]bool
 }
 
 // 문서의 예시 요청은 실제 두 DB에서 모두 성공하고, 응답은 문서의 형식과 같다.
-func TestOpenAPIExamples(t *testing.T) {
-	doc, ops := readOpenAPI(t)
+func testOpenAPIExamples(t *testing.T, doc openAPI, ops map[string]apiOperation) {
+	ops, all := maps.Clone(ops), ops
 	env := openRulesAPI(t)
 	handler := New(slog.New(slog.DiscardHandler), env.conn, env.pool, env.events, env.events, env.rules)
 	// 규칙 예시가 바로 Alert를 만들 이벤트다.
@@ -512,11 +710,10 @@ func TestOpenAPIExamples(t *testing.T) {
 		t.Errorf("실행하지 않은 예시 %v", slices.Collect(maps.Keys(ops)))
 	}
 	// 조건을 비우면 방금 만든 Alert와 대시보드의 값까지 형식을 확인한다.
-	_, ops = readOpenAPI(t)
 	now := url.Values{"from": {time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)}, "to": {time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}}
 	for name, query := range map[string]string{"GET /api/v1/alerts": "page_size=1", "GET /api/v1/dashboard/summary": now.Encode()} {
 		rec := do(handler, httptest.NewRequest("GET", strings.TrimPrefix(name, "GET ")+"?"+query, nil))
-		if err := doc.checkResponse(ops[name], rec); err != nil || !strings.Contains(rec.Body.String(), ids["alerts"]) {
+		if err := doc.checkResponse(all[name], rec); err != nil || !strings.Contains(rec.Body.String(), ids["alerts"]) {
 			t.Errorf("%s: %v %s", name, err, rec.Body)
 		}
 	}

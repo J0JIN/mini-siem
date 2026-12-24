@@ -23,7 +23,7 @@ category=authentication AND action=failure
 | `source_type`, `source`, `host`, `category`, `action`, `username`, `process_name`, `event_code`, `message` | 문자열. 전체가 같아야 하고 대소문자를 구분한다 |
 | `severity` | 1~5 |
 | `src_ip`, `dst_ip` | IPv4 또는 IPv6 주소 하나. `10.0.0.0/8` 같은 대역은 쓸 수 없다 |
-| `timestamp`, `ingested_at` | RFC 3339 시각. 밀리초까지 쓴다 |
+| `timestamp`, `ingested_at` | RFC 3339 시각. 밀리초까지 쓸 수 있다 |
 | `tags` | 태그 하나. 그 태그가 있는 이벤트를 찾는다 |
 | `id` | UUID |
 | `attributes.<경로>` | 정규화하지 않은 값. 문자열로 비교한다. 중첩된 값은 `attributes.http.status`처럼 점으로 잇는다 |
@@ -36,13 +36,18 @@ attributes.dst_port=443
 ```
 
 - 값에 공백이나 `,`, `(`, `|` 같은 기호가 있으면 큰따옴표로 감싼다. 안에 든 `"`는 `\"`로, `\`는 `\\`로 쓴다.
-- 빈 값 `""`은 값이 없다는 뜻이다. `!=`는 값이 없는 이벤트도 찾으므로, 값이 있는 것만 찾으려면 `!=""`를 더한다.
+- 빈 값 `""`은 값이 없다는 뜻이다. 항상 값이 있는 `severity`, `timestamp`, `ingested_at`, `id`에는 쓸 수 없다. `!=`는 값이 없는 이벤트도 찾으므로, 값이 있는 것만 찾으려면 `!=""`를 더한다.
 
 ```search
 attributes.file_path="C:\\Temp\\sample.exe"
 username=""
 username!=user0001 username!=""
 ```
+
+`attributes`에는 검색할 수 없는 값이 있다. 이런 값은 이벤트 상세의 원문에서 확인한다.
+
+- 경로의 이름에는 글자, 숫자, `_`, `-`, `@`만 쓸 수 있다. 공백이나 `/` 같은 다른 기호가 든 키는 찾을 수 없다.
+- `{"http":{"status":200}}`에서 `attributes.http`처럼 객체를 가리키는 경로는 값이 없는 것으로 본다. `attributes.http.status`까지 쓴다.
 
 ## 메시지 검색
 
@@ -64,7 +69,7 @@ malware
 | 명령 | 결과 |
 |---|---|
 | `stats count` | 이벤트 수 하나. 뒤에 다른 명령을 쓸 수 없다 |
-| `stats count by <필드>` | 값마다 센 이벤트 수. 건수가 많은 순이다. `message`, `tags`, `id`, 시각으로는 묶을 수 없다 |
+| `stats count by <필드>` | 값마다 센 이벤트 수. 건수가 많은 순이다. `limit`이 없으면 요청의 `page_size`(기본 100)까지만 나온다. `message`, `tags`, `id`, 시각으로는 묶을 수 없다 |
 | `sort <필드> asc`, `sort <필드> desc` | 정렬. 집계에서는 `count`나 묶은 필드만, 목록에서는 `message`, `tags`, `id`, `attributes`가 아닌 필드만 쓴다. 없으면 최신순이다 |
 | `limit <수>` | 앞에서부터 1~1,000개 |
 
@@ -90,6 +95,9 @@ NOT action=failure
 user*
 src_ip=10.20.0.0/16
 unknown=1
+id=""
+severity=""
+attributes.my/key=1
 severity>=6
 host>a
 message='failed password'

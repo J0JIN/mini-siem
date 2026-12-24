@@ -10,7 +10,7 @@
 
 ## 빠른 시작
 
-Docker Engine 28.0.0 이상과 Docker Compose가 필요하다. Go는 필요 없다. 전에 이 저장소의 Compose를 실행한 적이 있으면 [이전 구성에서 옮기기](#이전-구성에서-옮기기)를 먼저 본다. 저장소를 받는다.
+Docker Engine 28.0.0 이상과 Docker Compose가 필요하다. Go는 필요 없다. 호스트의 8080, 8123, 9000, 5432 포트가 비어 있어야 한다. 전에 이 저장소의 Compose를 실행한 적이 있으면 [이전 구성에서 옮기기](#이전-구성에서-옮기기)를 먼저 본다. 저장소를 받는다.
 
 ```sh
 git clone https://github.com/J0JIN/mini-siem.git
@@ -24,7 +24,7 @@ docker compose up -d --build --wait
 docker compose exec api generator
 ```
 
-`accepted`가 1000이면 모두 저장된 것이다. 대부분 정상 이벤트이고, 마지막 8건은 같은 IP가 잇달아 낸 로그인 실패다. 30초 안에 기본 규칙 "반복 로그인 실패"가 Alert를 만든다. `items`가 비어 있으면 몇 초 뒤 다시 실행한다.
+`accepted`가 1000이면 모두 저장된 것이다. 대부분 정상 이벤트이고, 마지막 8건은 같은 IP가 잇달아 낸 로그인 실패다. 30초 안에 기본 규칙 "반복 로그인 실패"가 Alert를 만든다. `items`가 비어 있으면 몇 초 뒤 아래 `curl`만 다시 실행한다.
 
 ```sh
 curl 'http://127.0.0.1:8080/api/v1/alerts?status=open'
@@ -64,8 +64,8 @@ docker compose down -v    # 종료하고 이벤트, 규칙, Alert를 모두 지�
 1. `generator`의 `accepted`가 1000인가. 아니면 출력의 "멈춘 이유"를 본다.
 2. 앞서 넣은 이벤트로 만든 Alert가 있는가. [10분 안에는 새로 생기지 않는다](#여러-번-실행할-때). `status` 조건 없이 `curl http://127.0.0.1:8080/api/v1/alerts`로 `closed`까지 본다.
 3. worker가 실행 중인가. `docker compose ps -a worker`가 `Up`이어야 한다. 아니면 `docker compose logs worker`를 본다.
-4. 규칙이 켜져 있고 성공했는가. `curl http://127.0.0.1:8080/api/v1/rules`에서 `enabled`와 `last_run.success`가 `true`여야 한다.
-5. 규칙은 최근 5분의 이벤트만 본다. worker가 5분 넘게 멈춰 있었거나 `-end`로 지난 시각을 지정했으면 다시 넣는다. Docker Desktop이 절전에서 돌아온 뒤 컨테이너의 시각이 어긋났을 때도 그렇다.
+4. "반복 로그인 실패" 규칙이 켜져 있고 성공했는가. `curl http://127.0.0.1:8080/api/v1/rules`에서 이 규칙의 `enabled`와 `last_run.success`가 `true`여야 한다. 이름에 "(예제)"가 있는 규칙은 처음부터 꺼져 있다.
+5. 규칙은 최근 5분의 이벤트만 본다. worker가 5분 넘게 멈춰 있었거나 `-end`로 지난 시각을 지정했으면 다시 넣는다. 호스트에서 `go run ./cmd/generator`로 보냈으면 호스트와 컨테이너의 시각이 같은지도 본다.
 
 데모 이벤트는 기본 규칙 중 "반복 로그인 실패"에만 걸린다. 심각도 5인 이벤트가 없고, 악성코드 차단은 여러 호스트에 흩어져 있다.
 
@@ -226,7 +226,7 @@ go run ./cmd/generator -count 100000 -batch 10000 -range 24h -rate 5000
 
 브라우저에서 `http://127.0.0.1:8080/#/search`를 연다. 검색식과 기간은 주소에 남아 새로고침, 뒤로 가기, 링크 공유에 쓸 수 있다. 시각은 브라우저의 시간대로 보인다. 이벤트의 시각을 누르면 상세가 열리고, 상세나 분포의 값을 누르면 검색 조건에 더해진다. "최근 1시간" 같은 기간은 이때도 현재를 기준으로 다시 잡는다. 아래는 화면이 쓰는 API다.
 
-`POST /api/v1/events/search`에 `Content-Type: application/json`으로 보낸다. 문법은 [검색 문법](docs/SEARCH_SYNTAX.md)에 있다.
+`POST /api/v1/events/search`에 `Content-Type: application/json`으로 보낸다. 문법은 [검색 문법](docs/SEARCH_SYNTAX.md)에 있다. 아래 `from`과 `to`는 이벤트가 있는 기간으로 바꾼다. 그대로 보내면 0건일 수 있다.
 
 ```sh
 curl -H 'Content-Type: application/json' http://127.0.0.1:8080/api/v1/events/search -d '{
@@ -434,7 +434,7 @@ curl -X PATCH -H 'Content-Type: application/json' -d '{"status":"investigating"}
 
 아래는 화면이 쓰는 API다.
 
-`GET /api/v1/dashboard/summary`는 Overview 화면의 값을 한 번에 돌려준다. `from`과 `to`(RFC 3339, 최대 30일)는 필수이고 다른 조건은 400이다.
+`GET /api/v1/dashboard/summary`는 Overview 화면의 값을 한 번에 돌려준다. `from`과 `to`(RFC 3339, 최대 30일)는 필수이고 다른 조건은 400이다. 아래 날짜는 이벤트가 있는 기간으로 바꾼다. 그대로 보내면 0건일 수 있다.
 
 ```sh
 curl 'http://127.0.0.1:8080/api/v1/dashboard/summary?from=2026-12-24T00:00:00Z&to=2026-12-24T01:00:00Z'

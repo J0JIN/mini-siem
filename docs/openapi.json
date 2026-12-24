@@ -3,7 +3,7 @@
   "info": {
     "title": "MiniSIEM API",
     "version": "0.1.0",
-    "description": "인증, TLS, 권한 구분이 없는 로컬 전용 API다. 외부에 공개하지 않는다.\n\n`GET`인 경로는 모두 `HEAD`도 받으며 본문만 없다. 문서에 없는 메서드는 405(`MethodNotAllowed`)다."
+    "description": "인증, TLS, 권한 구분이 없는 로컬 전용 API다. 외부에 공개하지 않는다.\n\n`GET`인 경로는 모두 `HEAD`도 받으며 본문만 없다. 문서에 없는 메서드는 405(`MethodNotAllowed`)다. 요청에 `X-Request-ID`(128바이트까지)를 붙이면 그 값이, 없으면 새 값이 응답의 `X-Request-ID` 헤더와 오류의 `request_id`에 들어간다."
   },
   "servers": [{"url": "http://127.0.0.1:8080"}],
   "security": [],
@@ -29,6 +29,7 @@
                         "code": {"enum": ["database_unavailable"]},
                         "details": {
                           "type": "object",
+                          "required": ["unavailable"],
                           "properties": {"unavailable": {"type": "array", "items": {"type": "string", "enum": ["clickhouse", "postgres"]}}}
                         }
                       }
@@ -54,7 +55,7 @@
         "operationId": "createEvent",
         "tags": ["이벤트"],
         "summary": "이벤트 한 건 수집",
-        "description": "본문은 256KiB까지다.",
+        "description": "본문은 256KiB까지다. 예시의 `timestamp`는 최근 시각으로 바꿔 보낸다. 30일보다 오래되면 400이다.",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -159,7 +160,7 @@
         "operationId": "createEvents",
         "tags": ["이벤트"],
         "summary": "이벤트 일괄 수집",
-        "description": "10,000건, 본문 16MiB, 이벤트마다 256KiB까지다. 본문의 첫 글자가 `[`면 배열, 아니면 NDJSON으로 읽는다.",
+        "description": "10,000건, 본문 16MiB, 이벤트마다 256KiB까지다. 본문의 첫 글자가 `[`면 배열, 아니면 NDJSON으로 읽는다. 예시의 `timestamp`는 최근 시각으로 바꿔 보낸다. 30일보다 오래된 이벤트는 거부한다.",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -1139,7 +1140,7 @@
                 {
                   "properties": {
                     "code": {"enum": ["body_too_large"]},
-                    "details": {"type": "object", "properties": {"max_bytes": {"type": "integer"}}}
+                    "details": {"type": "object", "required": ["max_bytes"], "properties": {"max_bytes": {"type": "integer"}}}
                   }
                 }
               ]
@@ -1157,7 +1158,7 @@
                 {
                   "properties": {
                     "code": {"enum": ["unsupported_media_type"]},
-                    "details": {"type": "object", "properties": {"supported": {"type": "array", "items": {"type": "string"}}}}
+                    "details": {"type": "object", "required": ["supported"], "properties": {"supported": {"type": "array", "items": {"type": "string"}}}}
                   }
                 }
               ]
@@ -1259,10 +1260,10 @@
         "properties": {
           "id": {"type": "string", "format": "uuid", "description": "없으면 서버가 만든다."},
           "timestamp": {"type": "string", "format": "date-time", "description": "30일 전부터 24시간 뒤까지"},
-          "source_type": {"type": "string"},
-          "source": {"type": "string"},
+          "source_type": {"type": "string", "description": "공백만 쓸 수 없다."},
+          "source": {"type": "string", "description": "공백만 쓸 수 없다."},
           "severity": {"type": "integer", "minimum": 1, "maximum": 5},
-          "message": {"type": "string"},
+          "message": {"type": "string", "description": "공백만 쓸 수 없다."},
           "host": {"type": "string"},
           "category": {"type": "string"},
           "action": {"type": "string"},
@@ -1271,10 +1272,10 @@
           "username": {"type": "string"},
           "process_name": {"type": "string"},
           "event_code": {"type": "string"},
-          "tags": {"type": "array", "items": {"type": "string"}},
+          "tags": {"type": "array", "maxItems": 100, "items": {"type": "string", "minLength": 1, "description": "1~1,024바이트"}},
           "attributes": {"type": "object", "description": "정규화하지 않은 값"}
         },
-        "description": "모르는 필드는 `raw`에만 남는다."
+        "description": "모르는 필드는 `raw`에만 남는다. `message`와 `attributes`를 뺀 문자열은 1,024바이트(UTF-8)까지다. JSON 중첩은 이벤트 전체에서 32단계까지다."
       },
       "Event": {
         "type": "object",
@@ -1386,13 +1387,13 @@
         "type": "object",
         "required": ["name", "enabled", "query", "window_seconds", "threshold", "severity", "cooldown_seconds", "schedule_seconds"],
         "properties": {
-          "name": {"type": "string", "description": "1~200바이트"},
+          "name": {"type": "string", "description": "1~200바이트. 공백만 쓸 수 없다."},
           "description": {"type": "string", "description": "4,096바이트까지"},
           "enabled": {"type": "boolean"},
-          "query": {"type": "string", "description": "검색식의 조건. `|` 뒤의 명령은 쓸 수 없다."},
+          "query": {"type": "string", "description": "검색식의 조건. 하나 이상 있어야 하고 `|` 뒤의 명령은 쓸 수 없다. 4,096바이트까지"},
           "window_seconds": {"type": "integer", "minimum": 62, "maximum": 86400, "description": "`2 × (schedule_seconds + 30)` 이상"},
-          "threshold": {"type": "integer", "minimum": 1},
-          "group_by": {"type": "string", "description": "비우면 전체를 한 그룹으로 센다."},
+          "threshold": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+          "group_by": {"type": "string", "description": "`stats count by`에 쓸 수 있는 필드. 비우면 전체를 한 그룹으로 센다. 200바이트까지"},
           "severity": {"type": "integer", "minimum": 1, "maximum": 5},
           "cooldown_seconds": {"type": "integer", "minimum": 62, "maximum": 2592000, "description": "`window_seconds` 이상"},
           "schedule_seconds": {"type": "integer", "minimum": 1, "maximum": 43170}
