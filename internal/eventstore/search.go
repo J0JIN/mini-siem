@@ -109,7 +109,7 @@ func (s *Store) summarize(ctx context.Context, q search.Query, scope search.Scop
 	if err != nil {
 		return SearchResult{}, err
 	}
-	res := SearchResult{Histogram: newHistogram(scope.From, scope.To), Facets: Facets{[]FacetValue{}, []FacetValue{}, []FacetValue{}}}
+	res := SearchResult{Histogram: newHistogram(scope.From, scope.To, time.Second), Facets: Facets{[]FacetValue{}, []FacetValue{}, []FacetValue{}}}
 	buckets := res.Histogram.Buckets
 	sql, args := summaryQuery(where, res.Histogram)
 	rows, err := s.conn.Query(searchContext(ctx), sql, args...)
@@ -147,12 +147,12 @@ func addFacet(values []FacetValue, value any, count uint64) []FacetValue {
 	return append(values, FacetValue{value, count})
 }
 
-// newHistogram은 CompileFilter가 확인한 기간을 받아, 구간이 maxHistogramBuckets개를 넘지 않는 가장 짧은 간격으로 빈 히스토그램을 만든다.
-func newHistogram(from, to time.Time) Histogram {
+// newHistogram은 CompileFilter가 확인한 기간을 받아, 구간이 maxHistogramBuckets개를 넘지 않는 finest 이상의 가장 짧은 간격으로 빈 히스토그램을 만든다.
+func newHistogram(from, to time.Time, finest time.Duration) Histogram {
 	var step time.Duration
 	for _, step = range []time.Duration{time.Second, 5 * time.Second, 10 * time.Second, 30 * time.Second,
 		time.Minute, 5 * time.Minute, 10 * time.Minute, 30 * time.Minute, time.Hour, 3 * time.Hour, 6 * time.Hour} {
-		if to.Sub(from) <= (maxHistogramBuckets-1)*step {
+		if step >= finest && to.Sub(from) <= (maxHistogramBuckets-1)*step {
 			break
 		}
 	}

@@ -258,7 +258,7 @@ curl -H 'Content-Type: application/json' http://127.0.0.1:8080/api/v1/events/sea
 | 400 | `invalid_request`, `invalid_time`, `invalid_time_range`, `invalid_page_size`, `invalid_cursor`, `invalid_id` | 요청을 고친다 |
 | 404 | `event_not_found` | 그 id의 이벤트가 없다 |
 | 422 | `result_too_large` | 결과가 32MiB, 또는 JSON으로 바꾼 `items`가 40MiB를 넘는다. `page_size`나 `limit`을 줄인다. 커서는 그대로 쓸 수 있다 |
-| 429 | `too_many_requests` | 검색, 상세 조회, 규칙 평가, Alert의 근거 조회를 합쳐 DB에서 동시에 3개까지 실행하고, 응답을 다 받지 않은 요청까지 6개를 받는다. `Retry-After` 뒤에 보낸다 |
+| 429 | `too_many_requests` | 검색, 상세 조회, 규칙 평가, Alert의 근거 조회, 대시보드를 합쳐 DB에서 동시에 3개까지 실행하고, 응답을 다 받지 않은 요청까지 6개를 받는다. `Retry-After` 뒤에 보낸다 |
 | 503 | `search_timeout` | 9초 안에 끝나지 않았다. 기간을 좁히거나 조건을 더한다 |
 | 503 | `search_memory_limit` | 쿼리 하나의 상한 256MiB를 넘었거나 DB의 메모리가 부족하다. 기간이나 `page_size`를 줄인다 |
 | 500 | `internal_error` | 저장된 값을 JSON 응답으로 만들지 못했다 |
@@ -419,6 +419,37 @@ curl -X PATCH -H 'Content-Type: application/json' -d '{"status":"investigating"}
 | 503 | `alert_store_failed` | PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다 |
 
 원인은 API 로그의 `alert request failed`, `alert evidence failed`에서 `cause`로 확인한다.
+
+## 대시보드
+
+`GET /api/v1/dashboard/summary`는 Overview 화면의 값을 한 번에 돌려준다. `from`과 `to`(RFC 3339, 최대 30일)는 필수이고 다른 조건은 400이다.
+
+```sh
+curl 'http://127.0.0.1:8080/api/v1/dashboard/summary?from=2026-12-24T00:00:00Z&to=2026-12-24T01:00:00Z'
+# {"from":"2026-12-24T00:00:00Z","to":"2026-12-24T01:00:00Z",
+#  "events":{"total":120,"histogram":{"interval_seconds":60,"buckets":[{"start":"2026-12-24T00:00:00Z","count":2},...]},
+#   "severity":[{"value":3,"count":90},...],"source_type":[...],"src_ip":[{"value":null,"count":70},{"value":"10.0.0.8","count":5},...],
+#   "username":[{"value":"","count":70},...],"last_15m":31,"last_ingested_at":"2026-12-24T01:00:12.345Z","error":null},
+#  "alerts":{"open":3,"severity":[{"value":4,"count":3}],"recent":[{"id":"...",...}],"error":null}}
+```
+
+- 집계가 분 단위이므로 `from`은 분으로 내리고 `to`는 분으로 올린다. 응답의 `from`, `to`가 실제로 쓴 구간이다.
+- `total`은 `histogram`의 합, `severity`의 합과 같다. 히스토그램은 빈 구간도 포함해 최대 121개이고 간격은 1분 이상이다. UTC 눈금에 맞추므로 첫 구간이 `from`보다 앞서 시작할 수 있다.
+- 분포는 상위 10개다. 값이 없는 이벤트도 한 값으로 세며, `src_ip`는 `null`, `username`은 빈 문자열이다. `src_ip`와 `username`은 원본에서 하나씩 따로 구하므로 그사이 저장된 이벤트가 더 들어갈 수 있다.
+- 보관 기간(30일)보다 오래된 구간은 분 단위 집계와 원본이 지워지는 시점이 달라 `total`이 원본이나 검색의 건수와 다를 수 있다.
+- `events`에서 이벤트를 직접 지워도 분 단위 집계에는 남는다. `events_per_minute`도 함께 정리해야 `total`이 맞는다.
+- `last_15m`은 요청한 구간과 관계없이 발생 시각이 최근 15분인 이벤트 수다. 분에 맞추지 않는다.
+- `last_ingested_at`은 발생 시각과 관계없이 마지막에 저장된 이벤트의 수집 시각이다. 보관 중인 이벤트가 없으면 `null`이다. 동시에 저장된 요청이 있으면 실제보다 그 요청들의 간격만큼 이를 수 있다. `system.parts`를 읽어 구하므로, ClickHouse 계정을 따로 만들어 권한을 줄이면 이 테이블의 `SELECT` 권한을 줘야 한다. 없으면 `events` 전체가 `search_failed`다.
+- `alerts`는 요청한 구간과 관계없는 현재 상태다. `open`과 `severity`는 `open`인 Alert만 세고, `recent`는 모든 상태에서 만든 시각이 늦은 10개다.
+- 이벤트와 Alert는 저장소가 달라 한쪽을 읽지 못해도 200으로 온다. 읽지 못한 쪽에는 `error`(`code`, `message`)만 있고 나머지 필드가 없다. 둘 다 읽지 못해도 200이다.
+
+| `error.code` | 뜻 |
+|---|---|
+| `too_many_requests` | `events`. 검색과 함께 쓰는 동시 실행 상한에 걸렸다 |
+| `search_timeout`, `search_memory_limit`, `search_failed` | `events`. [검색](#이벤트-검색)의 같은 코드와 뜻이 같다 |
+| `alert_store_failed` | `alerts`. PostgreSQL에서 읽지 못했다(2초 초과 포함) |
+
+요청이 잘못되면 400이고 `code`는 `invalid_time`, `invalid_time_range`, `invalid_request`다. 원인은 API 로그의 `dashboard events failed`, `dashboard alerts failed`에서 `cause`로 확인한다.
 
 ## 문서
 

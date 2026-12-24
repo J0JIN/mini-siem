@@ -44,6 +44,7 @@ type EventSearcher interface {
 	Search(ctx context.Context, q search.Query, scope search.Scope, page search.Page) (eventstore.SearchResult, error)
 	Event(ctx context.Context, id string, scope search.Scope) (event.Event, error)
 	Events(ctx context.Context, ids []string, scope search.Scope) ([]event.Event, error)
+	Dashboard(ctx context.Context, scope search.Scope, now time.Time) (eventstore.Dashboard, error)
 	detection.EventStore // 규칙 평가도 검색과 같은 자리를 쓴다.
 }
 
@@ -89,20 +90,8 @@ func (s *searcher) search(w http.ResponseWriter, r *http.Request) {
 			"요청은 query, from, to, page_size, cursor만 있는 JSON 객체여야 합니다.", nil)
 		return
 	}
-	scope := search.Scope{TenantID: event.DefaultTenant}
-	for _, bound := range []struct {
-		name, value string
-		target      *time.Time
-	}{{"from", req.From, &scope.From}, {"to", req.To, &scope.To}} {
-		at, err := time.Parse(time.RFC3339, bound.value)
-		if err != nil {
-			writeTimeError(w, r, bound.name)
-			return
-		}
-		*bound.target = at.Truncate(time.Millisecond) // 저장하는 정밀도
-	}
-	if !scope.From.Before(scope.To) || scope.To.Sub(scope.From) > event.Retention {
-		writeRangeError(w, r)
+	scope, ok := parseScope(w, r, req.From, req.To)
+	if !ok {
 		return
 	}
 	page := search.Page{Size: defaultPageSize}
@@ -161,6 +150,27 @@ func (s *searcher) search(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.TookMS = time.Since(start).Milliseconds()
 	s.respond(w, r, resp)
+}
+
+// parseScope는 요청의 기간을 읽는다. 실패하면 오류로 응답하고 false를 반환한다.
+func parseScope(w http.ResponseWriter, r *http.Request, from, to string) (search.Scope, bool) {
+	scope := search.Scope{TenantID: event.DefaultTenant}
+	for _, bound := range []struct {
+		name, value string
+		target      *time.Time
+	}{{"from", from, &scope.From}, {"to", to, &scope.To}} {
+		at, err := time.Parse(time.RFC3339, bound.value)
+		if err != nil {
+			writeTimeError(w, r, bound.name)
+			return scope, false
+		}
+		*bound.target = at.Truncate(time.Millisecond) // 저장하는 정밀도
+	}
+	if !scope.From.Before(scope.To) || scope.To.Sub(scope.From) > event.Retention {
+		writeRangeError(w, r)
+		return scope, false
+	}
+	return scope, true
 }
 
 // readJSONBody는 JSON 요청의 본문을 읽는다. 실패하면 오류로 응답하고 false를 반환한다.

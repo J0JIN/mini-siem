@@ -101,6 +101,10 @@ func (s stubRules) SetAlertStatus(ctx context.Context, _, _ string) (metastore.A
 	return s.alert(ctx, "set status")
 }
 
+func (s stubRules) CountOpenAlerts(ctx context.Context) ([]metastore.SeverityCount, error) {
+	return nil, s.call(ctx, "count alerts")
+}
+
 func TestRuleRequests(t *testing.T) {
 	handler := New(slog.New(slog.DiscardHandler), nil, nil, nil, searchFunc(func(context.Context) error { return nil }),
 		stubRules{func(context.Context, string) error { return nil }, new([]metastore.Result)})

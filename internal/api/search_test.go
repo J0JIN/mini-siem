@@ -47,6 +47,10 @@ func (f searchFunc) MatchGroups(ctx context.Context, _ []search.Condition, _ *se
 	return nil, f(ctx)
 }
 
+func (f searchFunc) Dashboard(ctx context.Context, _ search.Scope, _ time.Time) (eventstore.Dashboard, error) {
+	return eventstore.Dashboard{Total: 7}, f(ctx)
+}
+
 func newSearchAPI(events EventSearcher) http.Handler {
 	return New(slog.New(slog.DiscardHandler), nil, nil, nil, events, nil)
 }
