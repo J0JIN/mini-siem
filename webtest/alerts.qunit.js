@@ -205,6 +205,26 @@ QUnit.module("alerts.js", function (hooks) {
 		assert.equal(document.activeElement, link);
 	});
 
+	QUnit.test.each("상세를 닫자마자 다른 Alert를 열면 그 상세가 남는다", {
+		"닫기 버튼": function () { $("#alert-close").trigger("click"); },
+		"바깥": function () { $("#alert-drawer").trigger("click"); },
+		"Escape": function () { drawer().requestClose(); }, // 브라우저가 하는 것과 같이 cancel을 거쳐 닫는다.
+	}, async function (assert, dismiss) {
+		await (await start("#/alerts?id=a1")).reply(200, { items: [alert(1), alert(2)], next_cursor: null });
+		const first = take("GET /api/v1/alerts/a1");
+		dismiss();
+		location.hash = "#/alerts?id=a2";
+		// 늦게 오는 close 이벤트까지 지나가게 한다.
+		for (let i = 0; i < 3; i++) await new Promise(function (resolve) { requestAnimationFrame(function () { setTimeout(resolve); }); });
+		assert.true(first.aborted);
+		assert.equal(location.hash, "#/alerts?id=a2");
+		assert.true(drawer().open);
+		while (network.count()) {
+			const request = network.take();
+			if (!request.aborted) await request.reply(503, DOWN);
+		}
+	});
+
 	QUnit.test("값과 근거를 글자 그대로 보여 주고 이벤트 하나로 가는 링크를 만든다", async function (assert) {
 		await openDetail({ title: HTML, summary: HTML, group_key: 'username="' + HTML + '"' });
 		assert.equal($("#alert-title").text(), HTML);

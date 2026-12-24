@@ -86,10 +86,12 @@
 
 		$("#alerts-form").on("submit", function (event) { event.preventDefault(); submit(); });
 		$("#alerts-range").on("change", showCustom);
-		$("#alert-close").on("click", function () { $drawer[0].close(); });
-		$drawer.on("click", function (event) { if (event.target === this) this.close(); }) // 바깥을 누름
-			// 이 이벤트는 늦게 온다. 주소를 따라 닫았으면 detailId가 비어 있고, 그사이 다시 열었을 수도 있다.
-			.on("close", function () { if (!this.open && detailId) MiniSIEM.go("alerts", filter.key); });
+		// 주소를 바로 바꾸고 상세는 주소를 따라 닫는다. 늦게 오는 close 이벤트에서 바꾸면 그사이 누른 다른 링크를 되돌린다.
+		$("#alert-close").on("click", leaveDetail);
+		$drawer.on("click", function (event) { if (event.target === this) leaveDetail(); }) // 바깥을 누름
+			.on("cancel", function (event) { event.preventDefault(); leaveDetail(); }) // Escape
+			// 브라우저가 cancel을 막지 못하게 하고 닫은 경우다. 주소를 따라 닫았으면 detailId가 비어 있다.
+			.on("close", function () { if (!this.open && detailId) leaveDetail(); });
 	}
 
 	function close() {
@@ -97,6 +99,8 @@
 		listing.abort();
 		closeDetail();
 	}
+
+	function leaveDetail() { MiniSIEM.go("alerts", filter.key); }
 
 	function showCustom() { $(".alerts-custom").toggle($("#alerts-range").val() === "custom"); }
 
@@ -257,7 +261,7 @@
 
 	function closeDetail() {
 		const id = detailId;
-		detailId = null; // close 이벤트가 주소를 또 바꾸지 않게 먼저 비운다.
+		detailId = null; // close 이벤트가 주소를 바꾸지 않게 먼저 비운다.
 		if (reading) reading.abort();
 		if ($drawer[0].open) $drawer[0].close();
 		// 목록에서 열었으면 브라우저가 focus를 돌려준다. 주소로 바로 열었으면 돌아갈 곳이 없다.
