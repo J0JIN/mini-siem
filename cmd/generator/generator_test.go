@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -320,6 +322,59 @@ func TestParseFlags(t *testing.T) {
 		if _, err := parseFlags([]string{arg}, io.Discard, end); err == nil {
 			t.Errorf("%s: 오류가 없다", arg)
 		}
+	}
+}
+
+// 검색 문법 문서의 예시는 빠른 시작처럼 기본값으로 만든 이벤트에서 모두 결과가 나와야 한다.
+func TestSearchSyntaxExamples(t *testing.T) {
+	conn := clickhousetest.Open(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	if _, err := migrations.Migrate(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
+	store := eventstore.New(conn)
+	server := httptest.NewServer(api.New(slog.New(slog.DiscardHandler), nil, nil, store, store, nil))
+	defer server.Close()
+	s, err := parseFlags([]string{"-url", server.URL}, io.Discard, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.run(ctx); !got.complete(s.gen.count) {
+		t.Fatalf("%+v", got)
+	}
+
+	doc, err := os.ReadFile("../../docs/SEARCH_SYNTAX.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	examples := map[string]int{}
+	for _, block := range regexp.MustCompile("(?s)```(search|search-error)\r?\n(.*?)```").FindAllStringSubmatch(string(doc), -1) {
+		for query := range strings.Lines(block[2]) {
+			query = strings.TrimSpace(query)
+			examples[block[1]]++
+			body, _ := json.Marshal(map[string]any{"query": query, "from": s.gen.end.Add(-2 * time.Hour), "to": s.gen.end.Add(time.Second)})
+			resp, err := http.Post(server.URL+"/api/v1/events/search", "application/json", bytes.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				Total int
+				Items []any
+				Code  string
+			}
+			err = json.NewDecoder(resp.Body).Decode(&got)
+			resp.Body.Close()
+			if block[1] == "search" && (err != nil || resp.StatusCode != 200 || got.Total == 0 || len(got.Items) == 0) {
+				t.Errorf("%s = %d %s, %d건, %v", query, resp.StatusCode, got.Code, got.Total, err)
+			}
+			if block[1] == "search-error" && (resp.StatusCode != 400 || got.Code != "invalid_query") {
+				t.Errorf("%s = %d %s, want 400 invalid_query", query, resp.StatusCode, got.Code)
+			}
+		}
+	}
+	if t.Log(examples); examples["search"] == 0 || examples["search-error"] == 0 {
+		t.Error("문서에서 예시를 찾지 못했다")
 	}
 }
 
