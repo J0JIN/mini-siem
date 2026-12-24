@@ -525,7 +525,7 @@ SPL 전체 호환, 에이전트 설치, 분산 메시지 브로커, 머신러닝
 
 | 영역 | 선택 | 선택 이유 |
 |---|---|---|
-| Backend | Go 1.26.5, `net/http`, `log/slog` | 적은 런타임 의존성과 동시성, 단일 바이너리 배포 |
+| Backend | Go 1.26.12, `net/http`, `log/slog` | 적은 런타임 의존성과 동시성, 단일 바이너리 배포 |
 | Event store | ClickHouse 26.6, `clickhouse-go/v2` | 대량 이벤트 적재, 컬럼 집계, 네이티브 text index |
 | Metadata store | PostgreSQL 18.4, `pgx/v5` | 규칙, Alert 상태, 저장 검색 등 트랜잭션 데이터 |
 | Query DSL | `participle/v2` + 자체 AST/compiler | 문자열 치환 없이 검증된 ClickHouse SQL 생성 |
