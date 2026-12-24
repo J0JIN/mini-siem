@@ -3,7 +3,6 @@ package eventstore
 import (
 	"context"
 	"fmt"
-	"net/netip"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
@@ -14,7 +13,7 @@ import (
 const recentSpan = 15 * time.Minute
 
 // Dashboard에서 Total, Histogram, Severity, SourceType은 한 쿼리로 구해 서로 합이 맞는다.
-// SrcIP와 Username은 그 뒤에 원본에서 구하므로 그사이 저장된 이벤트가 더 들어갈 수 있다.
+// SrcIP와 Username은 그 뒤에 원본에서 하나씩 구하므로 그사이 저장된 이벤트가 더 들어갈 수 있다.
 // 분포는 상위 10개이고, 값이 없는 이벤트도 한 값으로 센다. IP는 nil, Username은 빈 문자열이다.
 type Dashboard struct {
 	Total      uint64       `json:"total"`
@@ -31,10 +30,13 @@ type Dashboard struct {
 // Dashboard는 now까지의 상태와 scope의 요약을 쿼리를 하나씩 실행해 구한다. 집계가 분 단위라 scope의 양 끝은 분이어야 한다.
 // 상한과 오류는 Search와 같다.
 func (s *Store) Dashboard(ctx context.Context, scope search.Scope, now time.Time) (Dashboard, error) {
-	d := Dashboard{Severity: []FacetValue{}, SourceType: []FacetValue{}, SrcIP: []FacetValue{}, Username: []FacetValue{}}
+	d := Dashboard{Severity: []FacetValue{}, SourceType: []FacetValue{}}
 	err := s.readMinutes(ctx, &d, scope)
 	if err == nil {
-		err = s.readTop(ctx, &d, scope)
+		d.SrcIP, err = s.readTop(ctx, "src_ip", scope)
+	}
+	if err == nil {
+		d.Username, err = s.readTop(ctx, "username", scope)
 	}
 	if err == nil {
 		d.Last15m, err = s.countEvents(ctx, search.Scope{TenantID: scope.TenantID, From: now.Add(-recentSpan), To: now})
@@ -94,38 +96,16 @@ func (s *Store) readMinutes(ctx context.Context, d *Dashboard, scope search.Scop
 	return rows.Err()
 }
 
-// readTop은 집계에 없는 필드의 분포를 원본에서 구한다.
-func (s *Store) readTop(ctx context.Context, d *Dashboard, scope search.Scope) error {
-	where, err := search.CompileFilter(nil, scope)
-	if err != nil {
-		return err
+// readTop은 집계에 없는 필드의 분포를 원본에서 구한다. 필드 여러 개를 한 쿼리로 묶으면 고유한 값이 많을 때 maxSearchMemory를 넘는다.
+func (s *Store) readTop(ctx context.Context, field string, scope search.Scope) ([]FacetValue, error) {
+	var res SearchResult
+	q := search.Query{Stats: &search.Stats{By: &search.Field{Name: field}}, Limit: maxFacetValues}
+	err := s.readItems(ctx, &res, q, scope, search.Page{})
+	values := make([]FacetValue, len(res.Groups))
+	for i, g := range res.Groups {
+		values[i] = FacetValue{g.Key, g.Count}
 	}
-	rows, err := s.conn.Query(searchContext(ctx), `SELECT grouping(src_ip, username) AS dimension, src_ip, username, count() AS total
-		FROM events WHERE `+where.SQL+`
-		GROUP BY GROUPING SETS ((src_ip), (username))
-		ORDER BY total DESC, src_ip, username
-		LIMIT {rows:UInt64} BY dimension`, append(named(where.Params), clickhouse.Named("rows", fmt.Sprint(maxFacetValues)))...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var dimension, total uint64
-		var ip *netip.Addr
-		var username string
-		if err := rows.Scan(&dimension, &ip, &username, &total); err != nil {
-			return err
-		}
-		switch {
-		case dimension == 0b10:
-			d.Username = append(d.Username, FacetValue{username, total})
-		case ip == nil:
-			d.SrcIP = append(d.SrcIP, FacetValue{nil, total})
-		default:
-			d.SrcIP = append(d.SrcIP, FacetValue{ip.Unmap(), total})
-		}
-	}
-	return rows.Err()
+	return values, err
 }
 
 func (s *Store) countEvents(ctx context.Context, scope search.Scope) (n uint64, err error) {
@@ -139,6 +119,7 @@ func (s *Store) countEvents(ctx context.Context, scope search.Scope) (n uint64, 
 
 // lastPart는 마지막에 저장된 이벤트가 든 part를 고르는 조건이다. 블록 번호는 날짜와 관계없이 저장할 때마다 늘고,
 // 병합한 part는 그 안에서 가장 큰 번호를 이어받는다.
+// ATTACH나 행 삭제를 직접 하면 다음 저장까지 값이 틀릴 수 있다.
 const lastPart = ` AND _part = (SELECT name FROM system.parts
 	WHERE active AND database = currentDatabase() AND table = 'events' ORDER BY max_block_number DESC LIMIT 1)`
 

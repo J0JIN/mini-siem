@@ -356,6 +356,21 @@ func TestDashboardMatchesEvents(t *testing.T) {
 			if !reflect.DeepEqual(values, want) {
 				t.Errorf("%s: %s = %v, 검색 %v", name, field, values, want)
 			}
+			// 검색과 같은 코드를 쓰므로 원본을 직접 센 값과도 비교한다.
+			var direct []string
+			if err := env.conn.QueryRow(env.ctx, `SELECT groupArray(concat(value, '=', toString(n))) FROM (
+				SELECT replaceOne(ifNull(toString(`+field+`), '<nil>'), '::ffff:', '') AS value, count() AS n FROM events
+				WHERE tenant_id = 'default' AND timestamp >= fromUnixTimestamp64Milli(?) AND timestamp < fromUnixTimestamp64Milli(?)
+				GROUP BY `+field+` ORDER BY n DESC, `+field+` LIMIT 10)`, tt.usedFrom.UnixMilli(), tt.usedTo.UnixMilli()).Scan(&direct); err != nil {
+				t.Fatal(err)
+			}
+			got := []string{}
+			for _, v := range values {
+				got = append(got, fmt.Sprintf("%v=%d", v.Value, v.Count))
+			}
+			if !slices.Equal(got, direct) {
+				t.Errorf("%s: %s = %v, 원본 %v", name, field, got, direct)
+			}
 		}
 	}
 

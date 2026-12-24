@@ -431,9 +431,11 @@ curl 'http://127.0.0.1:8080/api/v1/dashboard/summary?from=2026-12-24T00:00:00Z&t
 
 - 집계가 분 단위이므로 `from`은 분으로 내리고 `to`는 분으로 올린다. 응답의 `from`, `to`가 실제로 쓴 구간이다.
 - `total`은 `histogram`의 합, `severity`의 합과 같다. 히스토그램은 빈 구간도 포함해 최대 121개이고 간격은 1분 이상이다. UTC 눈금에 맞추므로 첫 구간이 `from`보다 앞서 시작할 수 있다.
-- 분포는 상위 10개다. 값이 없는 이벤트도 한 값으로 세며, `src_ip`는 `null`, `username`은 빈 문자열이다. `src_ip`와 `username`은 원본에서 따로 구하므로 그사이 저장된 이벤트가 더 들어갈 수 있다.
+- 분포는 상위 10개다. 값이 없는 이벤트도 한 값으로 세며, `src_ip`는 `null`, `username`은 빈 문자열이다. `src_ip`와 `username`은 원본에서 하나씩 따로 구하므로 그사이 저장된 이벤트가 더 들어갈 수 있다.
+- 보관 기간(30일)보다 오래된 구간은 분 단위 집계와 원본이 지워지는 시점이 달라 `total`이 원본이나 검색의 건수와 다를 수 있다.
+- `events`에서 이벤트를 직접 지워도 분 단위 집계에는 남는다. `events_per_minute`도 함께 정리해야 `total`이 맞는다.
 - `last_15m`은 요청한 구간과 관계없이 발생 시각이 최근 15분인 이벤트 수다. 분에 맞추지 않는다.
-- `last_ingested_at`은 발생 시각과 관계없이 마지막에 저장된 이벤트의 수집 시각이다. 보관 중인 이벤트가 없으면 `null`이다. 동시에 저장된 요청이 있으면 실제보다 그 요청들의 간격만큼 이를 수 있다.
+- `last_ingested_at`은 발생 시각과 관계없이 마지막에 저장된 이벤트의 수집 시각이다. 보관 중인 이벤트가 없으면 `null`이다. 동시에 저장된 요청이 있으면 실제보다 그 요청들의 간격만큼 이를 수 있다. `system.parts`를 읽어 구하므로, ClickHouse 계정을 따로 만들어 권한을 줄이면 이 테이블의 `SELECT` 권한을 줘야 한다. 없으면 `events` 전체가 `search_failed`다.
 - `alerts`는 요청한 구간과 관계없는 현재 상태다. `open`과 `severity`는 `open`인 Alert만 세고, `recent`는 모든 상태에서 만든 시각이 늦은 10개다.
 - 이벤트와 Alert는 저장소가 달라 한쪽을 읽지 못해도 200으로 온다. 읽지 못한 쪽에는 `error`(`code`, `message`)만 있고 나머지 필드가 없다. 둘 다 읽지 못해도 200이다.
 
@@ -441,7 +443,7 @@ curl 'http://127.0.0.1:8080/api/v1/dashboard/summary?from=2026-12-24T00:00:00Z&t
 |---|---|
 | `too_many_requests` | `events`. 검색과 함께 쓰는 동시 실행 상한에 걸렸다 |
 | `search_timeout`, `search_memory_limit`, `search_failed` | `events`. [검색](#이벤트-검색)의 같은 코드와 뜻이 같다 |
-| `alert_store_failed` | `alerts`. PostgreSQL이 2초 안에 처리하지 못했다 |
+| `alert_store_failed` | `alerts`. PostgreSQL에서 읽지 못했다(2초 초과 포함) |
 
 요청이 잘못되면 400이고 `code`는 `invalid_time`, `invalid_time_range`, `invalid_request`다. 원인은 API 로그의 `dashboard events failed`, `dashboard alerts failed`에서 `cause`로 확인한다.
 

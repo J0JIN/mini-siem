@@ -63,8 +63,8 @@ func TestDashboard(t *testing.T) {
 	const logged = "SELECT count() FROM system.query_log WHERE type = 'QueryFinish' AND current_database = currentDatabase() AND log_comment = 'dashboard'"
 	if got := count(t, ctx, conn, logged+` AND Settings['max_execution_time'] = ? AND Settings['max_memory_usage'] = ? AND Settings['max_result_bytes'] = ?
 		AND Settings['max_bytes_before_external_group_by'] = ?`, fmt.Sprint(maxSearchSeconds), fmt.Sprint(maxSearchMemory),
-		fmt.Sprint(maxResultBytes), fmt.Sprint(maxGroupMemory)); got != 4 {
-		t.Errorf("상한이 적용된 쿼리 = %d, want 4", got)
+		fmt.Sprint(maxResultBytes), fmt.Sprint(maxGroupMemory)); got != 5 {
+		t.Errorf("상한이 적용된 쿼리 = %d, want 5", got)
 	}
 	// 이벤트 5,000건이 넘지만 마지막 part의 3건과 part 목록만 읽어야 한다.
 	if got := count(t, ctx, conn, logged+" AND position(query, 'max(ingested_at)') > 0 AND read_rows < 1000"); got != 1 {
@@ -79,5 +79,11 @@ func TestDashboard(t *testing.T) {
 			len(d.SrcIP) != 1 || d.SrcIP[0] != (FacetValue{nil, 7}) || len(d.Username) != 1 || d.Username[0] != (FacetValue{"", 7}) {
 			t.Errorf("%v: %+v, %v", settings, d, err)
 		}
+	}
+
+	// 쿼리 하나만 실패해도 나머지를 성공처럼 주지 않는다.
+	clickhousetest.Exec(t, ctx, conn, "ALTER TABLE events DROP COLUMN username")
+	if d, err := store.Dashboard(ctx, scope, now); err == nil || d.Total != 0 {
+		t.Errorf("상위 목록을 읽지 못했을 때 = %+v, %v", d, err)
 	}
 }
