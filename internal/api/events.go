@@ -50,12 +50,13 @@ var (
 
 type ingester struct {
 	logger  *slog.Logger
+	metrics *metrics
 	store   EventStore
 	storing chan struct{} // 모든 엔드포인트가 함께 쓴다.
 }
 
-func newIngester(logger *slog.Logger, store EventStore) *ingester {
-	return &ingester{logger: logger, store: store, storing: make(chan struct{}, maxStoring)}
+func newIngester(logger *slog.Logger, m *metrics, store EventStore) *ingester {
+	return &ingester{logger: logger, metrics: m, store: store, storing: make(chan struct{}, maxStoring)}
 }
 
 type singleResponse struct {
@@ -123,6 +124,7 @@ func (g *ingester) handler(route ingestRoute) http.HandlerFunc {
 		select {
 		case g.storing <- struct{}{}:
 		case <-time.After(slotWait):
+			g.metrics.slotRejections.add(slotStore, 1)
 			writeBusy(w, r)
 			return
 		case <-ctx.Done():
@@ -146,9 +148,14 @@ func (g *ingester) handler(route ingestRoute) http.HandlerFunc {
 			events[0], err = event.ParseKeyed(body, start, key, 0)
 		}
 		if err != nil {
+			var invalid event.ValidationError
+			if errors.As(err, &invalid) { // 단건에서만 나온다. 다른 오류는 이벤트가 몇 건인지 알 수 없다.
+				g.metrics.ingestEvents.add(eventsRejected, 1)
+			}
 			writeParseError(w, r, err)
 			return
 		}
+		g.metrics.ingestEvents.add(eventsRejected, len(rejected))
 		if len(rejected) > 0 {
 			g.logger.Warn("events rejected",
 				"request_id", httpserver.RequestIDFromContext(r.Context()),
@@ -165,6 +172,9 @@ func (g *ingester) handler(route ingestRoute) http.HandlerFunc {
 
 		saving = true
 		stored, duplicates, err := g.save(ctx, events)
+		g.metrics.ingestEvents.add(eventsStored, stored)
+		g.metrics.ingestEvents.add(eventsDuplicate, duplicates)
+		g.metrics.ingestEvents.add(eventsUnconfirmed, len(events)-stored-duplicates)
 		if err != nil {
 			g.writeStoreError(w, r, storeFailure{Stored: stored, Duplicates: duplicates, Rejected: len(rejected)}, err)
 			return

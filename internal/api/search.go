@@ -50,13 +50,14 @@ type EventSearcher interface {
 
 type searcher struct {
 	logger     *slog.Logger
+	metrics    *metrics
 	store      EventSearcher
 	searching  chan struct{}
 	responding chan struct{}
 }
 
-func newSearcher(logger *slog.Logger, store EventSearcher) *searcher {
-	return &searcher{logger: logger, store: store, searching: make(chan struct{}, maxSearching),
+func newSearcher(logger *slog.Logger, m *metrics, store EventSearcher) *searcher {
+	return &searcher{logger: logger, metrics: m, store: store, searching: make(chan struct{}, maxSearching),
 		responding: make(chan struct{}, maxResponding)}
 }
 
@@ -122,10 +123,15 @@ func (s *searcher) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { <-s.responding }()
-	res, ok := runSearch(s, w, r, start, func(ctx context.Context) (eventstore.SearchResult, error) {
+	began := time.Now()
+	res, err := runSearch(s, w, r, start, func(ctx context.Context) (eventstore.SearchResult, error) {
 		return s.store.Search(ctx, q, scope, page)
 	})
-	if !ok {
+	if !errors.Is(err, errBusy) {
+		s.metrics.observeSearch(time.Since(began))
+	}
+	if err != nil {
+		s.writeSearchError(w, r, err)
 		return
 	}
 	// 인코딩할 수 없는 값이 있으면 respond도 실패해 오류로 응답한다.
@@ -210,13 +216,15 @@ func (s *searcher) detail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { <-s.responding }()
-	ev, ok := runSearch(s, w, r, start, func(ctx context.Context) (event.Event, error) {
+	ev, err := runSearch(s, w, r, start, func(ctx context.Context) (event.Event, error) {
 		return s.store.Event(ctx, id, scope)
 	})
-	if ok {
-		w.Header().Set("Cache-Control", "no-store")
-		s.respond(w, r, ev)
+	if err != nil {
+		s.writeSearchError(w, r, err)
+		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
+	s.respond(w, r, ev)
 }
 
 // tryReserve는 응답 하나를 메모리에 둘 자리를 얻는다. 얻으면 호출자가 응답을 다 쓴 뒤 responding에서 비운다.
@@ -225,6 +233,7 @@ func (s *searcher) tryReserve() bool {
 	case s.responding <- struct{}{}:
 		return true
 	default:
+		s.metrics.slotRejections.add(slotResponse, 1)
 		return false
 	}
 }
@@ -274,6 +283,7 @@ func (s *searcher) slot(ctx context.Context) error {
 	case s.searching <- struct{}{}:
 		return nil
 	case <-time.After(slotWait):
+		s.metrics.slotRejections.add(slotSearch, 1)
 		return errBusy
 	case <-ctx.Done():
 		return ctx.Err()
@@ -298,16 +308,12 @@ func readSlot[T any](ctx context.Context, s *searcher, read func(context.Context
 	return await(ctx, s.logger, func() { <-s.searching }, func() (T, error) { return read(ctx) })
 }
 
-// runSearch는 요청의 제한 시간 안에서 readSlot을 실행한다. 실패하면 오류로 응답하고 false를 반환한다.
-func runSearch[T any](s *searcher, w http.ResponseWriter, r *http.Request, start time.Time, read func(context.Context) (T, error)) (T, bool) {
+// runSearch는 요청의 제한 시간 안에서 readSlot을 실행한다.
+func runSearch[T any](s *searcher, w http.ResponseWriter, r *http.Request, start time.Time, read func(context.Context) (T, error)) (T, error) {
 	_ = http.NewResponseController(w).SetWriteDeadline(start.Add(responseLimit))
 	ctx, cancel := context.WithDeadline(r.Context(), start.Add(requestTimeout))
 	defer cancel()
-	res, err := readSlot(ctx, s, read)
-	if err != nil {
-		s.writeSearchError(w, r, err)
-	}
-	return res, err == nil
+	return readSlot(ctx, s, read)
 }
 
 func (s *searcher) writeSearchError(w http.ResponseWriter, r *http.Request, err error) {

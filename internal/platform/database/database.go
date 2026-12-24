@@ -52,3 +52,16 @@ func OpenPostgres(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 	}
 	return pool, nil
 }
+
+// PoolUsage는 연결 풀에서 쓰고 있는 자리(접속 중인 것 포함)와 한도를 구한다. DB에 접속하지 않는다. 연결 풀이 아니면 ok가 false다.
+func PoolUsage(pool any) (inUse, limit int, ok bool) {
+	switch pool := pool.(type) {
+	case driver.Conn:
+		stats := pool.Stats()
+		return stats.Open, stats.MaxOpenConns, true
+	case *pgxpool.Pool:
+		stat := pool.Stat()
+		return int(stat.TotalConns() - stat.IdleConns()), int(stat.MaxConns()), true
+	}
+	return 0, 0, false
+}

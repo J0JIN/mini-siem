@@ -22,6 +22,10 @@ type pingFunc func(context.Context) error
 
 func (f pingFunc) Ping(ctx context.Context) error { return f(ctx) }
 
+func noSummary(context.Context) healthSummary { return healthSummary{} }
+
+const noSummaryJSON = `,"summary":{"window_seconds":0,"ingest_failures":0,"slow_searches":0,"rule_runs":null,"rule_failures":null,"rule_delay_seconds":null}`
+
 func TestHealth(t *testing.T) {
 	up := pingFunc(func(context.Context) error { return nil })
 	down := pingFunc(func(context.Context) error {
@@ -37,7 +41,7 @@ func TestHealth(t *testing.T) {
 		name                 string
 		clickhouse, postgres Pinger
 		wantCode             int
-		wantBody             string
+		wantBody             string // summary는 뺀다.
 	}{
 		{"정상", up, up, 200, `{"status":"ok","components":{"api":"ok","clickhouse":"ok","postgres":"ok"}}`},
 		{"PostgreSQL 장애", up, down, 503, `{"status":"degraded","components":{"api":"ok","clickhouse":"ok","postgres":"unavailable"},"code":"database_unavailable","message":"일부 DB가 준비되지 않았습니다.","details":{"unavailable":["postgres"]},"request_id":"req-1"}`},
@@ -50,7 +54,7 @@ func TestHealth(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var logs bytes.Buffer
 			handler := healthHandler(slog.New(slog.NewTextHandler(&logs, nil)),
-				map[string]Pinger{"clickhouse": tt.clickhouse, "postgres": tt.postgres}, 200*time.Millisecond)
+				map[string]Pinger{"clickhouse": tt.clickhouse, "postgres": tt.postgres}, noSummary, 200*time.Millisecond)
 
 			rec := httptest.NewRecorder()
 			start := time.Now()
@@ -64,7 +68,7 @@ func TestHealth(t *testing.T) {
 			if rec.Code != tt.wantCode {
 				t.Errorf("status = %d, want %d", rec.Code, tt.wantCode)
 			}
-			if got := strings.TrimSpace(rec.Body.String()); got != tt.wantBody {
+			if got := strings.Replace(strings.TrimSpace(rec.Body.String()), noSummaryJSON, "", 1); got != tt.wantBody {
 				t.Errorf("body = %s, want %s", got, tt.wantBody)
 			}
 			if strings.Contains(logs.String(), "secret-value") || strings.Contains(logs.String(), "db.example") {
@@ -89,7 +93,7 @@ func TestHealthLogsCause(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var logs bytes.Buffer
-			handler := healthHandler(slog.New(slog.NewTextHandler(&logs, nil)), map[string]Pinger{"postgres": down}, time.Second)
+			handler := healthHandler(slog.New(slog.NewTextHandler(&logs, nil)), map[string]Pinger{"postgres": down}, noSummary, time.Second)
 			handler(httptest.NewRecorder(), httptest.NewRequestWithContext(tt.ctx, http.MethodGet, "/api/v1/health", nil))
 			if got := strings.Contains(logs.String(), "component=postgres cause=connect"); got != tt.want {
 				t.Errorf("장애 로그 = %v, want %v: %s", got, tt.want, logs.String())
@@ -111,7 +115,7 @@ func TestHealthKeepsPoolAvailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	handler := healthHandler(slog.New(slog.DiscardHandler), map[string]Pinger{"clickhouse": conn}, 200*time.Millisecond)
+	handler := healthHandler(slog.New(slog.DiscardHandler), map[string]Pinger{"clickhouse": conn}, noSummary, 200*time.Millisecond)
 
 	var wg sync.WaitGroup
 	for range 2 * conn.Stats().MaxOpenConns {
@@ -131,23 +135,23 @@ func TestHealthKeepsPoolAvailable(t *testing.T) {
 }
 
 // 먼저 온 요청이 끊겨도 같은 확인을 기다리던 요청은 결과를 받고, 다음 요청은 새로 확인한다.
-func TestSharedPing(t *testing.T) {
+func TestSharedCall(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		calls, result := 0, error(nil)
-		ping := &sharedPing{timeout: time.Minute, db: pingFunc(func(ctx context.Context) error {
+		ping := &shared[int]{timeout: time.Minute, call: func(ctx context.Context) (int, error) {
 			calls++
 			select {
 			case <-time.After(time.Second):
-				return result
+				return calls, result
 			case <-ctx.Done():
-				return ctx.Err()
+				return 0, ctx.Err()
 			}
-		})}
+		}}
 		first, cancel := context.WithCancel(t.Context())
 		firstErr, secondErr := make(chan error, 1), make(chan error, 1)
-		go func() { firstErr <- ping.Ping(first) }()
+		go func() { _, err := ping.get(first); firstErr <- err }()
 		synctest.Wait()
-		go func() { secondErr <- ping.Ping(t.Context()) }()
+		go func() { _, err := ping.get(t.Context()); secondErr <- err }()
 		synctest.Wait()
 		cancel()
 		if err := <-firstErr; !errors.Is(err, context.Canceled) {
@@ -158,7 +162,7 @@ func TestSharedPing(t *testing.T) {
 		}
 
 		result = errors.New("down")
-		if err := ping.Ping(t.Context()); err != result || calls != 2 {
+		if n, err := ping.get(t.Context()); err != result || calls != 2 || n != 2 {
 			t.Errorf("다음 요청의 err = %v, 확인 %d번", err, calls)
 		}
 	})

@@ -53,5 +53,8 @@ func writeError(w http.ResponseWriter, r *http.Request, status int, code, messag
 	if details == nil {
 		details = struct{}{}
 	}
+	if rw, ok := w.(*resultWriter); ok {
+		rw.result = code
+	}
 	writeJSON(w, status, errorBody{code, message, details, httpserver.RequestIDFromContext(r.Context())})
 }
