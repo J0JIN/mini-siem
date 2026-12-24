@@ -1,88 +1,89 @@
 # MiniSIEM
 
-Splunk의 핵심 경험을 작은 범위로 재구성하는 학습용 SIEM 프로토타입이다.
+보안 이벤트를 수집하고, Splunk처럼 검색하며, 임계치 기반 탐지 규칙으로 Alert를 만드는 학습용 로컬 웹 애플리케이션이다.
 
-첫 버전의 목표는 아래 흐름을 한 대의 개발 PC에서 끝까지 동작시키되, 수집량이 늘면 API와 worker를 수평 확장할 수 있게 만드는 것이다.
+> [!WARNING]
+> **로컬에서만 쓴다.** 인증, TLS, 권한 구분이 없어 접속할 수 있는 사람은 누구나 모든 이벤트를 읽고 규칙을 바꿀 수 있다.
+>
+> - 외부나 공용 네트워크에 공개하지 않는다. 모든 포트는 `127.0.0.1`에만 게시한다.
+> - 실제 로그, 개인정보, 비밀번호와 키를 넣지 않는다. 합성 데이터만 쓴다.
 
-```mermaid
-flowchart LR
-    A[로그 발생기 / HTTP Client] -->|JSON 또는 NDJSON| B[수집 API]
-    B --> C[정규화 및 검증]
-    C --> D[(ClickHouse)]
-    D --> E[검색 API]
-    D --> F[탐지 Worker]
-    F --> P[(PostgreSQL)]
-    P --> H[Alert]
-    E --> G[jQuery 웹 UI]
-    H --> G
+## 빠른 시작
+
+Docker Engine 28.0.0 이상과 Docker Compose가 필요하다. Go는 필요 없다. 호스트의 8080, 8123, 9000, 5432 포트가 비어 있어야 한다. 전에 이 저장소의 Compose를 실행한 적이 있으면 [이전 구성에서 옮기기](#이전-구성에서-옮기기)를 먼저 본다. 저장소를 받는다.
+
+```sh
+git clone https://github.com/J0JIN/mini-siem.git
+cd mini-siem
 ```
 
-## MVP 한 줄 정의
-
-보안 이벤트를 수집하고, Splunk처럼 검색하며, 임계치 기반 탐지 규칙으로 Alert를 만드는 로컬 웹 애플리케이션.
-
-## 핵심 범위
-
-- JSON/NDJSON 이벤트 단건 및 일괄 수집
-- 공통 이벤트 스키마로 정규화
-- 시간 범위, 필드, 전문 검색
-- 제한된 파이프형 검색 문법
-- 임계치 기반 탐지 규칙과 Alert 생성
-- Overview, Search, Alerts, Rules 화면
-- 데모용 보안 로그 생성기
-
-SPL 전체 호환, 에이전트 설치, 분산 메시지 브로커, 머신러닝 탐지, 멀티 테넌시 UI는 MVP 범위가 아니다. 데이터 모델에는 `tenant_id`를 포함해 이후 확장 경로를 남긴다.
-
-## 추천 기술 스택
-
-| 영역 | 선택 | 선택 이유 |
-|---|---|---|
-| Backend | Go 1.26.5, `net/http`, `log/slog` | 적은 런타임 의존성과 동시성, 단일 바이너리 배포 |
-| Event store | ClickHouse 26.6, `clickhouse-go/v2` | 대량 이벤트 적재, 컬럼 집계, 네이티브 text index |
-| Metadata store | PostgreSQL 18.4, `pgx/v5` | 규칙, Alert 상태, 저장 검색 등 트랜잭션 데이터 |
-| Query DSL | `participle/v2` + 자체 AST/compiler | 문자열 치환 없이 검증된 ClickHouse SQL 생성 |
-| Detection | 별도 Go worker 명령 | API와 독립적으로 규칙 평가 인스턴스 확장 |
-| Frontend | jQuery 4.0.0, HTML, CSS | Node 빌드 없이 조사 기능 중심 화면 구현 |
-| Static delivery | Go `embed` | HTML/CSS/JS를 API 바이너리에 포함 |
-| Test | `go test`, QUnit, Playwright, k6 | 패키지, 브라우저 흐름, 대량 적재 검증 |
-| Local runtime | Docker Compose | API, worker, ClickHouse, PostgreSQL을 재현 가능하게 관리 |
-
-이벤트와 메타데이터를 처음부터 분리한다. ClickHouse에는 수정하지 않는 이벤트와 집계를 저장하고 PostgreSQL에는 상태 변경과 트랜잭션이 필요한 규칙, Alert, worker 실행 이력을 저장한다. 초기에는 브로커 없이 ClickHouse batch/async insert를 사용하고, 폭주 흡수나 재처리가 필요해질 때 `EventSink` 인터페이스 뒤에 Kafka 또는 Redpanda를 추가한다.
-
-## 목표 성능
-
-개발 PC와 1,000만 건의 데모 이벤트를 기준으로 측정한다.
-
-- 지속 일괄 수집: 초당 5,000건 이상
-- 일반 필드 검색: p95 2초 이하
-- text index 토큰 검색: p95 3초 이하
-- 대시보드 조회: p95 2초 이하
-- 탐지 지연: 이벤트 수집 후 30초 이하
-- 기본 보관 기간: 30일, ClickHouse TTL로 관리
-- API 인스턴스가 2개 이상이어도 중복 Alert 방지
-
-수치는 최소 8코어, RAM 16GB, SSD 개발 환경을 가정한 프로토타입 측정 목표이며 하드웨어와 이벤트 크기를 결과에 함께 기록한다.
-
-## 실행
-
-Docker Compose로 DB, migration, API, worker를 한 번에 실행한다. 전에 이 Compose를 실행한 적이 있으면 [이전 구성에서 옮기기](#이전-구성에서-옮기기)를 먼저 한다. 옛 컨테이너가 남아 있으면 외부에 열린 포트도 그대로 남는다.
+DB, API, worker를 띄우고 합성 이벤트 1,000건을 넣는다. 처음에는 이미지를 받고 빌드하느라 몇 분 걸린다.
 
 ```sh
 docker compose up -d --build --wait
-curl http://127.0.0.1:8080/api/v1/health
-docker compose down      # 종료. 데이터까지 지우려면 -v를 붙인다.
+docker compose exec api generator
 ```
 
-- 화면은 <http://127.0.0.1:8080>이다. 인증이 없으므로 모든 포트는 `127.0.0.1`에만 게시한다. 외부에 공개하지 않는다.
-- `health`는 두 DB가 준비되면 200, 하나라도 준비되지 않으면 API가 응답하면서 503과 `components`별 상태를 준다. `summary`는 최근 실패의 요약이며 상태 코드에 영향을 주지 않는다([운영 지표](#운영-지표)).
-- DB 비밀번호의 로컬 기본값은 `minisiem`이다. `CLICKHOUSE_PASSWORD`, `POSTGRES_PASSWORD` 환경 변수나 `.env`로 바꾼다. DSN에 그대로 들어가므로 영문자와 숫자만 쓴다.
-- PostgreSQL 비밀번호는 볼륨을 처음 만들 때만 적용된다. 이후에는 DB에서 직접 바꾸거나 볼륨을 새로 만든다.
-- Docker Engine 28.0.0 이상을 쓴다. [이전 버전에서는](https://docs.docker.com/engine/network/port-publishing/) 같은 L2 네트워크의 다른 장비가 `127.0.0.1`에 게시한 포트에 접근할 수 있다.
-- 모든 worktree와 clone이 `minisiem` 프로젝트의 컨테이너와 볼륨을 함께 쓴다. 한쪽에서 `down -v`를 실행하면 공용 데이터가 지워진다. 분리하려면 모든 명령에 `-p <작업 이름>`을 붙인다. 호스트 포트가 같아 동시에 띄울 수는 없다.
+`accepted`가 1000이면 모두 저장된 것이다. 대부분 정상 이벤트이고, 마지막 8건은 같은 IP가 잇달아 낸 로그인 실패다. 30초 안에 기본 규칙 "반복 로그인 실패"가 Alert를 만든다. `items`가 비어 있으면 몇 초 뒤 아래 `curl`만 다시 실행한다.
+
+```sh
+curl 'http://127.0.0.1:8080/api/v1/alerts?status=open'
+```
+
+```text
+{"items":[{"id":"...","rule_name":"반복 로그인 실패","severity":4,"status":"open","group_key":"src_ip=...","event_count":8,...}],"next_cursor":null}
+```
+
+브라우저에서는 <http://127.0.0.1:8080>에서 확인한다. 이어서 [검색 문법](docs/SEARCH_SYNTAX.md)의 예시를 검색해 본다. PowerShell에서는 `curl` 대신 `curl.exe`를 쓴다. 이 문서의 다른 `curl` 예시는 sh 문법이므로 Windows에서는 Git Bash에서 실행한다.
+
+### 여러 번 실행할 때
+
+`docker compose exec api generator`는 수집 API로 이벤트를 더하기만 한다. 기존 데이터를 지우지 않는다.
+
+- 실행할 때마다 새 이벤트 1,000건이 저장된다. 이전 실행의 이벤트와 중복으로 처리되지 않는다.
+- Alert가 생긴 지 10분(`cooldown_seconds`) 안에 다시 실행하면 새 Alert가 생기지 않고, 있던 Alert의 `event_count`, `updated_at`과 근거가 바뀐다. 그 Alert가 `closed`면 바뀌지도 않는다.
+- 새 Alert를 바로 보려면 `docker compose exec api generator -seed 2`처럼 `-seed`를 바꾼다. 공격자의 IP가 달라져 다른 Alert가 된다.
+
+다른 옵션은 [샘플 이벤트 만들기](#샘플-이벤트-만들기)에 있다.
+
+### 종료와 초기화
+
+```sh
+docker compose down       # 종료. 데이터는 남는다
+docker compose down -v    # 종료하고 이벤트, 규칙, Alert를 모두 지운다. 되돌릴 수 없다
+```
+
+기본 규칙은 다음에 띄울 때 다시 들어간다. 다른 폴더에 받은 저장소도 같은 볼륨을 쓰므로 함께 지워진다([실행 설정](#실행-설정)).
+
+## 문제 해결
+
+### Alert가 보이지 않을 때
+
+이벤트를 넣고 30초가 지나도 Alert가 없으면 차례로 확인한다.
+
+1. `generator`의 `accepted`가 1000인가. 아니면 출력의 "멈춘 이유"를 본다.
+2. 앞서 넣은 이벤트로 만든 Alert가 있는가. [10분 안에는 새로 생기지 않는다](#여러-번-실행할-때). `status` 조건 없이 `curl http://127.0.0.1:8080/api/v1/alerts`로 `closed`까지 본다.
+3. worker가 실행 중인가. `docker compose ps -a worker`가 `Up`이어야 한다. 아니면 `docker compose logs worker`를 본다.
+4. "반복 로그인 실패" 규칙이 켜져 있고 성공했는가. `curl http://127.0.0.1:8080/api/v1/rules`에서 이 규칙의 `enabled`와 `last_run.success`가 `true`여야 한다. 이름에 "(예제)"가 있는 규칙은 처음부터 꺼져 있다.
+5. 규칙은 최근 5분의 이벤트만 본다. worker가 5분 넘게 멈춰 있었거나 `-end`로 지난 시각을 지정했으면 다시 넣는다. 호스트에서 `go run ./cmd/generator`로 보냈으면 호스트와 컨테이너의 시각이 같은지도 본다.
+
+데모 이벤트는 기본 규칙 중 "반복 로그인 실패"에만 걸린다. 심각도 5인 이벤트가 없고, 악성코드 차단은 여러 호스트에 흩어져 있다.
+
+### 503이 계속될 때
+
+`docker compose logs api`에서 `health check failed`의 `cause`를 본다.
+
+| `cause` | 의미 |
+|---|---|
+| `sqlstate:28P01` | PostgreSQL 비밀번호 불일치. 볼륨을 만들 때의 비밀번호로 되돌리거나 `docker compose exec postgres psql -U minisiem -c '\password'`로 바꾼다 |
+| `clickhouse:516` | ClickHouse 계정 또는 비밀번호 불일치. `up`을 다시 실행해 같은 값으로 컨테이너를 만든다 |
+| `connect`, `timeout` | DB가 꺼져 있거나 응답하지 않음, 또는 DSN의 주소나 포트가 틀림. `docker compose ps -a`와 DSN을 확인한다. ClickHouse 연결 풀의 자리가 모두 사용 중일 때도 `timeout`이다 |
+
+`migrate`가 실패하면 API와 worker가 시작하지 않는다. `docker compose logs migrate`에서 어느 DB의 어느 단계인지 본다. PostgreSQL 오류의 분류는 위 표와 같다.
 
 ### 이전 구성에서 옮기기
 
-포트 제한과 계정 변경은 컨테이너를 다시 만들어야 적용된다. 프로젝트 이름이 폴더 이름에서 `minisiem`으로 바뀌었으므로 이전 이름을 먼저 확인한다.
+포트를 `127.0.0.1`로 제한하기 전의 Compose를 실행한 적이 있으면 먼저 옮긴다. 옛 컨테이너가 남아 있으면 외부에 열린 포트도 그대로 남는다. 포트 제한과 계정 변경은 컨테이너를 다시 만들어야 적용된다. 프로젝트 이름이 폴더 이름에서 `minisiem`으로 바뀌었으므로 이전 이름을 먼저 확인한다.
 
 ```sh
 docker compose ls -a    # 컨테이너가 남아 있는 프로젝트
@@ -105,17 +106,17 @@ docker compose -p <이전 이름> up -d --build --wait --remove-orphans
 - PostgreSQL은 볼륨을 만들 때의 비밀번호를 그대로 쓴다. 이전 구성의 비밀번호는 `minisiem`이다.
 - PostgreSQL 볼륨 경로를 고친 커밋 `ab10e0b`보다 오래된 구성에서는 PostgreSQL 18 이미지가 시작 단계에서 멈춰 볼륨에 데이터가 저장되지 않았다. 이 경우 PostgreSQL은 빈 상태로 시작한다.
 
-### 503이 계속될 때
+## 실행 설정
 
-`docker compose logs api`에서 `health check failed`의 `cause`를 본다.
+```sh
+curl http://127.0.0.1:8080/api/v1/health
+```
 
-| `cause` | 의미 |
-|---|---|
-| `sqlstate:28P01` | PostgreSQL 비밀번호 불일치. 볼륨을 만들 때의 비밀번호로 되돌리거나 `docker compose exec postgres psql -U minisiem -c '\password'`로 바꾼다 |
-| `clickhouse:516` | ClickHouse 계정 또는 비밀번호 불일치. `up`을 다시 실행해 같은 값으로 컨테이너를 만든다 |
-| `connect`, `timeout` | DB가 꺼져 있거나 응답하지 않음, 또는 DSN의 주소나 포트가 틀림. `docker compose ps -a`와 DSN을 확인한다. ClickHouse 연결 풀의 자리가 모두 사용 중일 때도 `timeout`이다 |
-
-`migrate`가 실패하면 API와 worker가 시작하지 않는다. `docker compose logs migrate`에서 어느 DB의 어느 단계인지 본다. PostgreSQL 오류의 분류는 위 표와 같다.
+- `health`는 두 DB가 준비되면 200, 하나라도 준비되지 않으면 API가 응답하면서 503과 `components`별 상태를 준다. `summary`는 최근 실패의 요약이며 상태 코드에 영향을 주지 않는다([운영 지표](#운영-지표)).
+- DB 비밀번호의 로컬 기본값은 `minisiem`이다. `CLICKHOUSE_PASSWORD`, `POSTGRES_PASSWORD` 환경 변수나 `.env`로 바꾼다. DSN에 그대로 들어가므로 영문자와 숫자만 쓴다.
+- PostgreSQL 비밀번호는 볼륨을 처음 만들 때만 적용된다. 이후에는 DB에서 직접 바꾸거나 볼륨을 새로 만든다.
+- Docker Engine 28.0.0 이상을 쓴다. [이전 버전에서는](https://docs.docker.com/engine/network/port-publishing/) 같은 L2 네트워크의 다른 장비가 `127.0.0.1`에 게시한 포트에 접근할 수 있다.
+- 모든 worktree와 clone이 `minisiem` 프로젝트의 컨테이너와 볼륨을 함께 쓴다. 한쪽에서 `down -v`를 실행하면 공용 데이터가 지워진다. 분리하려면 모든 명령에 `-p <작업 이름>`을 붙인다. 호스트 포트가 같아 동시에 띄울 수는 없다.
 
 ### API 직접 실행
 
@@ -156,11 +157,11 @@ npx playwright test          # Compose가 떠 있을 때. 실제 화면까지 �
 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 event='{"timestamp":"'$now'","source_type":"auth","source":"sshd","severity":3,"category":"authentication","action":"failure","message":"failed password","src_ip":"10.0.0.8"}'
 
-curl -H 'Content-Type: application/json' -H "Idempotency-Key: $(uuidgen)" \
+curl -H 'Content-Type: application/json' -H "Idempotency-Key: example-$now-1" \
   -d "$event" http://127.0.0.1:8080/api/v1/events
 # {"id":"...","duplicate":false}
 
-printf '%s\n' "$event" '{}' | curl -H 'Content-Type: application/x-ndjson' -H "Idempotency-Key: $(uuidgen)" \
+printf '%s\n' "$event" '{}' | curl -H 'Content-Type: application/x-ndjson' -H "Idempotency-Key: example-$now-2" \
   --data-binary @- http://127.0.0.1:8080/api/v1/events/bulk
 # {"accepted":1,"rejected":1,"duplicates":0,"errors":[{"index":1,"errors":[...]}]}
 ```
@@ -197,7 +198,7 @@ printf '%s\n' "$event" '{}' | curl -H 'Content-Type: application/x-ndjson' -H "I
 
 ### 샘플 이벤트 만들기
 
-`cmd/generator`는 합성 auth, network, endpoint 이벤트를 bulk API로 보낸다. 옵션이 없으면 최근 1시간에 걸친 1,000건을 로컬 API로 보낸다.
+`cmd/generator`는 합성 auth, network, endpoint 이벤트를 bulk API로 보낸다. 옵션이 없으면 최근 1시간에 걸친 1,000건을 로컬 API로 보낸다. Compose로 띄웠으면 Go 없이 `docker compose exec api generator`에 같은 옵션을 붙인다.
 
 ```sh
 go run ./cmd/generator
@@ -225,7 +226,7 @@ go run ./cmd/generator -count 100000 -batch 10000 -range 24h -rate 5000
 
 브라우저에서 `http://127.0.0.1:8080/#/search`를 연다. 검색식과 기간은 주소에 남아 새로고침, 뒤로 가기, 링크 공유에 쓸 수 있다. 시각은 브라우저의 시간대로 보인다. 이벤트의 시각을 누르면 상세가 열리고, 상세나 분포의 값을 누르면 검색 조건에 더해진다. "최근 1시간" 같은 기간은 이때도 현재를 기준으로 다시 잡는다. 아래는 화면이 쓰는 API다.
 
-`POST /api/v1/events/search`에 `Content-Type: application/json`으로 보낸다. 문법은 [명세 6장](docs/PROJECT_SPEC.md)을 따른다.
+`POST /api/v1/events/search`에 `Content-Type: application/json`으로 보낸다. 문법은 [검색 문법](docs/SEARCH_SYNTAX.md)에 있다. 아래 `from`과 `to`는 이벤트가 있는 기간으로 바꾼다. 그대로 보내면 0건일 수 있다.
 
 ```sh
 curl -H 'Content-Type: application/json' http://127.0.0.1:8080/api/v1/events/search -d '{
@@ -288,9 +289,11 @@ curl -H 'Content-Type: application/json' http://127.0.0.1:8080/api/v1/events/sea
 | `POST /api/v1/rules/{id}/run` | 지금 평가해 Alert와 실행 이력을 기록한다. 꺼진 규칙도 실행할 수 있다 |
 
 ```sh
-curl -H 'Content-Type: application/json' http://127.0.0.1:8080/api/v1/rules -d '{
+curl -H 'Content-Type: application/json' http://127.0.0.1:8080/api/v1/rules -d @- <<'EOF'
+{
   "name": "반복 로그인 실패", "description": "", "enabled": true, "query": "category=authentication action=failure",
-  "window_seconds": 300, "threshold": 5, "group_by": "src_ip", "severity": 4, "cooldown_seconds": 600, "schedule_seconds": 15}'
+  "window_seconds": 300, "threshold": 5, "group_by": "src_ip", "severity": 4, "cooldown_seconds": 600, "schedule_seconds": 15}
+EOF
 # {"id":"...",...,"created_at":"2026-12-24T01:00:00Z","updated_at":"2026-12-24T01:00:00Z","last_run":null}
 
 curl -X POST http://127.0.0.1:8080/api/v1/rules/<id>/preview
@@ -447,7 +450,7 @@ curl -X PATCH -H 'Content-Type: application/json' -d '{"status":"investigating"}
 
 아래는 화면이 쓰는 API다.
 
-`GET /api/v1/dashboard/summary`는 Overview 화면의 값을 한 번에 돌려준다. `from`과 `to`(RFC 3339, 최대 30일)는 필수이고 다른 조건은 400이다.
+`GET /api/v1/dashboard/summary`는 Overview 화면의 값을 한 번에 돌려준다. `from`과 `to`(RFC 3339, 최대 30일)는 필수이고 다른 조건은 400이다. 아래 날짜는 이벤트가 있는 기간으로 바꾼다. 그대로 보내면 0건일 수 있다.
 
 ```sh
 curl 'http://127.0.0.1:8080/api/v1/dashboard/summary?from=2026-12-24T00:00:00Z&to=2026-12-24T01:00:00Z'
@@ -505,9 +508,68 @@ curl http://127.0.0.1:8080/api/v1/health
 - `summary`는 최근 5분의 값이다. `ingest_failures`는 요청은 맞지만 저장하지 못한 요청(`storage_*`, `panic`)이고 400과 429는 세지 않는다. `slow_searches`는 2초(필드 검색 p95 목표)보다 오래 걸린 검색이다. `rule_failures`는 `ok`와 `canceled`가 아닌 실행이다. `canceled`는 worker를 종료하거나 요청을 끊은 것이라 뺀다. 앞의 두 값은 1분 단위로 세어 실제 구간이 4~5분이다. 규칙의 세 값은 읽지 못하면 `null`이다.
 - PostgreSQL을 기다리는 시간은 1초까지다. 못 읽은 원인은 API 로그의 `rule stats failed`에서 `cause`로 확인한다.
 
+## 구조와 범위
+
+첫 버전의 목표는 아래 흐름을 한 대의 개발 PC에서 끝까지 동작시키되, 수집량이 늘면 API와 worker를 수평 확장할 수 있게 만드는 것이다.
+
+```mermaid
+flowchart LR
+    A[로그 발생기 / HTTP Client] -->|JSON 또는 NDJSON| B[수집 API]
+    B --> C[정규화 및 검증]
+    C --> D[(ClickHouse)]
+    D --> E[검색 API]
+    D --> F[탐지 Worker]
+    F --> P[(PostgreSQL)]
+    P --> H[Alert]
+    E --> G[jQuery 웹 UI]
+    H --> G
+```
+
+### 핵심 범위
+
+- JSON/NDJSON 이벤트 단건 및 일괄 수집
+- 공통 이벤트 스키마로 정규화
+- 시간 범위, 필드, 전문 검색
+- 제한된 파이프형 검색 문법
+- 임계치 기반 탐지 규칙과 Alert 생성
+- Overview, Search, Alerts, Rules 화면
+- 데모용 보안 로그 생성기
+
+SPL 전체 호환, 에이전트 설치, 분산 메시지 브로커, 머신러닝 탐지, 멀티 테넌시 UI는 MVP 범위가 아니다. 데이터 모델에는 `tenant_id`를 포함해 이후 확장 경로를 남긴다.
+
+### 추천 기술 스택
+
+| 영역 | 선택 | 선택 이유 |
+|---|---|---|
+| Backend | Go 1.26.5, `net/http`, `log/slog` | 적은 런타임 의존성과 동시성, 단일 바이너리 배포 |
+| Event store | ClickHouse 26.6, `clickhouse-go/v2` | 대량 이벤트 적재, 컬럼 집계, 네이티브 text index |
+| Metadata store | PostgreSQL 18.4, `pgx/v5` | 규칙, Alert 상태, 저장 검색 등 트랜잭션 데이터 |
+| Query DSL | `participle/v2` + 자체 AST/compiler | 문자열 치환 없이 검증된 ClickHouse SQL 생성 |
+| Detection | 별도 Go worker 명령 | API와 독립적으로 규칙 평가 인스턴스 확장 |
+| Frontend | jQuery 4.0.0, HTML, CSS | Node 빌드 없이 조사 기능 중심 화면 구현 |
+| Static delivery | Go `embed` | HTML/CSS/JS를 API 바이너리에 포함 |
+| Test | `go test`, QUnit, Playwright, k6 | 패키지, 브라우저 흐름, 대량 적재 검증 |
+| Local runtime | Docker Compose | API, worker, ClickHouse, PostgreSQL을 재현 가능하게 관리 |
+
+이벤트와 메타데이터를 처음부터 분리한다. ClickHouse에는 수정하지 않는 이벤트와 집계를 저장하고 PostgreSQL에는 상태 변경과 트랜잭션이 필요한 규칙, Alert, worker 실행 이력을 저장한다. 초기에는 브로커 없이 ClickHouse batch/async insert를 사용하고, 폭주 흡수나 재처리가 필요해질 때 `EventSink` 인터페이스 뒤에 Kafka 또는 Redpanda를 추가한다.
+
+### 목표 성능
+
+개발 PC와 1,000만 건의 데모 이벤트를 기준으로 측정한다.
+
+- 지속 일괄 수집: 초당 5,000건 이상
+- 일반 필드 검색: p95 2초 이하
+- text index 토큰 검색: p95 3초 이하
+- 대시보드 조회: p95 2초 이하
+- 탐지 지연: 이벤트 수집 후 30초 이하
+- 기본 보관 기간: 30일, ClickHouse TTL로 관리
+- API 인스턴스가 2개 이상이어도 중복 Alert 방지
+
+수치는 최소 8코어, RAM 16GB, SSD 개발 환경을 가정한 프로토타입 측정 목표이며 하드웨어와 이벤트 크기를 결과에 함께 기록한다.
+
 ## 문서
 
+- [검색 문법](docs/SEARCH_SYNTAX.md)
+- [API 문서(OpenAPI 3.1)](docs/openapi.json): 모든 경로, 요청과 응답의 형식, 오류 코드. 테스트가 실제 응답과 비교한다
 - [프로젝트 상세 명세](docs/PROJECT_SPEC.md)
 - [검색 쿼리의 실행 계획](docs/SEARCH_PLANS.md)
-- [구현 TODO](TODO.md)
-# mini-siem

@@ -21,19 +21,20 @@ type MetaStore interface {
 	RuleStats(ctx context.Context, window time.Duration) (metastore.RuleStats, error)
 }
 
-// New는 API 라우터와 미들웨어를 구성한다.
-func New(logger *slog.Logger, clickhouse, postgres Pinger, store EventStore, events EventSearcher, meta MetaStore) http.Handler {
-	mux := http.NewServeMux()
+type route struct {
+	path    string
+	methods []string
+	handler http.HandlerFunc
+}
+
+// routes는 API의 모든 경로다. docs/openapi.json과 다르면 테스트가 실패한다.
+func routes(logger *slog.Logger, clickhouse, postgres Pinger, store EventStore, events EventSearcher, meta MetaStore) []route {
 	m := newMetrics(logger, meta)
 	ingest, search := newIngester(logger, m, store), newSearcher(logger, m, events)
 	m.pools = []namedPool{{"clickhouse", clickhouse}, {"postgres", postgres}}
 	m.slots = []namedSlots{{slotStore, ingest.storing}, {slotSearch, search.searching}, {slotResponse, search.responding}}
 	rule, alert := &ruler{logger, meta, search}, &alerter{logger, meta, search}
-	for _, route := range []struct {
-		path    string
-		methods []string
-		handler http.HandlerFunc
-	}{
+	return []route{
 		{"/api/v1/health", []string{"GET", "HEAD"}, healthHandler(logger, map[string]Pinger{
 			"clickhouse": clickhouse,
 			"postgres":   postgres,
@@ -51,7 +52,13 @@ func New(logger *slog.Logger, clickhouse, postgres Pinger, store EventStore, eve
 		{"/api/v1/alerts/{id}", []string{"GET", "HEAD"}, alert.detail},
 		{"/api/v1/alerts/{id}/status", []string{"PATCH"}, alert.setStatus},
 		{"/api/v1/dashboard/summary", []string{"GET", "HEAD"}, alert.dashboard},
-	} {
+	}
+}
+
+// New는 API 라우터와 미들웨어를 구성한다.
+func New(logger *slog.Logger, clickhouse, postgres Pinger, store EventStore, events EventSearcher, meta MetaStore) http.Handler {
+	mux := http.NewServeMux()
+	for _, route := range routes(logger, clickhouse, postgres, store, events, meta) {
 		// 메서드를 패턴에 넣으면 맞지 않는 요청이 아래 "/"의 파일 서버로 넘어가고, {id}가 bulk와 충돌한다.
 		mux.HandleFunc(route.path, func(w http.ResponseWriter, r *http.Request) {
 			if !slices.Contains(route.methods, r.Method) {

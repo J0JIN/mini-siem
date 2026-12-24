@@ -85,7 +85,7 @@ jobs:
 
   compose-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
@@ -444,6 +444,31 @@ jobs:
             id=$(fail ps -aq "$service")
             [ -z "$id" ] || [ "$(docker inspect -f '{{.State.Status}}' "$id")" = created ]
           done
+      - name: README의 초기화와 빠른 시작 확인
+        run: |
+          # README의 명령을 그대로 꺼내 실행한다. 앞 단계의 데이터를 모두 지우므로 마지막에 둔다.
+          readme() {
+            awk -v title="$1" -v want="$2" '
+              /^##/ { on = ($0 == title) }
+              /^```/ { inside = /^```sh/; n += on && inside; next }
+              on && inside && n == want' README.md | tee "$3"
+            [ -s "$3" ] || { echo "README에서 '$1'의 명령을 찾지 못함"; return 1; }
+          }
+          readme '### 종료와 초기화' 1 reset.sh
+          readme '## 빠른 시작' 2 start.sh
+          readme '## 빠른 시작' 3 alerts.sh
+          bash -ex reset.sh
+          SECONDS=0
+          bash -ex start.sh
+          echo "빠른 시작 ${SECONDS}초"
+          SECONDS=0
+          until bash alerts.sh | tee alerts.json |
+            jq -e '.items | length == 1 and .[0].rule_name == "반복 로그인 실패" and .[0].event_count == 8'; do
+            [ "$SECONDS" -lt 30 ] || { echo "30초 안에 Alert가 생기지 않음"; cat alerts.json; exit 1; }
+            sleep 1
+          done
+          echo "generator가 끝난 뒤 Alert까지 ${SECONDS}초"
+          jq -r '.items[0] | "마지막 이벤트 \(.last_seen), Alert 생성 \(.created_at)"' alerts.json
       - name: 실패 시 상태와 로그
         if: failure()
         run: |
