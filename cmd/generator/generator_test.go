@@ -327,7 +327,7 @@ func TestGeneratorDatabase(t *testing.T) {
 	if _, err := migrations.Migrate(ctx, conn); err != nil {
 		t.Fatal(err)
 	}
-	handler := api.New(slog.New(slog.DiscardHandler), nil, nil, eventstore.New(conn))
+	handler := api.New(slog.New(slog.DiscardHandler), nil, nil, eventstore.New(conn), nil)
 	// 첫 요청은 저장한 뒤 응답을 잃어버린다. 재시도가 중복으로 저장하면 안 된다.
 	var lose sync.Once
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

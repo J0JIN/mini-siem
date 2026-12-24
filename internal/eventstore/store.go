@@ -1,4 +1,4 @@
-// Package eventstore는 이벤트를 ClickHouse에 저장한다.
+// Package eventstore는 이벤트를 ClickHouse에 저장하고 검색한다.
 package eventstore
 
 import (

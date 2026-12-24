@@ -1,0 +1,209 @@
+package eventstore
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+
+	"minisiem/internal/clickhousetest"
+	"minisiem/internal/event"
+	"minisiem/internal/search"
+)
+
+func recent() search.Scope {
+	now := time.Now()
+	return search.Scope{TenantID: event.DefaultTenant, From: now.Add(-time.Hour), To: now.Add(time.Hour)}
+}
+
+func mustParse(t *testing.T, query string) search.Query {
+	t.Helper()
+	q, err := search.Parse(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return q
+}
+
+func TestNewHistogram(t *testing.T) {
+	from := time.Date(2026, 12, 23, 9, 7, 3, 5e6, time.UTC)
+	at := func(s string) time.Time {
+		got, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	for _, tt := range []struct {
+		length        time.Duration
+		seconds       int64
+		buckets       int
+		first, latest time.Time
+	}{
+		{time.Millisecond, 1, 1, at("2026-12-23T09:07:03Z"), at("2026-12-23T09:07:03Z")},
+		{995 * time.Millisecond, 1, 1, at("2026-12-23T09:07:03Z"), at("2026-12-23T09:07:03Z")}, // 끝은 포함하지 않는다.
+		{996 * time.Millisecond, 1, 2, at("2026-12-23T09:07:03Z"), at("2026-12-23T09:07:04Z")},
+		{2 * time.Minute, 1, 121, at("2026-12-23T09:07:03Z"), at("2026-12-23T09:09:03Z")},
+		{2*time.Minute + time.Millisecond, 5, 25, at("2026-12-23T09:07:00Z"), at("2026-12-23T09:09:00Z")},
+		{time.Hour, 30, 121, at("2026-12-23T09:07:00Z"), at("2026-12-23T10:07:00Z")},
+		{event.Retention, 21600, 121, at("2026-12-23T06:00:00Z"), at("2027-01-22T06:00:00Z")},
+	} {
+		h := newHistogram(from, from.Add(tt.length))
+		if n := len(h.Buckets); h.IntervalSeconds != tt.seconds || n != tt.buckets || n > maxHistogramBuckets ||
+			!h.Buckets[0].Start.Equal(tt.first) || !h.Buckets[n-1].Start.Equal(tt.latest) {
+			t.Errorf("%s: %d초 %d개 %v~%v", tt.length, h.IntervalSeconds, n, h.Buckets[0].Start, h.Buckets[n-1].Start)
+		}
+	}
+}
+
+// 검색 한 번이 실행하는 모든 쿼리에 서버 쪽 상한이 걸리고, 건수도 text index로 구해야 한다.
+func TestSearchLimits(t *testing.T) {
+	store, conn, ctx := openStore(t)
+	ev := parse(t, `"attributes":{}`)
+	if _, err := store.Insert(ctx, []event.Event{ev}); err != nil {
+		t.Fatal(err)
+	}
+	queryID := fmt.Sprintf("minisiem-test-search-%d", time.Now().UnixNano())
+	tagged := clickhouse.Context(ctx, clickhouse.WithQueryID(queryID))
+	if res, err := store.Search(tagged, mustParse(t, "m"), recent(), search.Page{Size: 1}); err != nil || len(res.Events) != 1 {
+		t.Fatalf("Search = %+v, %v", res, err)
+	}
+	if _, err := store.Event(tagged, ev.ID, recent()); err != nil {
+		t.Fatal(err)
+	}
+	clickhousetest.Exec(t, ctx, conn, "SYSTEM FLUSH LOGS query_log")
+	if got := count(t, ctx, conn, `SELECT count() FROM system.query_log WHERE type = 'QueryFinish' AND query_id = ?
+		AND Settings['max_execution_time'] = ? AND Settings['max_memory_usage'] = ? AND Settings['max_result_bytes'] = ?
+		AND Settings['max_bytes_before_external_group_by'] = ?`, queryID, fmt.Sprint(maxSearchSeconds),
+		fmt.Sprint(maxSearchMemory), fmt.Sprint(maxResultBytes), fmt.Sprint(maxGroupMemory)); got != 3 {
+		t.Errorf("상한이 적용된 쿼리 = %d, want 3", got)
+	}
+
+	// 연결 설정이 인덱스를 꺼도 대소문자를 무시해야 한다.
+	res, err := storeWith(t, ctx, conn, clickhouse.Settings{"use_skip_indexes": 0}).
+		Search(ctx, mustParse(t, "M"), recent(), search.Page{Size: 1})
+	if err != nil || res.Total != 1 || len(res.Events) != 1 {
+		t.Errorf("대소문자가 다른 단어: total %d, %d건, %v", res.Total, len(res.Events), err)
+	}
+
+	where, err := search.CompileFilter(mustParse(t, "m").Filter, recent())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql, args := summaryQuery(where, newHistogram(recent().From, recent().To))
+	var plan []string
+	if err := conn.QueryRow(ctx, "SELECT groupArray(explain) FROM (EXPLAIN indexes = 1 "+sql+")", args...).Scan(&plan); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(plan, "\n"), "message_text") {
+		t.Errorf("건수 쿼리가 text index를 쓰지 않는다:\n%s", strings.Join(plan, "\n"))
+	}
+}
+
+// fakeEvents는 건수를 구하는 데 필요한 컬럼만 있는 events를 만든다.
+func fakeEvents(t *testing.T, ctx context.Context, conn driver.Conn, action, from string) {
+	t.Helper()
+	clickhousetest.Exec(t, ctx, conn, `CREATE VIEW events AS SELECT 'default' AS tenant_id, now64(3, 'UTC') AS timestamp,
+		toUInt8(1) AS severity, 'x' AS source_type, `+action+` AS action FROM `+from)
+}
+
+// 끝나지 않는 검색도 취소와 기한에 맞춰 반환하고, 서버의 쿼리도 멈춘다.
+func TestSearchStops(t *testing.T) {
+	conn := clickhousetest.Open(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	fakeEvents(t, ctx, conn, "'x'", "system.numbers")
+	store := New(conn)
+	running := func(queryID string) bool {
+		return count(t, ctx, conn, "SELECT count() FROM system.processes WHERE query_id = ?", queryID) > 0
+	}
+	waitFor := func(what string, done func() bool) {
+		t.Helper()
+		for !done() {
+			select {
+			case <-ctx.Done():
+				t.Fatalf("%s 기다리다 끝났다", what)
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+	}
+	for _, want := range []error{context.Canceled, context.DeadlineExceeded} {
+		queryID := fmt.Sprintf("minisiem-test-stop-%d", time.Now().UnixNano())
+		short, stop := context.WithCancel(ctx)
+		if want == context.DeadlineExceeded {
+			short, stop = context.WithTimeout(ctx, 2*time.Second)
+		}
+		result := make(chan error, 1)
+		go func() {
+			_, err := store.Search(clickhouse.Context(short, clickhouse.WithQueryID(queryID)), search.Query{}, recent(), search.Page{Size: 1})
+			result <- err
+		}()
+		if want == context.Canceled {
+			waitFor("쿼리가 시작하기를", func() bool { return running(queryID) })
+			stop()
+		}
+		if err := <-result; !errors.Is(err, want) {
+			t.Errorf("err = %v, want %v", err, want)
+		}
+		stop()
+		waitFor("서버의 쿼리가 멈추기를", func() bool { return !running(queryID) })
+		clickhousetest.Exec(t, ctx, conn, "SYSTEM FLUSH LOGS query_log")
+		// 서버의 실행 시간 상한(159)으로 끝났다면 취소가 전달되지 않은 것이다.
+		if got := count(t, ctx, conn, `SELECT count() FROM system.query_log
+			WHERE query_id = ? AND type = 'ExceptionWhileProcessing' AND exception_code = 159`, queryID); got != 0 {
+			t.Errorf("%v: 서버가 실행 시간 상한까지 실행했다", want)
+		}
+	}
+}
+
+func TestSearchMemoryLimit(t *testing.T) {
+	conn := clickhousetest.Open(t)
+	// 상한의 세 배인 배열을 만든다.
+	fakeEvents(t, t.Context(), conn, "toString(length(range(toUInt64(100000000 + number))))", "numbers(1)")
+	_, err := New(conn).Search(t.Context(), search.Query{}, recent(), search.Page{Size: 1})
+	if !errors.Is(err, ErrMemoryLimit) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// 큰 이벤트가 많으면 오류를 주고, 페이지를 줄이면 읽을 수 있다.
+func TestSearchResultTooLarge(t *testing.T) {
+	store, conn, ctx := openStore(t)
+	clickhousetest.Exec(t, ctx, conn, `INSERT INTO events (id, tenant_id, timestamp, message)
+		SELECT generateUUIDv4(), 'default', now64(3), repeat('x', 200000) FROM numbers(200)`)
+	if _, err := store.Search(ctx, search.Query{}, recent(), search.Page{Size: 1000}); !errors.Is(err, ErrResultTooLarge) {
+		t.Errorf("err = %v", err)
+	}
+	if res, err := store.Search(ctx, search.Query{}, recent(), search.Page{Size: 100}); err != nil || len(res.Events) != 100 || res.Next == nil {
+		t.Errorf("%d건, %v", len(res.Events), err)
+	}
+}
+
+func TestSearchError(t *testing.T) {
+	const secret = "secret 10.1.2.3"
+	expired, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, tt := range []struct {
+		ctx  context.Context
+		err  error
+		want error
+	}{
+		{t.Context(), &clickhouse.Exception{Code: 159, Message: secret}, ErrTimeout},
+		{t.Context(), fmt.Errorf("read: %w", &clickhouse.Exception{Code: 241, Message: secret}), ErrMemoryLimit},
+		{t.Context(), &clickhouse.Exception{Code: 396, Message: secret}, ErrResultTooLarge},
+		{expired, &clickhouse.Exception{Code: 394, Message: secret}, context.Canceled},
+		{t.Context(), ErrNotFound, ErrNotFound},
+	} {
+		if got := searchError(tt.ctx, tt.err); got != tt.want {
+			t.Errorf("searchError(%v) = %v, want %v", tt.err, got, tt.want)
+		}
+	}
+	if got := searchError(t.Context(), &clickhouse.Exception{Code: 47, Message: secret}).Error(); got != "clickhouse:47" {
+		t.Errorf("searchError = %s", got)
+	}
+}

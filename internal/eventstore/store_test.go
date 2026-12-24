@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -48,6 +49,15 @@ func openStore(t *testing.T) (*Store, driver.Conn, context.Context) {
 // 기본값인 적응형 대기에서는 insert가 뜸하면 서버가 기다리지 않고 바로 쓴다.
 func waitingStore(t *testing.T, ctx context.Context, conn driver.Conn, wait time.Duration) *Store {
 	t.Helper()
+	return storeWith(t, ctx, conn, clickhouse.Settings{
+		"async_insert_use_adaptive_busy_timeout": 0,
+		"async_insert_busy_timeout_max_ms":       int(wait.Milliseconds()),
+	})
+}
+
+// storeWith는 같은 database에 연결 설정을 더해 연 Store다. 드라이버는 연결 설정과 쿼리 설정을 함께 보낸다.
+func storeWith(t *testing.T, ctx context.Context, conn driver.Conn, settings clickhouse.Settings) *Store {
+	t.Helper()
 	opts, err := clickhouse.ParseDSN(os.Getenv("CLICKHOUSE_DSN"))
 	if err != nil {
 		t.Fatal("invalid CLICKHOUSE_DSN")
@@ -55,15 +65,13 @@ func waitingStore(t *testing.T, ctx context.Context, conn driver.Conn, wait time
 	if err := conn.QueryRow(ctx, "SELECT currentDatabase()").Scan(&opts.Auth.Database); err != nil {
 		t.Fatal(err)
 	}
-	// 드라이버는 연결 설정과 Insert의 쿼리 설정을 함께 보낸다.
-	opts.Settings["async_insert_use_adaptive_busy_timeout"] = 0
-	opts.Settings["async_insert_busy_timeout_max_ms"] = int(wait.Milliseconds())
-	waiting, err := clickhouse.Open(opts)
+	maps.Copy(opts.Settings, settings)
+	other, err := clickhouse.Open(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { waiting.Close() })
-	return New(waiting)
+	t.Cleanup(func() { other.Close() })
+	return New(other)
 }
 
 func count(t *testing.T, ctx context.Context, conn driver.Conn, query string, args ...any) (n uint64) {

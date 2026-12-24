@@ -16,6 +16,8 @@ var testScope = Scope{
 	To:       time.Date(2026, 12, 23, 1, 0, 0, 0, time.UTC),
 }
 
+var testPage = Page{Size: 100}
+
 const (
 	scopeSQL  = "tenant_id = {p0:String} AND timestamp >= {p1:DateTime64(3, 'UTC')} AND timestamp < {p2:DateTime64(3, 'UTC')}"
 	attrSQL   = "ifNull(CAST(getSubcolumn(attributes, {p3:String}), 'Nullable(String)'), '')"
@@ -46,20 +48,20 @@ func checkParams(t *testing.T, input string, got map[string]string, extra ...str
 }
 
 func TestCompile(t *testing.T) {
-	list := "SELECT " + eventColumns + " FROM events WHERE " + scopeSQL
-	const newest = " ORDER BY timestamp DESC, id DESC LIMIT "
+	list := "SELECT " + EventColumns + " FROM events WHERE " + scopeSQL
+	const newest = " ORDER BY timestamp DESC, id DESC, source_type, ingested_at LIMIT "
 	for _, tc := range []struct {
 		input, sql string
 		params     []string
 	}{
-		{"", list + newest + "{p3:UInt64}", []string{"100"}},
+		{"", list + newest + "{p3:UInt64}", []string{"101"}},
 		{`source_type=auth severity>=3 "failed password"`,
 			list + " AND source_type = {p3:String} AND severity >= {p4:UInt8} AND " +
 				strings.NewReplacer("p3", "p5", "p4", "p6").Replace(phraseSQL) + newest + "{p7:UInt64}",
-			[]string{"auth", "3", "failed password", before + "failed password" + after, "100"}},
+			[]string{"auth", "3", "failed password", before + "failed password" + after, "101"}},
 		{"src_ip=10.0.0.8 action=failure",
 			list + " AND src_ip = {p3:IPv6} AND action = {p4:String}" + newest + "{p5:UInt64}",
-			[]string{"::ffff:10.0.0.8", "failure", "100"}},
+			[]string{"::ffff:10.0.0.8", "failure", "101"}},
 		{"category=authentication | stats count by src_ip",
 			"SELECT src_ip AS key, count() AS count FROM events WHERE " + scopeSQL +
 				" AND category = {p3:String} GROUP BY key ORDER BY count DESC, key ASC LIMIT {p4:UInt64}",
@@ -67,7 +69,7 @@ func TestCompile(t *testing.T) {
 		{"severity>=4 | sort timestamp desc | limit 50",
 			list + " AND severity >= {p3:UInt8}" + newest + "{p4:UInt64}", []string{"4", "50"}},
 
-		{"| sort timestamp asc", list + " ORDER BY timestamp ASC, id ASC LIMIT {p3:UInt64}", []string{"100"}},
+		{"| sort timestamp asc", list + " ORDER BY timestamp ASC, id ASC, source_type, ingested_at LIMIT {p3:UInt64}", []string{"101"}},
 		{"| sort host asc", list + " ORDER BY host ASC, timestamp DESC, id DESC LIMIT {p3:UInt64}", []string{"100"}},
 		{"| stats count", "SELECT count() AS count FROM events WHERE " + scopeSQL, nil},
 		{"| stats count by attributes.a.b | sort count asc",
@@ -77,12 +79,41 @@ func TestCompile(t *testing.T) {
 			"SELECT host AS key, count() AS count FROM events WHERE " + scopeSQL +
 				" GROUP BY key ORDER BY key DESC LIMIT {p3:UInt64}", []string{"7"}},
 	} {
-		got, err := Compile(mustParse(t, tc.input), testScope)
+		got, err := Compile(mustParse(t, tc.input), testScope, testPage)
 		if err != nil || got.SQL != tc.sql {
 			t.Errorf("Compile(%q) error %v\n got %s\nwant %s", tc.input, err, got.SQL, tc.sql)
 			continue
 		}
 		checkParams(t, tc.input, got.Params, tc.params...)
+	}
+}
+
+func TestCompilePage(t *testing.T) {
+	at := Position{Time: time.Date(2026, 12, 23, 0, 30, 0, 5e6, time.UTC), ID: "0197f0a0-0000-7000-8000-000000000001", Skip: 2}
+	page := Page{Size: 10, After: &at}
+	list := "SELECT " + EventColumns + " FROM events WHERE " + scopeSQL + " AND host = {p3:String} AND timestamp "
+	for _, tc := range []struct{ sort, sql string }{
+		{"", list + "<= {p4:DateTime64(3, 'UTC')} AND (timestamp < {p4:DateTime64(3, 'UTC')} OR id <= {p5:UUID})" +
+			" ORDER BY timestamp DESC, id DESC, source_type, ingested_at LIMIT {p7:UInt64} OFFSET {p6:UInt64}"},
+		{" | sort timestamp asc", list + ">= {p4:DateTime64(3, 'UTC')} AND (timestamp > {p4:DateTime64(3, 'UTC')} OR id >= {p5:UUID})" +
+			" ORDER BY timestamp ASC, id ASC, source_type, ingested_at LIMIT {p7:UInt64} OFFSET {p6:UInt64}"},
+	} {
+		got, err := Compile(mustParse(t, "host=a"+tc.sort), testScope, page)
+		if err != nil || got.SQL != tc.sql {
+			t.Errorf("%q: error %v\n got %s\nwant %s", tc.sort, err, got.SQL, tc.sql)
+		}
+		checkParams(t, tc.sort, got.Params, "a", "2026-12-23 00:30:00.005", at.ID, "2", "11")
+	}
+	// 이어 읽을 수 없는 결과에는 위치를 쓸 수 없다.
+	for _, q := range []string{"| limit 5", "| sort host asc", "| stats count by host"} {
+		if got, err := Compile(mustParse(t, q), testScope, page); !errors.Is(err, errInvalidQuery) {
+			t.Errorf("Compile(%q) = %s, %v", q, got.SQL, err)
+		}
+	}
+	for _, size := range []int{0, -1, MaxLimit + 1} {
+		if got, err := Compile(Query{}, testScope, Page{Size: size}); !errors.Is(err, errInvalidQuery) {
+			t.Errorf("size %d = %s, %v", size, got.SQL, err)
+		}
 	}
 }
 
@@ -138,7 +169,7 @@ func TestCompileRequiresScope(t *testing.T) {
 		scope := testScope
 		change(&scope)
 		for _, q := range []string{"", "| stats count", "| stats count by host"} {
-			if got, err := Compile(mustParse(t, q), scope); err == nil {
+			if got, err := Compile(mustParse(t, q), scope, testPage); err == nil {
 				t.Errorf("%s: Compile(%q) = %s", name, q, got.SQL)
 			}
 		}
@@ -175,7 +206,7 @@ func TestCompileRejectsUnvalidatedQuery(t *testing.T) {
 		"large limit":       {Limit: MaxLimit + 1},
 		"many conditions":   {Filter: make([]Condition, MaxConditions+1), Limit: 1},
 	} {
-		if got, err := Compile(q, testScope); !errors.Is(err, errInvalidQuery) {
+		if got, err := Compile(q, testScope, Page{}); !errors.Is(err, errInvalidQuery) {
 			t.Errorf("%s: got %s, %v", name, got.SQL, err)
 		}
 	}
@@ -191,12 +222,12 @@ func TestValuesStayOutOfSQL(t *testing.T) {
 		return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
 	}
 	for _, prefix := range []string{"", "message=", "host=", "username!=", "tags=", "tags!=", "attributes.a="} {
-		base, err := Compile(mustParse(t, prefix+`"a b"`), testScope)
+		base, err := Compile(mustParse(t, prefix+`"a b"`), testScope, testPage)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, value := range hostile {
-			got, err := Compile(mustParse(t, prefix+quote(value)), testScope)
+			got, err := Compile(mustParse(t, prefix+quote(value)), testScope, testPage)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -219,8 +250,8 @@ func TestValuesStayOutOfSQL(t *testing.T) {
 	if err != nil || got.SQL != scopeSQL || got.Params["p0"] != hostile[0] {
 		t.Errorf("tenant: %+v, %v", got, err)
 	}
-	a, _ := Compile(mustParse(t, "attributes.a=1 | stats count by attributes.a"), testScope)
-	b, _ := Compile(mustParse(t, "attributes.events=1 | stats count by attributes.events"), testScope)
+	a, _ := Compile(mustParse(t, "attributes.a=1 | stats count by attributes.a"), testScope, testPage)
+	b, _ := Compile(mustParse(t, "attributes.events=1 | stats count by attributes.events"), testScope, testPage)
 	if a.SQL == "" || a.SQL != b.SQL {
 		t.Errorf("the attribute path changed the SQL:\n%s\n%s", a.SQL, b.SQL)
 	}
@@ -231,7 +262,7 @@ var (
 	// 컴파일러가 쓰는 단어의 전부다. 문자열 상수는 CAST의 타입과 빈 문자열뿐이다.
 	allowedSQL = regexp.MustCompile(`^(?:'Nullable\(String\)'|''|[ (),]|!=|>=|<=|[=<>]|\b0\b|\b(?:` +
 		`SELECT|AS|FROM|events|WHERE|AND|OR|NOT|IS|NULL|GROUP|ORDER|BY|ASC|DESC|LIMIT|key|count|` +
-		`hasAllTokens|match|lower|has|empty|ifNull|CAST|getSubcolumn|tenant_id|` +
+		`toString|hasAllTokens|match|lower|has|empty|ifNull|CAST|getSubcolumn|tenant_id|` +
 		strings.ReplaceAll(fieldNames, ", ", "|") + `)\b)*$`)
 )
 
@@ -260,7 +291,7 @@ func FuzzParseAndCompile(f *testing.F) {
 			}
 			return
 		}
-		got, err := Compile(q, testScope)
+		got, err := Compile(q, testScope, testPage)
 		if err != nil {
 			t.Fatalf("Compile(%q): %v", input, err)
 		}

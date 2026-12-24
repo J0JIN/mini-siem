@@ -11,7 +11,6 @@ const (
 	// 이스케이프로 두 배가 된 최대 길이의 필드 값(1,024바이트)도 필드 이름과 함께 들어간다.
 	MaxQueryBytes = 4096
 	MaxConditions = 50
-	DefaultLimit  = 100
 	MaxLimit      = 1000
 
 	// 수집할 때 허용하는 attributes의 최대 중첩과 같다.
@@ -23,7 +22,12 @@ type Query struct {
 	Filter []Condition // 비어 있으면 모든 이벤트다.
 	Stats  *Stats      // nil이면 이벤트 목록이다.
 	Sort   *Sort       // nil이면 목록은 최신순, 집계는 건수 내림차순이다.
-	Limit  int
+	Limit  int         // 0이면 | limit이 없다.
+}
+
+// Paged는 결과를 Position으로 이어 읽을 수 있는지 알린다. 상한이 없고 시각으로 정렬한 이벤트 목록만 그렇다.
+func (q Query) Paged() bool {
+	return q.Stats == nil && q.Limit == 0 && (q.Sort == nil || q.Sort.Field.Name == "timestamp")
 }
 
 // Condition의 Value는 필드에 따라 string, uint8(severity), time.Time, netip.Addr 중 하나다.

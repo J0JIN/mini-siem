@@ -98,23 +98,48 @@ func TestTextSearchOnClickHouse(t *testing.T) {
 	}
 
 	scope := Scope{TenantID: "default", From: now.Add(-time.Minute), To: now.Add(time.Minute)}
+	args := func(params map[string]string) (args []any) {
+		for name, value := range params {
+			args = append(args, clickhouse.Named(name, value))
+		}
+		return args
+	}
 	for _, tc := range textCases {
 		filter, err := CompileFilter(mustParse(t, tc.query).Filter, scope)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var args []any
-		for name, value := range filter.Params {
-			args = append(args, clickhouse.Named(name, value))
-		}
 		var got []string
-		if err := conn.QueryRow(ctx, "SELECT groupArray(message) FROM events WHERE "+filter.SQL, args...).Scan(&got); err != nil {
+		if err := conn.QueryRow(ctx, "SELECT groupArray(message) FROM events WHERE "+filter.SQL, args(filter.Params)...).Scan(&got); err != nil {
 			t.Errorf("%.40q: %v", tc.query, err)
 			continue
 		}
 		slices.Sort(got)
 		if want := slices.Sorted(slices.Values(tc.want)); !slices.Equal(got, want) {
 			t.Errorf("%.40q: got %.80q, want %.80q", tc.query, got, want)
+		}
+	}
+
+	// 단어와 문구 모두 text index로 읽을 범위를 줄인다.
+	for _, query := range []string{"failed", `"login failed"`, `"login failed" | sort host asc`, "failed | stats count by host"} {
+		stmt, err := Compile(mustParse(t, query), scope, testPage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := conn.Query(ctx, "EXPLAIN indexes = 1 "+stmt.SQL, args(stmt.Params)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan strings.Builder
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				t.Fatal(err)
+			}
+			plan.WriteString(line + "\n")
+		}
+		if err := rows.Err(); err != nil || !strings.Contains(plan.String(), "message_text") {
+			t.Errorf("%s: %v\n%s", query, err, plan.String())
 		}
 	}
 }
