@@ -264,7 +264,7 @@ curl -H 'Content-Type: application/json' http://127.0.0.1:8080/api/v1/events/sea
 
 ## 탐지 규칙
 
-규칙은 최근 `window_seconds` 동안 `query`에 맞는 이벤트를 `group_by`의 값마다 세어 `threshold`건 이상이면 탐지한다. 아직 주기적으로 실행하는 worker가 없어 `run`으로 직접 실행해야 Alert가 만들어진다.
+규칙은 최근 `window_seconds` 동안 `query`에 맞는 이벤트를 `group_by`의 값마다 세어 `threshold`건 이상이면 탐지한다. 켜진 규칙은 worker가 `schedule_seconds`마다 실행해 Alert를 만들고, `run`으로 직접 실행할 수도 있다.
 
 | 경로 | 기능 |
 |---|---|
@@ -319,7 +319,46 @@ curl -X POST http://127.0.0.1:8080/api/v1/rules/<id>/preview
 | 503 | `evaluation_timeout`, `evaluation_memory_limit`, `evaluation_failed` | 평가가 요청을 받은 뒤 6.5초 안에 끝나지 않았거나, 쿼리의 메모리 상한 256MiB를 넘었거나, ClickHouse 오류다. `run`이면 실패한 실행으로 기록된다 |
 | 503 | `rule_store_failed` | PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다. `run`의 결과를 기록하지 못했으면 규칙이 최대 20초 동안 `rule_running`일 수 있다 |
 
-원인은 API 로그의 `rule request failed`, `rule evaluation failed`, `rule result not recorded`에서 `cause`로 확인한다.
+원인은 API와 worker 로그의 `rule request failed`, `rule evaluation failed`, `rule result not recorded`에서 `cause`로 확인한다.
+
+### worker
+
+`cmd/worker`는 실행할 때가 된 규칙을 PostgreSQL에서 하나씩 맡아 실행한다. 여러 개를 띄워도 규칙은 한 번에 한 곳에서만 실행되고 Alert도 하나만 만들어진다.
+
+```sh
+docker compose up -d --wait --scale worker=2
+docker compose logs worker
+```
+
+- worker마다 동시에 3개까지 실행하고, 맡을 규칙이 없으면 1초마다 확인한다. 쿼리의 메모리 상한이 256MiB이므로 worker 하나가 ClickHouse 메모리를 최대 768MiB 쓴다.
+- 다음 실행은 실행이 끝난 때부터 `schedule_seconds` 뒤다. 실행이 밀려 대기와 실행을 합친 시간이 30초를 넘으면 `window_seconds`의 여유가 줄어 이벤트를 놓칠 수 있다. 이때 `rule ran late`를 남긴다.
+- 30초 안에 끝나는 규칙 수는 모든 규칙이 한꺼번에 밀렸을 때 worker마다 약 `3 × (29초 ÷ 규칙 하나의 실행 시간)`이다. 모두 제한 시간 9초를 다 써도 9개, 1초씩 걸리면 87개다. 더 많으면 worker를 늘린다. ClickHouse가 느려서 밀린 것이면 늘려도 소용없다.
+- 고유 사용자 150만 개를 묶는 규칙은 개발 서버에서 혼자 돌면 약 1.6초, 3개를 동시에 돌리면 각각 약 4.7초(쿼리 메모리 126~135MiB)가 걸렸다. 평가의 제한은 6.5초이므로 이보다 큰 규칙은 동시에 돌 때 시간 초과될 수 있다.
+- 규칙 하나가 실패해도 다른 규칙은 계속 실행한다. 실패한 규칙은 `schedule_seconds`와 60초 중 짧은 간격으로 다시 실행한다.
+- worker가 실행 중에 죽으면 lease 20초가 끝난 뒤 다른 worker나 다시 뜬 worker가 규칙을 이어받는다. Compose는 오류로 끝난 worker를 다시 띄운다. 종료 신호를 받으면 평가를 취소하고 `canceled`로 기록한 뒤 5초 안에 끝난다.
+- DB가 끊기면 계속 다시 접속한다. 재시작할 필요가 없다. 다만 중단이 길면 아래처럼 탐지에 빈 구간이 생긴다.
+- 실행 이력은 끝난 지 7일이 지나면 지운다. 규칙마다 마지막 실행은 남긴다. worker마다 1분에 5,000행까지 지운다.
+
+**탐지되지 않는 구간.** 평가는 언제나 최근 `window_seconds`만 본다. 규칙이 `window_seconds`보다 오래 평가에 성공하지 못하면 그 사이의 이벤트 일부는 저장돼 있어도 어느 평가에도 들어가지 않고, 돌아온 뒤에도 거슬러 평가하지 않는다. 이벤트는 남아 있으므로 그 기간을 [검색](#이벤트-검색)으로 확인한다.
+
+| 경우 | 빠지는 이벤트 | 드러나는 로그 |
+|---|---|---|
+| PostgreSQL 중단 | 중단된 동안 저장된 이벤트 | `rule claim failed`, 돌아온 뒤 `rule ran late` |
+| worker가 모두 멈춤 | 멈춘 동안 저장된 이벤트 | 다시 뜬 뒤 `rule ran late` |
+| ClickHouse 중단 | 중단 직전에 저장된 이벤트 | `rule evaluation failed`뿐이다. 실패도 제때 실행된 것이라 `rule ran late`는 나오지 않는다 |
+| 계속되는 평가 실패(시간 초과, 메모리 부족) | 실패하는 동안 저장된 이벤트 | 위와 같다 |
+
+| 로그 | 뜻 |
+|---|---|
+| `rule claim failed`, `rule run cleanup failed` | PostgreSQL 오류. `cause`의 뜻은 [503이 계속될 때](#503이-계속될-때)와 같다. 돌아오면 `rule claim recovered`가 나온다 |
+| `rule evaluation failed` | 평가 실패. `cause`가 실행 이력의 `error_code`와 같다 |
+| `rule result not recorded` | 결과를 기록하지 못했다. `rule lease lost`면 실행하는 동안 규칙이 바뀌었거나 lease가 끝나 결과를 버렸다 |
+| `rule matched too many groups` | 임계치를 넘은 그룹이 1,000개보다 많아 나머지를 뺐다 |
+| `rule ran late` | 대기와 실행을 합쳐 30초를 넘었다 |
+| `rule worker panicked` | 코드의 결함이다. `stack`에 위치가 있다. 평가나 기록이었으면 규칙은 실패로 남고 다음 간격에 다시 실행된다 |
+| `rule queries are not finishing` | 제한 시간이 지난 쿼리 3개가 30초 넘게 끝나지 않아 새 규칙을 맡지 못한다 |
+
+규칙, 메시지, `cause`가 같은 로그는 1분에 한 번만 남는다.
 
 ## Alert
 

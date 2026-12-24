@@ -77,6 +77,8 @@ services:
     build:
       context: .
       dockerfile: build/worker.Dockerfile
+    # 메모리 부족처럼 worker가 스스로 막지 못하는 오류로 끝나면 다시 띄운다. 정상 종료는 다시 띄우지 않는다.
+    restart: on-failure
     environment:
       CLICKHOUSE_DSN: "clickhouse://minisiem:${CLICKHOUSE_PASSWORD:-minisiem}@clickhouse:9000/minisiem"
       POSTGRES_DSN: "postgres://minisiem:${POSTGRES_PASSWORD:-minisiem}@postgres:5432/minisiem?sslmode=disable"
