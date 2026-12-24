@@ -330,6 +330,11 @@ func (s docStore) ClaimRuleByID(ctx context.Context, id string, lease time.Durat
 	return claim, err
 }
 
+// CompleteRule은 동시에 부를 수 있게 결과를 모으지 않는다.
+func (s docStore) CompleteRule(ctx context.Context, _ metastore.Claim, _ metastore.Result) error {
+	return s.call(ctx, "complete")
+}
+
 // 잘못된 요청과 저장소가 낼 수 있는 모든 오류를 경로마다 넣어, 실제로 나온 상태와 코드가 문서와 정확히 같은지 본다.
 func TestOpenAPIResponses(t *testing.T) {
 	doc, ops := readOpenAPI(t)
@@ -402,7 +407,6 @@ func TestOpenAPIResponses(t *testing.T) {
 				for call, errs := range failures {
 					failing := func(fail func(context.Context) error) docStore {
 						store := okStore
-						store.runs = new([]metastore.Result)
 						store.call = func(ctx context.Context, name string) error {
 							if name == call {
 								return fail(ctx)
