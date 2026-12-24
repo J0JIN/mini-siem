@@ -2,26 +2,136 @@
 //   open($root)     화면에 들어올 때 한 번. DOM을 만든다.
 //   update(params)  들어온 직후와 주소가 바뀔 때마다. params는 주소의 URLSearchParams다.
 //   close()         떠날 때. 진행 중인 요청을 취소한다. DOM은 여기서 비운다.
+// 요약을 보여 주는 화면은 아래 둘도 갖는다. 상단과 화면이 요청 하나를 함께 쓴다.
+//   span()          요약할 최근 구간의 길이(ms). update 뒤에 읽는다.
+//   show(summary)   요약을 읽을 때마다. summary는 아래 merge의 결과다.
+//   wait(at)        오래된 값을 다시 읽기 시작할 때. at은 보이는 값의 시각이다.
 (function () {
 	const { views, api, format } = MiniSIEM;
+
+	// 요청 하나가 검색의 동시 실행 자리 하나를 쓴다.
+	const REFRESH_MS = 30 * 1000;
+	const OLD_MS = 3 * REFRESH_MS; // 절전이나 탭 숨김으로 갱신이 멈췄던 값이다. 느린 응답은 여기에 들지 않는다.
+	const HEADER_SPAN = 15 * 60 * 1000;
+	// 기본 탐지 규칙이 보는 구간과 같다. 이보다 오래 수집이 없으면 탐지할 이벤트도 없다.
+	const INGEST_LIMIT = 5 * 60 * 1000;
+
 	let active = null; // 지금 화면의 이름
+	let checking = null; // 진행 중인 health 요청
+	let loading = null; // 진행 중인 요약 요청의 AbortController
+	let timer;
+	let span = 0; // 지금 화면이 요약하는 구간. 요약을 쓰지 않는 화면이면 0이다.
+	let shown = {}, header = {}; // 화면과 상단이 보여 주는 요약
 
 	function checkHealth() {
+		checking = checking || readHealth().finally(function () { checking = null; });
+		return checking;
+	}
+
+	function readHealth() {
+		// 같은 글자를 다시 넣어도 화면 낭독기가 읽을 수 있어 바뀔 때만 넣는다.
 		const $status = $("#health-status");
+		const show = function (text) { if ($status.text() !== text) $status.text(text); };
 		return api.health().then(function () {
-			$status.text("정상");
+			show("정상");
 		}, function (error) {
 			// 503이면 API는 응답했고 일부 DB가 준비되지 않은 상태다.
 			const components = error.body.components;
 			if (!components) {
-				$status.text(error.status === 0 ? "API 응답 없음" : "상태 확인 실패");
+				show(error.status === 0 ? "API 응답 없음" : "상태 확인 실패");
 				return;
 			}
 			const down = Object.keys(components).filter(function (name) {
 				return components[name] !== "ok";
 			});
-			$status.text("DB 준비 안 됨: " + down.join(", "));
+			show("DB 준비 안 됨: " + down.join(", "));
 		});
+	}
+
+	// ---- 요약 ----
+
+	// 새로 읽은 요약을 앞의 요약에 합친다. 이벤트와 Alert는 따로 실패하며, 실패한 쪽은 앞의 값과 그 시각을 남긴다.
+	//   { events: { data, at, from, to, error }, alerts: { data, at, error }, error }
+	// data가 없으면 아직 한 번도 읽지 못한 것이다. error는 요청 전체가 실패했을 때만 있다.
+	function merge(previous, { data, at, error }) {
+		const part = function (name, range) {
+			const failed = error || data[name].error;
+			return failed ? { ...previous[name], error: failed } : { data: data[name], at: at, ...range };
+		};
+		return { events: part("events", data && { from: data.from, to: data.to }), alerts: part("alerts"), error: error };
+	}
+
+	// 넓은 구간이 무거워 실패한 것이다. 수집 상태는 짧은 구간으로 읽을 수 있다.
+	function tooHeavy({ data }) {
+		const error = data && data.events.error;
+		return !!error && (error.code === "search_timeout" || error.code === "search_memory_limit");
+	}
+
+	// 오래된 값을 지금의 상태로 보이지 않게 한다. 갱신에 실패한 값은 이미 언제의 값인지 적혀 있다.
+	function hideOld() {
+		const old = function (part) { return part && part.data && !part.error && api.now() - part.at > OLD_MS; };
+		if (old(header.events)) showIngest("unknown", "확인 중");
+		if (old(header.alerts)) $("#open-alerts").text("열린 Alert 확인 중");
+		if (span && old(shown.events)) views[active].wait(shown.events.at);
+	}
+
+	async function refresh() {
+		if (document.hidden) return;
+		hideOld();
+		if (loading) return;
+		clearInterval(timer); // 간격은 마지막 요청부터 잰다.
+		timer = setInterval(refresh, REFRESH_MS);
+		const { signal } = loading = new AbortController();
+		const read = function (ms) { return api.summary(ms, signal).catch(function (error) { return { error: error }; }); };
+		try {
+			let result = await read(span || HEADER_SPAN);
+			if (signal.aborted) return;
+			if (span) {
+				shown = merge(shown, result);
+				views[active].show(shown);
+				if (tooHeavy(result)) result = await read(HEADER_SPAN);
+				if (signal.aborted) return;
+			}
+			header = merge(header, result);
+			showHeader();
+		} finally {
+			if (!signal.aborted) loading = null;
+		}
+	}
+
+	function pollHealth() {
+		if (!document.hidden) checkHealth();
+	}
+
+	// 진행 중인 요청을 취소하고 바로 다시 읽는다.
+	function reload() {
+		if (loading) loading.abort();
+		loading = null;
+		refresh();
+	}
+
+	function showIngest(state, text) { $("#ingest-status").attr("class", "state state-" + state).text(text); }
+
+	function showHeader() {
+		const { events, alerts } = header;
+		let state = "unknown", text = "확인 못 함";
+		if (events.data) {
+			const last = events.data.last_ingested_at;
+			// 둘 다 서버의 시각이라 브라우저의 시계와 관계없다. Date 헤더는 초 단위라 조금 이를 수 있다.
+			const age = Math.max(0, events.at - new Date(last));
+			state = last !== null && age <= INGEST_LIMIT ? "ok" : "warning";
+			text = last === null ? "저장된 이벤트 없음" :
+				(state === "ok" ? "정상" : "멈춤") + " · 마지막 " + format.duration(age) + " 전 (기준 " + format.duration(INGEST_LIMIT) + ")";
+			if (events.error) {
+				state = "unknown";
+				text = "갱신 못 함 · " + format.range(events.at) + "에 " + text;
+			}
+		}
+		showIngest(state, text);
+
+		text = alerts.data ? format.count(alerts.data.open) + "건" : "확인 못 함";
+		if (alerts.data && alerts.error) text += " (갱신 못 함 · " + format.range(alerts.at) + "의 값)";
+		$("#open-alerts").text("열린 Alert " + text);
 	}
 
 	// 화면이 지금 보여 주는 기간을 상단에 표시한다. 화면을 바꾸면 지워진다.
@@ -43,13 +153,14 @@
 		const $links = $("#app-nav a");
 		const $link = $links.filter(function () { return this.hash === "#/" + name; });
 		if (!$link.length) {
-			location.replace(views.overview ? "#/overview" : "#/search");
+			location.replace("#/overview");
 			return;
 		}
 		const view = views[name];
 		if (name !== active) {
 			if (views[active]) views[active].close();
 			active = name;
+			shown = {};
 			$links.removeAttr("aria-current");
 			$link.attr("aria-current", "page");
 			$("#time-range").empty();
@@ -59,13 +170,26 @@
 			else $root.append($("<p>").text($link.text() + " 화면은 준비 중입니다."));
 		}
 		if (view) view.update(new URLSearchParams(query));
+
+		const before = span;
+		span = view && view.span ? view.span() : 0;
+		delete shown.events; // 다른 구간의 값이다.
+		// 화면이 기다리던 요청을 취소하면 상단이 쓸 요청을 다시 보낸다.
+		if (span || (before && loading)) reload();
+		else if (!timer) refresh();
 	}
 
 	MiniSIEM.checkHealth = checkHealth;
+	MiniSIEM.refresh = reload;
 
 	$(function () {
 		checkHealth();
 		$(window).on("hashchange", route);
+		$(document).on("visibilitychange", function () {
+			pollHealth();
+			refresh();
+		});
+		setInterval(pollHealth, REFRESH_MS); // 요약의 주기는 화면을 옮길 때마다 다시 재므로 따로 둔다.
 		route();
 	});
 })();

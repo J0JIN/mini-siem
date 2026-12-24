@@ -10,7 +10,11 @@
 	<header class="app-header">
 		<h1>MiniSIEM</h1>
 		<span id="time-range"></span>
-		<span class="status">API <span id="health-status" role="status">상태 확인 중</span></span>
+		<div class="status">
+			<span>수집 <span id="ingest-status" class="state state-unknown">확인 중</span></span>
+			<a id="open-alerts" href="#/alerts?status=open">열린 Alert 확인 중</a>
+			<span>API <span id="health-status" role="status">상태 확인 중</span></span>
+		</div>
 	</header>
 	<nav id="app-nav" aria-label="화면">
 		<a href="#/overview">Overview</a>
@@ -23,6 +27,7 @@
 	<script src="/assets/js/api.js"></script>
 	<script src="/assets/js/format.js"></script>
 	<!-- 화면 파일은 app.js보다 먼저 불러온다. -->
+	<script src="/assets/js/overview.js"></script>
 	<script src="/assets/js/search.js"></script>
 	<script src="/assets/js/app.js"></script>
 </body>
