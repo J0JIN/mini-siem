@@ -56,7 +56,8 @@ func safeError(ctx context.Context, err error) error {
 // parseID는 형식이 잘못된 id를 NULL로 바꾼다. NULL은 어떤 행과도 같지 않다.
 func parseID(id string) pgtype.UUID {
 	var parsed pgtype.UUID
-	if parsed.Scan(id) != nil {
+	// Scan은 구분자가 -인지 확인하지 않으므로 표준 표기로 되돌려 비교한다.
+	if parsed.Scan(id) != nil || !strings.EqualFold(parsed.String(), id) {
 		return pgtype.UUID{}
 	}
 	return parsed

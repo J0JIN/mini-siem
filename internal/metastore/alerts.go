@@ -30,6 +30,9 @@ const (
 )
 
 // Detection은 평가에서 임계치를 넘은 그룹 하나다.
+//
+// GroupKey, Title, Summary에 로그의 값을 넣을 때는 호출하는 쪽이 NUL과 길이를 처리해야 한다.
+// 하나라도 저장할 수 없으면 CompleteRule이 그 실행의 결과 전체를 거부한다.
 type Detection struct {
 	GroupKey         string // 그룹을 나누지 않으면 비워 둔다.
 	Title            string

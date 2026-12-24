@@ -197,7 +197,8 @@ func (s *Store) CompleteRule(ctx context.Context, claim Claim, result Result) er
 	if err := result.validate(); err != nil {
 		return err
 	}
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	// 잠금을 기다린 뒤의 문장이 그동안 바뀐 규칙을 볼 수 있어야 한다.
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		// 잠금을 얻은 다음 문장에서 시각을 읽어야 기다리는 동안 만료된 lease를 걸러낸다.
 		if _, err := tx.Exec(ctx, "SELECT FROM rules WHERE id = $1 FOR UPDATE", parseID(claim.ID)); err != nil {
 			return err

@@ -138,7 +138,7 @@ func TestRuleCRUD(t *testing.T) {
 	if err := s.DeleteRule(ctx, first.ID); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{first.ID, unknownID, "", "not-a-uuid"} {
+	for _, id := range []string{first.ID, unknownID, "", "not-a-uuid", "00000000x0000x4000x8000x000000000000"} {
 		_, err := s.GetRule(ctx, id)
 		expectErr(t, "get "+id, err, ErrNotFound)
 		_, err = s.UpdateRule(ctx, id, changed)
@@ -196,6 +196,7 @@ func TestLimits(t *testing.T) {
 		{"event_count", func(d *Detection) { d.EventCount = 0 }},
 		{"evidence_event_ids", func(d *Detection) { d.EvidenceEventIDs = slices.Repeat([]string{eventA}, 101) }},
 		{"evidence_event_ids", func(d *Detection) { d.EvidenceEventIDs = []string{"x"} }},
+		{"evidence_event_ids", func(d *Detection) { d.EvidenceEventIDs = []string{"00000000x0000x4000x8000x000000000000"} }},
 	} {
 		bad := detection(5)
 		tt.change(&bad)
@@ -506,6 +507,63 @@ func TestRuleChangedDuringRun(t *testing.T) {
 				expectNoClaim(t, ctx, s)
 			}
 		})
+	}
+}
+
+// 삭제가 끝나기를 기다린 완료는 결과를 버린다. DB의 기본 격리 수준이 달라도 같아야 한다.
+func TestRuleDeletedWhileCompleting(t *testing.T) {
+	s, ctx := openStore(t)
+	must[pgconn.CommandTag](t)(s.pool.Exec(ctx, `DO $$ BEGIN
+		EXECUTE format('ALTER DATABASE %I SET default_transaction_isolation = %L', current_database(), 'repeatable read');
+	END $$`))
+	s.pool.Reset() // 새 연결부터 적용된다.
+	rule := must[Rule](t)(s.at(0).CreateRule(ctx, spec("r")))
+	claim := mustClaim(t, ctx, s.at(0))
+	tx := must[pgx.Tx](t)(s.pool.Begin(ctx))
+	defer tx.Rollback(ctx)
+	must[pgconn.CommandTag](t)(tx.Exec(ctx, "DELETE FROM rules WHERE id = $1", rule.ID))
+	done := make(chan error, 1)
+	go func() { done <- s.at(0).CompleteRule(ctx, claim, Result{Detections: []Detection{detection(5)}}) }()
+	waitForLock(t, ctx, s.pool)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	expectErr(t, "complete", <-done, ErrLeaseLost)
+	if n := count(t, ctx, s, "alerts"); n != 0 {
+		t.Errorf("alerts = %d", n)
+	}
+}
+
+// 규칙을 잠근 채 멈춘 worker가 있어도 서버가 그 연결을 끊은 뒤 다른 worker가 규칙을 가져간다.
+func TestClaimAfterStalledTransaction(t *testing.T) {
+	s, ctx := openStore(t)
+	rule := must[Rule](t)(s.at(0).CreateRule(ctx, spec("r")))
+	mustClaim(t, ctx, s.at(0))
+	stalled := must[pgx.Tx](t)(s.pool.Begin(ctx))
+	defer stalled.Rollback(ctx)
+	// 제품에서는 database.OpenPostgres가 모든 연결에 10초로 설정한다.
+	must[pgconn.CommandTag](t)(stalled.Exec(ctx, "SET LOCAL idle_in_transaction_session_timeout = '1s'"))
+	must[pgconn.CommandTag](t)(stalled.Exec(ctx, "SELECT FROM rules WHERE id = $1 FOR UPDATE", rule.ID))
+
+	expired := s.at(lease)
+	expectNoClaim(t, ctx, expired)
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		claim, ok, err := expired.ClaimRule(ctx, lease)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok {
+			if claim.ID != rule.ID {
+				t.Errorf("claimed %q", claim.Name)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("멈춘 연결이 규칙을 계속 잠그고 있다")
+		}
+	}
+	if err := stalled.Commit(ctx); err == nil {
+		t.Error("멈춘 트랜잭션이 commit됐다")
 	}
 }
 

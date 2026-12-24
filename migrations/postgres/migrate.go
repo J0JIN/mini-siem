@@ -37,7 +37,8 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS) ([]string, err
 	}
 	var applied []string
 	step := "begin"
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	// 잠금을 얻은 뒤의 문장이 먼저 끝난 쪽의 이력을 볼 수 있어야 한다.
+	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		step = "lock"
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", lockKey); err != nil {
 			return err

@@ -41,6 +41,13 @@ func TestMigrateConcurrently(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	pool := postgrestest.Open(t)
+	// DB의 기본 격리 수준이 달라도 안전해야 한다. 새 연결부터 적용된다.
+	if _, err := pool.Exec(ctx, `DO $$ BEGIN
+		EXECUTE format('ALTER DATABASE %I SET default_transaction_isolation = %L', current_database(), 'repeatable read');
+	END $$`); err != nil {
+		t.Fatal(err)
+	}
+	pool.Reset()
 
 	var (
 		wg      sync.WaitGroup
