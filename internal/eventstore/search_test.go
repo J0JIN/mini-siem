@@ -54,10 +54,22 @@ func TestNewHistogram(t *testing.T) {
 		{time.Hour, 30, 121, at("2026-12-23T09:07:00Z"), at("2026-12-23T10:07:00Z")},
 		{event.Retention, 21600, 121, at("2026-12-23T06:00:00Z"), at("2027-01-22T06:00:00Z")},
 	} {
-		h := newHistogram(from, from.Add(tt.length))
+		h := newHistogram(from, from.Add(tt.length), time.Second)
 		if n := len(h.Buckets); h.IntervalSeconds != tt.seconds || n != tt.buckets || n > maxHistogramBuckets ||
 			!h.Buckets[0].Start.Equal(tt.first) || !h.Buckets[n-1].Start.Equal(tt.latest) {
 			t.Errorf("%s: %d초 %d개 %v~%v", tt.length, h.IntervalSeconds, n, h.Buckets[0].Start, h.Buckets[n-1].Start)
+		}
+	}
+}
+
+// 분 단위 집계를 쓰는 그래프는 간격이 1분보다 짧아지지 않고, 분에 맞춘 30일도 상한 안에 든다.
+func TestNewHistogramMinutes(t *testing.T) {
+	from := time.Date(2026, 12, 23, 5, 59, 0, 0, time.UTC)
+	for length, want := range map[time.Duration][2]int64{
+		time.Minute: {60, 1}, 2 * time.Hour: {60, 120}, 2*time.Hour + time.Minute: {300, 25}, event.Retention + time.Minute: {21600, 121},
+	} {
+		if h := newHistogram(from, from.Add(length), time.Minute); h.IntervalSeconds != want[0] || int64(len(h.Buckets)) != want[1] {
+			t.Errorf("%s: %d초 %d개, want %v", length, h.IntervalSeconds, len(h.Buckets), want)
 		}
 	}
 }
@@ -105,7 +117,7 @@ func TestSearchLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sql, args := summaryQuery(where, newHistogram(recent().From, recent().To))
+	sql, args := summaryQuery(where, newHistogram(recent().From, recent().To, time.Second))
 	var plan []string
 	if err := conn.QueryRow(ctx, "SELECT groupArray(explain) FROM (EXPLAIN indexes = 1 "+sql+")", args...).Scan(&plan); err != nil {
 		t.Fatal(err)

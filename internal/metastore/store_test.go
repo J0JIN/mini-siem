@@ -1104,6 +1104,20 @@ func TestListAlerts(t *testing.T) {
 	}
 }
 
+func TestCountOpenAlerts(t *testing.T) {
+	s, ctx := openStore(t)
+	if got, err := s.CountOpenAlerts(ctx); err != nil || len(got) != 0 {
+		t.Errorf("없을 때 = %v, %v", got, err)
+	}
+	must[pgconn.CommandTag](t)(s.pool.Exec(ctx, `INSERT INTO alerts (rule_id, rule_name, severity, status, group_key, episode, title, summary,
+			first_seen, last_seen, event_count, evidence_event_ids, created_at, updated_at)
+		SELECT gen_random_uuid(), 'r', severity, status, '', 1, 't', '', $1, $1, 1, '{}', $1, $1
+		FROM (VALUES (2, 'open', 3), (5, 'open', 1), (5, 'closed', 2), (4, 'investigating', 1)) v(severity, status, n), generate_series(1, n)`, base))
+	if got := must[[]SeverityCount](t)(s.CountOpenAlerts(ctx)); !slices.Equal(got, []SeverityCount{{5, 1}, {2, 3}}) {
+		t.Errorf("%v", got)
+	}
+}
+
 func TestErrorsHideConnection(t *testing.T) {
 	// 1번 포트에는 서버가 없다.
 	pool := must[*pgxpool.Pool](t)(database.OpenPostgres(t.Context(), "postgres://someone:secret-value@127.0.0.1:1/hidden_db"))
@@ -1113,8 +1127,9 @@ func TestErrorsHideConnection(t *testing.T) {
 	_, _, claimErr := s.ClaimRule(t.Context(), lease)
 	completeErr := s.CompleteRule(t.Context(), Claim{}, Result{})
 	_, listErr := s.ListAlerts(t.Context(), AlertFilter{Limit: 1})
+	_, countErr := s.CountOpenAlerts(t.Context())
 	for want, err := range map[string]error{
-		"create rule": createErr, "claim rule": claimErr, "complete rule": completeErr, "list alerts": listErr,
+		"create rule": createErr, "claim rule": claimErr, "complete rule": completeErr, "list alerts": listErr, "count open alerts": countErr,
 	} {
 		if err == nil || err.Error() != want+": connect" && err.Error() != want+": timeout" {
 			t.Errorf("%s: err = %v", want, err)

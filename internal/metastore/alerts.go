@@ -162,6 +162,22 @@ func (s *Store) ListAlerts(ctx context.Context, f AlertFilter) ([]Alert, error) 
 	return alerts, nil
 }
 
+// SeverityCount는 심각도 하나의 Alert 수다.
+type SeverityCount struct {
+	Severity int16 `json:"value"`
+	Count    int64 `json:"count"`
+}
+
+// CountOpenAlerts는 open인 Alert를 심각도마다 세어 높은 것부터 반환한다. Alert가 없는 심각도는 빠진다.
+func (s *Store) CountOpenAlerts(ctx context.Context) ([]SeverityCount, error) {
+	rows, _ := s.pool.Query(ctx, "SELECT severity, count(*) FROM alerts WHERE status = $1 GROUP BY severity ORDER BY severity DESC", StatusOpen)
+	counts, err := pgx.CollectRows(rows, pgx.RowToStructByPos[SeverityCount])
+	if err != nil {
+		return nil, fmt.Errorf("count open alerts: %w", safeError(ctx, err))
+	}
+	return counts, nil
+}
+
 // GetAlert은 Alert가 없으면 ErrNotFound를 반환한다.
 func (s *Store) GetAlert(ctx context.Context, id string) (Alert, error) {
 	rows, _ := s.pool.Query(ctx, "SELECT "+alertColumns+" FROM alerts WHERE id = $1", parseID(id))

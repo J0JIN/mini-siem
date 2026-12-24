@@ -36,6 +36,7 @@ type AlertStore interface {
 	ListAlerts(ctx context.Context, f metastore.AlertFilter) ([]metastore.Alert, error)
 	GetAlert(ctx context.Context, id string) (metastore.Alert, error)
 	SetAlertStatus(ctx context.Context, id, status string) (metastore.Alert, error)
+	CountOpenAlerts(ctx context.Context) ([]metastore.SeverityCount, error)
 }
 
 type alerter struct {
@@ -76,12 +77,13 @@ type alertDetailResponse struct {
 
 // evidence는 근거 이벤트를 읽은 결과다. 읽지 못했으면 Error만 있고 나머지는 null이다. 없는 것과 모르는 것을 구분하기 위해서다.
 type evidence struct {
-	Events          []event.Event  `json:"events"`            // 최신순
-	MissingEventIDs []string       `json:"missing_event_ids"` // 저장소에 없는 이벤트
-	Error           *evidenceError `json:"error"`
+	Events          []event.Event `json:"events"`            // 최신순
+	MissingEventIDs []string      `json:"missing_event_ids"` // 저장소에 없는 이벤트
+	Error           *partError    `json:"error"`
 }
 
-type evidenceError struct {
+// partError는 응답의 한 부분만 읽지 못한 이유다.
+type partError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
@@ -274,18 +276,18 @@ func (h *alerter) readEvidence(ctx context.Context, alert metastore.Alert) (evid
 	return res, nil
 }
 
-func newEvidenceError(err error) *evidenceError {
+func newEvidenceError(err error) *partError {
 	switch {
 	case errors.Is(err, errBusy):
-		return &evidenceError{"too_many_requests", "처리 중인 검색이 많아 근거 이벤트를 읽지 않았습니다. 잠시 뒤 다시 시도하세요."}
+		return &partError{"too_many_requests", "처리 중인 검색이 많아 근거 이벤트를 읽지 않았습니다. 잠시 뒤 다시 시도하세요."}
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, eventstore.ErrTimeout), errors.Is(err, eventstore.ErrPoolTimeout):
-		return &evidenceError{"evidence_timeout", "제한 시간 안에 근거 이벤트를 읽지 못했습니다. 잠시 뒤 다시 시도하세요."}
+		return &partError{"evidence_timeout", "제한 시간 안에 근거 이벤트를 읽지 못했습니다. 잠시 뒤 다시 시도하세요."}
 	case errors.Is(err, eventstore.ErrMemoryLimit):
-		return &evidenceError{"evidence_memory_limit", "근거 이벤트를 읽는 데 쓸 수 있는 메모리를 넘었습니다. 이벤트를 하나씩 조회하세요."}
+		return &partError{"evidence_memory_limit", "근거 이벤트를 읽는 데 쓸 수 있는 메모리를 넘었습니다. 이벤트를 하나씩 조회하세요."}
 	case errors.Is(err, eventstore.ErrResultTooLarge):
-		return &evidenceError{"evidence_too_large", "근거 이벤트가 너무 커서 함께 보낼 수 없습니다. 이벤트를 하나씩 조회하세요."}
+		return &partError{"evidence_too_large", "근거 이벤트가 너무 커서 함께 보낼 수 없습니다. 이벤트를 하나씩 조회하세요."}
 	}
-	return &evidenceError{"evidence_failed", "근거 이벤트를 읽지 못했습니다. 계속되면 API 로그를 확인하세요."}
+	return &partError{"evidence_failed", "근거 이벤트를 읽지 못했습니다. 계속되면 API 로그를 확인하세요."}
 }
 
 func (h *alerter) setStatus(w http.ResponseWriter, r *http.Request) {
