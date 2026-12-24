@@ -400,7 +400,8 @@ curl -X PATCH -H 'Content-Type: application/json' -d '{"status":"investigating"}
 
 - `next_cursor`는 다음 페이지가 있을 때만 있고 없으면 `null`이다.
 - 상태는 `open`에서 `investigating`과 `closed`로, `investigating`에서 `closed`로, `closed`에서 `investigating`으로 바꿀 수 있다. 같은 상태로 바꾸는 것도 거부한다.
-- 억제 구간에서 갱신된 Alert는 `first_seen`이 처음 값으로 남고 `event_count`와 근거는 마지막 평가의 것으로 바뀐다. 발생 시각이 이른 이벤트가 늦게 수집되거나 규칙을 고치면 `first_seen`보다 이른 근거가 있을 수 있다.
+- 억제 구간에서 갱신된 Alert는 `first_seen`이 처음 값으로 남고 `event_count`와 근거는 더하지 않고 마지막 평가의 것으로 바뀐다. 다만 `last_seen`이 늦어지지 않고 건수만 줄었으면 `updated_at`까지 그대로 둔다. 발생 시각이 이른 이벤트가 늦게 수집되거나 규칙을 고치면 `first_seen`보다 이른 근거가 있을 수 있다.
+- 새 이벤트가 적게 이어지면 앞선 이벤트가 평가 구간에서 빠져 `event_count`가 줄 수 있다. 반대로 `last_seen`보다 이른 이벤트가 늦게 수집되면, 건수가 줄어든 평가에서는 근거에 들어가지 않을 수 있다. 원본은 검색으로 찾을 수 있다.
 - `evidence.events`는 `raw`가 없는 이벤트의 최신순 목록이다. 두 번 저장된 이벤트는 먼저 수집된 것 하나만 나온다.
 - `evidence.missing_event_ids`는 찾지 못한 근거다. 보관 기간이 지나 지워진 이벤트다.
 - 근거를 읽지 못해도 Alert는 200으로 온다. 이때 `evidence.error`에 `code`와 `message`가 있고 `events`와 `missing_event_ids`는 `null`이다.
