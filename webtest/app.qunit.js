@@ -17,6 +17,15 @@ QUnit.module("app.js health 표시", function () {
 	async function statusFor(status, body) {
 		reply = { status: status, body: typeof body === "string" ? body : JSON.stringify(body) };
 		requested = "";
+		// jQuery는 ready 콜백의 예외를 나중에 알린다. 뒤에 등록한 콜백의 예외(done)가 도착하면
+		// app.js의 예외도 이미 도착한 것이므로, 테스트가 끝난 뒤에 나오는 예외를 놓치지 않는다.
+		const done = {};
+		const ready = new Promise(function (resolve, reject) {
+			$.readyException = function (error) {
+				if (error === done) resolve();
+				else reject(error);
+			};
+		});
 		await new Promise(function (resolve, reject) {
 			const script = document.createElement("script");
 			script.src = "../web/assets/js/app.js";
@@ -24,8 +33,8 @@ QUnit.module("app.js health 표시", function () {
 			script.onerror = reject;
 			document.body.append(script);
 		});
-		// app.js가 등록한 ready 콜백 다음에 실행된다.
-		await new Promise(function (resolve) { $(resolve); });
+		$(function () { throw done; });
+		await ready;
 		return $("#health-status").text();
 	}
 
