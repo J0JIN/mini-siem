@@ -18,13 +18,18 @@ const (
 	// Retention은 ClickHouse TTL과 같아야 한다. 더 오래된 이벤트는 저장해도 바로 삭제된다.
 	Retention = 30 * 24 * time.Hour
 
-	maxFutureSkew = 24 * time.Hour
+	// MaxFutureSkew는 시계가 어긋난 장비를 위해 허용하는 미래 시각의 범위다.
+	MaxFutureSkew = 24 * time.Hour
+
 	maxFieldBytes = 1024
 	maxTags       = 100
 	maxJSONDepth  = 32
 )
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
+// ValidID는 id가 소문자 UUID인지 확인한다.
+func ValidID(id string) bool { return uuidPattern.MatchString(id) }
 
 // FieldError는 입력 필드 하나의 검증 오류다. Field가 비어 있으면 이벤트 전체의 오류다.
 type FieldError struct {
@@ -176,7 +181,7 @@ func ParseKeyed(data []byte, now time.Time, key string, index int) (Event, error
 		ev.ID = keyedID(key, index, data)
 	} else if ev.ID == "" {
 		ev.ID = newID()
-	} else if !uuidPattern.MatchString(ev.ID) {
+	} else if !ValidID(ev.ID) {
 		errs.add("id", "must be a UUID")
 	}
 
@@ -186,8 +191,8 @@ func ParseKeyed(data []byte, now time.Time, key string, index int) (Event, error
 		errs.add("timestamp", "must be an RFC 3339 datetime")
 	} else if ts.Before(now.Add(-Retention)) {
 		errs.add("timestamp", "is older than the %d day retention period", Retention/(24*time.Hour))
-	} else if ts.After(now.Add(maxFutureSkew)) {
-		errs.add("timestamp", "is more than %d hours in the future", maxFutureSkew/time.Hour)
+	} else if ts.After(now.Add(MaxFutureSkew)) {
+		errs.add("timestamp", "is more than %d hours in the future", MaxFutureSkew/time.Hour)
 	} else {
 		ev.Timestamp = ts.UTC().Truncate(time.Millisecond)
 	}

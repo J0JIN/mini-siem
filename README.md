@@ -219,8 +219,52 @@ go run ./cmd/generator -count 100000 -batch 10000 -range 24h -rate 5000
 - Ctrl+C를 누르면 보낸 요청의 응답만 기다린 뒤 결과를 출력한다. 한 번 더 누르면 바로 끝난다.
 - 종료 코드는 `count`건이 모두 저장된 것을 확인했을 때만 0이다. 옵션이 잘못되면 2, 나머지는 1이다. `go run`은 0이 아니면 항상 1로 끝난다.
 
+## 이벤트 검색
+
+`POST /api/v1/events/search`에 `Content-Type: application/json`으로 보낸다. 문법은 [명세 6장](docs/PROJECT_SPEC.md)을 따른다.
+
+```sh
+curl -H 'Content-Type: application/json' http://127.0.0.1:8080/api/v1/events/search -d '{
+  "query": "source_type=auth severity>=3 \"failed password\"",
+  "from": "2026-12-24T00:00:00Z", "to": "2026-12-24T01:00:00Z", "page_size": 2}'
+# {"items":[{"id":"...","timestamp":"2026-12-24T00:41:07.12Z",...}],"total":8,"took_ms":41,"next_cursor":"AeNp...",
+#  "histogram":{"interval_seconds":30,"buckets":[{"start":"2026-12-24T00:00:00Z","count":0},...]},
+#  "facets":{"severity":[{"value":3,"count":8}],"source_type":[...],"action":[...]}}
+```
+
+| 필드 | 설명 |
+|---|---|
+| `query` | 검색식. 비우면 전체다 |
+| `from`, `to` | 필수. RFC 3339. `from`은 포함하고 `to`는 포함하지 않는다. 최대 30일이며 밀리초 아래는 버린다 |
+| `page_size` | 1~1,000, 기본 100. 검색식에 `\| limit`이 있으면 쓰지 않는다 |
+| `cursor` | 앞 응답의 `next_cursor`. `query`, `from`, `to`는 처음 요청과 같아야 한다. `page_size`는 바꿔도 된다 |
+
+- `items`는 이벤트 목록이다. 값이 없는 필드는 빠지고 `raw`는 상세 조회에만 있다. `stats count by`는 `{"key":...,"count":...}`(IP가 없는 그룹의 `key`는 `null`), `stats count`는 `{"count":...}` 하나다.
+- `total`, `histogram`, `facets`는 페이지와 관계없이 조건에 맞는 이벤트 전체를 센다. `total`은 히스토그램의 합과 같다. 히스토그램은 빈 구간도 포함해 최대 121개이고, UTC 눈금에 맞추므로 첫 구간이 `from`보다 앞서 시작할 수 있다. facet은 상위 10개다.
+- `next_cursor`는 시각으로 정렬한 목록에 다음 페이지가 있을 때만 있다. `| limit`, 다른 필드 정렬, 집계에서는 항상 `null`이다. 이 결과가 상한에서 잘렸는지는 따로 알리지 않는다.
+- 두 번 저장된 이벤트는 목록과 건수에 두 번 나온다.
+- `attributes`와 `raw`의 수는 저장된 그대로 응답한다. 2^53을 넘는 수는 JavaScript의 `JSON.parse`에서 값이 달라진다.
+- `{"a":1,"a.b":2}`처럼 이름과 경로가 겹치는 `attributes`는 `a`가 두 번 있는 JSON으로 응답한다. JavaScript에서는 그중 하나가 사라진다. 원문은 상세 조회의 `raw`에 있다.
+
+`GET /api/v1/events/{id}`는 이벤트 하나를 `raw`까지 돌려준다. 목록에서 받은 `timestamp`를 `?timestamp=`로 함께 넘기는 것이 좋다. 그 시각만 읽어 빠르다. 없으면 최근 30일에서 찾으므로, 보관 기간이 지났지만 아직 지워지지 않은 이벤트는 목록에 있어도 404가 된다. 두 번 저장된 이벤트는 먼저 수집된 것 하나만 나온다.
+
+| 상태 | `code` | 뜻 |
+|---|---|---|
+| 400 | `invalid_query` | 검색식 오류. `details`에 `position`(1부터 세는 문자 위치)과 `reason`이 있다 |
+| 400 | `invalid_request`, `invalid_time`, `invalid_time_range`, `invalid_page_size`, `invalid_cursor`, `invalid_id` | 요청을 고친다 |
+| 404 | `event_not_found` | 그 id의 이벤트가 없다 |
+| 422 | `result_too_large` | 결과가 32MiB, 또는 JSON으로 바꾼 `items`가 40MiB를 넘는다. `page_size`나 `limit`을 줄인다. 커서는 그대로 쓸 수 있다 |
+| 429 | `too_many_requests` | 검색과 상세 조회를 합쳐 DB에서 동시에 3개까지 실행하고, 응답을 다 받지 않은 요청까지 6개를 받는다. `Retry-After` 뒤에 보낸다 |
+| 503 | `search_timeout` | 9초 안에 끝나지 않았다. 기간을 좁히거나 조건을 더한다 |
+| 503 | `search_memory_limit` | 쿼리 하나의 상한 256MiB를 넘었거나 DB의 메모리가 부족하다. 기간이나 `page_size`를 줄인다 |
+| 500 | `internal_error` | 저장된 값을 JSON 응답으로 만들지 못했다 |
+| 503 | `search_failed` | DB 오류. 원인은 API 로그의 `event search failed`에서 `cause`로 확인한다 |
+
+본문 오류(408, 413, 415)와 405는 수집과 같다. 대표 쿼리의 실행 계획은 [검색 쿼리의 실행 계획](docs/SEARCH_PLANS.md)에 있다.
+
 ## 문서
 
 - [프로젝트 상세 명세](docs/PROJECT_SPEC.md)
+- [검색 쿼리의 실행 계획](docs/SEARCH_PLANS.md)
 - [구현 TODO](TODO.md)
 # mini-siem

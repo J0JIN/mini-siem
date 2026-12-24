@@ -15,7 +15,7 @@ func attr(path string) Field  { return Field{"attributes", path} }
 func text(s string) Condition { return Condition{field("message"), OpText, s} }
 
 func TestParse(t *testing.T) {
-	list := func(filter ...Condition) Query { return Query{Filter: filter, Limit: DefaultLimit} }
+	list := func(filter ...Condition) Query { return Query{Filter: filter} }
 	at := time.Date(2026, 12, 23, 0, 30, 0, 5e6, time.UTC)
 	srcIP := field("src_ip")
 	path := attr("http.user-agent")
@@ -30,7 +30,7 @@ func TestParse(t *testing.T) {
 			Condition{srcIP, OpEqual, netip.MustParseAddr("10.0.0.8")},
 			Condition{field("action"), OpEqual, "failure"}),
 		`category=authentication | stats count by src_ip`: {
-			Filter: []Condition{{field("category"), OpEqual, "authentication"}}, Stats: &Stats{By: &srcIP}, Limit: DefaultLimit},
+			Filter: []Condition{{field("category"), OpEqual, "authentication"}}, Stats: &Stats{By: &srcIP}},
 		`severity>=4 | sort timestamp desc | limit 50`: {
 			Filter: []Condition{{field("severity"), OpGreaterEqual, uint8(4)}}, Sort: &Sort{field("timestamp"), true}, Limit: 50},
 
@@ -53,10 +53,10 @@ func TestParse(t *testing.T) {
 		`attributes.http.user-agent="a b" attributes.사용자!=x`: list(
 			Condition{path, OpEqual, "a b"}, Condition{attr("사용자"), OpNotEqual, "x"}),
 
-		`| stats count`: {Stats: &Stats{}, Limit: DefaultLimit},
+		`| stats count`: {Stats: &Stats{}},
 		`| STATS Count BY attributes.http.user-agent | Sort count ASC | LIMIT 1000`: {
 			Stats: &Stats{By: &path}, Sort: &Sort{countField, false}, Limit: MaxLimit},
-		`| stats count by src_ip | sort src_ip desc`: {Stats: &Stats{By: &srcIP}, Sort: &Sort{srcIP, true}, Limit: DefaultLimit},
+		`| stats count by src_ip | sort src_ip desc`: {Stats: &Stats{By: &srcIP}, Sort: &Sort{srcIP, true}},
 		`| limit 1`: {Limit: 1},
 	} {
 		got, err := Parse(input)

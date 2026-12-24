@@ -3,6 +3,7 @@ package httpserver
 import (
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"time"
 )
 
@@ -36,6 +37,24 @@ func WithLogging(logger *slog.Logger) func(http.Handler) http.Handler {
 				"status", rec.status,
 				"duration_ms", time.Since(start).Milliseconds(),
 			)
+		})
+	}
+}
+
+// WithPanicLog는 panic의 위치만 남기고 연결을 끊는다. net/http가 직접 처리하면 입력이 들어 있을 수 있는 panic 값까지 남긴다.
+func WithPanicLog(logger *slog.Logger) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer func() {
+				if v := recover(); v != nil {
+					if v != http.ErrAbortHandler {
+						logger.Error("http handler panicked",
+							"request_id", RequestIDFromContext(r.Context()), "stack", string(debug.Stack()))
+					}
+					panic(http.ErrAbortHandler)
+				}
+			}()
+			next.ServeHTTP(w, r)
 		})
 	}
 }

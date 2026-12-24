@@ -17,17 +17,8 @@ import (
 )
 
 const (
-	// 요청 하나의 전체 시간이다. HTTP 쓰기 제한의 기본값 10초 안에 오류 응답까지 보내야 한다.
-	// 본문을 읽는 데 HTTP 읽기 제한의 기본값 5초를 다 써도 저장에 4초가 남는다.
-	ingestTimeout = 9 * time.Second
-	// 드라이버는 handshake 중에 기한을 무시한다. 기한이 지나면 이만큼만 더 기다리고 응답한다.
-	storeGrace    = 500 * time.Millisecond
-	responseLimit = ingestTimeout + time.Second
-
 	// ClickHouse가 insert 하나에 최대 1GiB를 쓰므로 약 4.8GiB인 서버에서 4개까지만 함께 저장한다.
 	maxStoring = 4
-	// 짧은 요청이 몰렸을 때 바로 거절하지 않으려고 잠깐만 기다린다.
-	storingWait = time.Second
 
 	maxIdempotencyKeyBytes = 255
 	// 거부된 이벤트가 많아도 응답이 커지지 않게 앞쪽의 오류만 알린다.
@@ -127,11 +118,11 @@ func (g *ingester) handler(route ingestRoute) http.HandlerFunc {
 
 		// 클라이언트가 끊으면 저장을 취소한다. 계속하면 그사이 온 재시도가 중복으로 저장되기 쉽다.
 		// 취소해도 DB가 이미 받은 이벤트는 저장될 수 있다.
-		ctx, cancel := context.WithDeadline(r.Context(), start.Add(ingestTimeout))
+		ctx, cancel := context.WithDeadline(r.Context(), start.Add(requestTimeout))
 		defer cancel()
 		select {
 		case g.storing <- struct{}{}:
-		case <-time.After(storingWait):
+		case <-time.After(slotWait):
 			writeBusy(w, r)
 			return
 		case <-ctx.Done():
@@ -186,47 +177,24 @@ func (g *ingester) handler(route ingestRoute) http.HandlerFunc {
 	}
 }
 
-// save는 중복을 빼고 저장한다. 저장하는 자리는 저장소 호출이 실제로 끝나야 비운다.
-// 저장소가 기한을 무시하면 결과를 기다리지 않고 저장이 확인된 건수를 0으로 반환한다.
+// save는 중복을 빼고 저장한다. 저장소가 기한을 무시하면 저장이 확인된 건수를 0으로 반환한다.
 func (g *ingester) save(ctx context.Context, events []event.Event) (stored, duplicates int, err error) {
-	type result struct {
-		stored, duplicates int
-		err                error
-	}
-	done := make(chan result, 1)
-	go func() {
-		defer func() { <-g.storing }()
-		var res result
-		// net/http는 이 고루틴의 panic을 막아 주지 않아 프로세스 전체가 끝난다. panic 값에는 입력이 들어갈 수 있어 버린다.
-		defer func() {
-			if recover() != nil {
-				res.err = errors.New("panic")
-			}
-			done <- res
-		}()
+	type counts struct{ stored, duplicates int }
+	saved, err := await(ctx, g.logger, func() { <-g.storing }, func() (c counts, err error) {
 		fresh, err := g.store.WithoutDuplicates(ctx, events)
-		if res.err = err; err == nil {
-			res.duplicates = len(events) - len(fresh)
-			res.stored, res.err = g.store.Insert(ctx, fresh)
+		if err != nil {
+			return c, err
 		}
-	}()
-
-	select {
-	case res := <-done:
-		return res.stored, res.duplicates, res.err
-	case <-ctx.Done():
-	}
-	select {
-	case res := <-done:
-		return res.stored, res.duplicates, res.err
-	case <-time.After(storeGrace):
-		return 0, 0, ctx.Err()
-	}
+		c.duplicates = len(events) - len(fresh)
+		c.stored, err = g.store.Insert(ctx, fresh)
+		return c, err
+	})
+	return saved.stored, saved.duplicates, err
 }
 
 func writeBusy(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Retry-After", "1")
-	writeError(w, r, http.StatusTooManyRequests, "too_many_requests", "처리 중인 수집 요청이 많습니다. 잠시 뒤 다시 보내세요.", nil)
+	writeError(w, r, http.StatusTooManyRequests, "too_many_requests", "처리 중인 요청이 많습니다. 잠시 뒤 다시 보내세요.", nil)
 }
 
 func writeBodyError(w http.ResponseWriter, r *http.Request, err error) {

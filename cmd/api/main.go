@@ -43,10 +43,11 @@ func main() {
 	}
 	defer postgres.Close()
 
+	events := eventstore.New(clickhouse)
 	// API 라우터와 시간 제한을 포함한 HTTP 서버를 만든다.
 	srv := &http.Server{
 		Addr:         cfg.HTTPAddr,
-		Handler:      api.New(logger, clickhouse, postgres, eventstore.New(clickhouse)),
+		Handler:      api.New(logger, clickhouse, postgres, events, events),
 		ReadTimeout:  cfg.ReadTimeout,
 		WriteTimeout: cfg.WriteTimeout,
 	}

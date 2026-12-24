@@ -24,13 +24,29 @@ type Statement struct {
 	Params map[string]string
 }
 
-// 원문인 raw는 이벤트마다 최대 256KiB라 목록에서 읽지 않는다.
-const eventColumns = "id, tenant_id, timestamp, ingested_at, source_type, source, host, severity, category, action, " +
-	"message, src_ip, dst_ip, username, process_name, event_code, tags, attributes"
+// Page는 결과에서 읽을 부분이다. 검색식에 | limit이 있으면 Size를 쓰지 않는다.
+type Page struct {
+	Size  int       // 1~MaxLimit
+	After *Position // nil이면 처음부터다. Query.Paged인 검색에서만 쓴다.
+}
+
+// Position은 이미 읽은 마지막 이벤트다. 같은 이벤트가 여러 번 저장될 수 있어,
+// Time과 ID가 이와 같은 행 가운데 이미 읽은 수를 Skip에 함께 둔다.
+type Position struct {
+	Time time.Time
+	ID   string
+	Skip uint32
+}
+
+// EventColumns는 이벤트 목록에서 읽는 컬럼이다. 원문인 raw는 이벤트마다 최대 256KiB라 넣지 않는다.
+// attributes에 별칭을 붙이면 WHERE의 attributes까지 문자열로 바뀐다.
+const EventColumns = "id, tenant_id, timestamp, ingested_at, source_type, source, host, severity, category, action, " +
+	"message, src_ip, dst_ip, username, process_name, event_code, tags, toString(attributes)"
 
 // Compile은 검색식 전체를 실행할 SELECT 문을 만든다.
-// 이벤트 목록은 eventColumns를, 집계는 key(그룹이 있을 때)와 count를 반환한다. 그룹의 key에서 값이 없는 IP는 NULL이고 나머지는 빈 문자열이다.
-func Compile(q Query, scope Scope) (Statement, error) {
+// 이벤트 목록은 EventColumns를, 집계는 key(그룹이 있을 때)와 count를 반환한다. 그룹의 key에서 값이 없는 IP는 NULL이고 나머지는 빈 문자열이다.
+// q.Paged이면 다음 페이지가 있는지 알 수 있게 page.Size보다 하나 더 읽는다.
+func Compile(q Query, scope Scope, page Page) (Statement, error) {
 	c := compiler{params: map[string]string{}}
 	where, err := c.where(q.Filter, scope)
 	if err != nil {
@@ -40,7 +56,7 @@ func Compile(q Query, scope Scope) (Statement, error) {
 		return Statement{"SELECT count() AS count FROM events WHERE " + where, c.params}, nil
 	}
 
-	columns, group, order := eventColumns, "", "timestamp DESC, id DESC"
+	columns, group, order := EventColumns, "", timeOrder(true)
 	if q.Stats != nil {
 		if !q.Stats.By.kind().groupable() {
 			return Statement{}, errInvalidQuery
@@ -62,19 +78,49 @@ func Compile(q Query, scope Scope) (Statement, error) {
 		case q.Stats != nil || !f.kind().sortable():
 			return Statement{}, errInvalidQuery
 		case f.Name == "timestamp":
-			order = "timestamp" + direction + ", id" + direction
+			order = timeOrder(q.Sort.Desc)
 		default:
 			order = f.Name + direction + ", timestamp DESC, id DESC"
 		}
 	}
-	if q.Limit < 1 || q.Limit > MaxLimit {
+	limit := q.Limit
+	if limit == 0 {
+		limit = page.Size
+	}
+	if limit < 1 || limit > MaxLimit || page.After != nil && !q.Paged() {
 		return Statement{}, errInvalidQuery
+	}
+	offset := ""
+	if q.Paged() {
+		limit++
+		if page.After != nil {
+			where += " AND " + c.after(*page.After, q.Sort == nil || q.Sort.Desc)
+			offset = " OFFSET " + c.bind("UInt64", strconv.FormatUint(uint64(page.After.Skip), 10))
+		}
 	}
 	return Statement{
 		SQL: "SELECT " + columns + " FROM events WHERE " + where + group + " ORDER BY " + order +
-			" LIMIT " + c.bind("UInt64", strconv.Itoa(q.Limit)),
+			" LIMIT " + c.bind("UInt64", strconv.Itoa(limit)) + offset,
 		Params: c.params,
 	}, nil
+}
+
+// timeOrder의 뒤쪽 두 컬럼은 시각과 id가 같은 행의 순서를 고정해, 페이지마다 다른 순서로 읽지 않게 한다.
+func timeOrder(desc bool) string {
+	if desc {
+		return "timestamp DESC, id DESC, source_type, ingested_at"
+	}
+	return "timestamp ASC, id ASC, source_type, ingested_at"
+}
+
+// after는 p와 그 뒤의 행을 남긴다. 시각만 비교하는 조건이 따로 있어야 정렬 키로 범위를 좁힌다.
+func (c *compiler) after(p Position, desc bool) string {
+	op := ">"
+	if desc {
+		op = "<"
+	}
+	at := c.bindTime(p.Time)
+	return "timestamp " + op + "= " + at + " AND (timestamp " + op + " " + at + " OR id " + op + "= " + c.bind("UUID", p.ID) + ")"
 }
 
 // CompileFilter는 같은 조건으로 전체 건수나 히스토그램을 구할 때 WHERE 뒤에 넣을 식을 만든다.
@@ -88,6 +134,9 @@ func CompileFilter(filter []Condition, scope Scope) (Statement, error) {
 	}
 	return Statement{where, c.params}, nil
 }
+
+// ErrTimeRange는 Scope의 기간이 비었거나 저장할 수 없는 시각이라는 뜻이다.
+var ErrTimeRange = errors.New("search: time range must be non-empty and between 1900 and 2299")
 
 // errInvalidQuery는 Parse를 거치지 않은 AST에서만 나온다.
 var errInvalidQuery = errors.New("search: query was not validated by Parse")
@@ -111,10 +160,8 @@ func (c *compiler) where(filter []Condition, scope Scope) (string, error) {
 	switch {
 	case scope.TenantID == "":
 		return "", errors.New("search: tenant is required")
-	case !storableTime(from) || !storableTime(to):
-		return "", errors.New("search: time range is required and must be between 1900 and 2299")
-	case !from.Before(to):
-		return "", errors.New("search: time range is empty")
+	case !storableTime(from) || !storableTime(to) || !from.Before(to):
+		return "", ErrTimeRange
 	case len(filter) > MaxConditions:
 		return "", errInvalidQuery
 	}

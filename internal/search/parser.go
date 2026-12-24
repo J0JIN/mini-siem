@@ -171,7 +171,7 @@ func parse(input string) (Query, error) {
 		return Query{}, err
 	}
 
-	q := Query{Limit: DefaultLimit}
+	var q Query
 	if q.Filter, err = parseTerms(raw.Terms); err != nil {
 		return Query{}, err
 	}

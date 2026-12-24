@@ -37,7 +37,7 @@ func (insertFunc) WithoutDuplicates(_ context.Context, events []event.Event) ([]
 func saveAll(_ context.Context, events []event.Event) (int, error) { return len(events), nil }
 
 func newAPI(store EventStore) http.Handler {
-	return New(slog.New(slog.DiscardHandler), nil, nil, store)
+	return New(slog.New(slog.DiscardHandler), nil, nil, store, nil)
 }
 
 func eventJSON(fields string) string {
@@ -188,7 +188,7 @@ func TestIngestLimitsStoring(t *testing.T) {
 
 		start := time.Now()
 		rec := send()
-		if rec.Code != 429 || rec.Header().Get("Retry-After") == "" || time.Since(start) != storingWait {
+		if rec.Code != 429 || rec.Header().Get("Retry-After") == "" || time.Since(start) != slotWait {
 			t.Errorf("자리가 없을 때 %d %s (%s)", rec.Code, rec.Body, time.Since(start))
 		}
 		close(release)
@@ -251,7 +251,7 @@ func TestIngestStuckStore(t *testing.T) {
 			go func() {
 				start := time.Now()
 				rec := send()
-				if elapsed := time.Since(start); rec.Code != 503 || elapsed != ingestTimeout+storeGrace || elapsed >= responseLimit {
+				if elapsed := time.Since(start); rec.Code != 503 || elapsed != requestTimeout+storeGrace || elapsed >= responseLimit {
 					t.Errorf("%d %s (%s)", rec.Code, rec.Body, elapsed)
 				}
 				done <- struct{}{}
@@ -371,11 +371,12 @@ func TestIngestStorePanic(t *testing.T) {
 	var logs bytes.Buffer
 	handler := New(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, insertFunc(func(context.Context, []event.Event) (int, error) {
 		panic("secret-value")
-	}))
+	}), nil)
 	for range maxStoring + 1 {
 		rec := do(handler, newRequest("events", "application/json", strings.NewReader(eventJSON(""))))
 		if body := rec.Body.String(); rec.Code != 503 || !strings.Contains(body, `"code":"storage_failed"`) ||
-			!strings.Contains(body, `"retry":"unknown"`) || strings.Contains(body+logs.String(), "secret-value") {
+			!strings.Contains(body, `"retry":"unknown"`) || strings.Contains(body+logs.String(), "secret-value") ||
+			!strings.Contains(logs.String(), "TestIngestStorePanic") {
 			t.Errorf("%d %s\n%s", rec.Code, body, logs.String())
 		}
 	}
@@ -413,7 +414,8 @@ func TestIngestDuplicateFailures(t *testing.T) {
 }
 
 func TestMethodNotAllowed(t *testing.T) {
-	for path, method := range map[string]string{"events": "GET", "events/bulk": "OPTIONS", "health": "POST"} {
+	for path, method := range map[string]string{
+		"events": "GET", "events/bulk": "GET", "events/search": "GET", "events/" + testID: "DELETE", "health": "POST"} {
 		rec := do(newAPI(nil), httptest.NewRequest(method, "/api/v1/"+path, nil))
 		if rec.Code != 405 || rec.Header().Get("Allow") == "" || !strings.Contains(rec.Body.String(), `"code":"method_not_allowed"`) {
 			t.Errorf("%s %s = %d %s", method, path, rec.Code, rec.Body)

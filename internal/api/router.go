@@ -4,36 +4,46 @@ package api
 import (
 	"log/slog"
 	"net/http"
+	"slices"
+	"strings"
 
 	"minisiem/internal/platform/httpserver"
 	"minisiem/web"
 )
 
 // New는 API 라우터와 미들웨어를 구성한다.
-func New(logger *slog.Logger, clickhouse, postgres Pinger, store EventStore) http.Handler {
+func New(logger *slog.Logger, clickhouse, postgres Pinger, store EventStore, events EventSearcher) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/v1/health", healthHandler(logger, map[string]Pinger{
-		"clickhouse": clickhouse,
-		"postgres":   postgres,
-	}, healthTimeout))
-	ingest := newIngester(logger, store)
-	mux.HandleFunc("POST /api/v1/events", ingest.handler(singleRoute))
-	mux.HandleFunc("POST /api/v1/events/bulk", ingest.handler(bulkRoute))
-	// 메서드가 다르면 아래 "/"의 파일 서버로 넘어가므로 경로마다 따로 받는다.
-	for path, allow := range map[string]string{
-		"/api/v1/health":      "GET, HEAD",
-		"/api/v1/events":      "POST",
-		"/api/v1/events/bulk": "POST",
+	ingest, search := newIngester(logger, store), newSearcher(logger, events)
+	for _, route := range []struct {
+		path    string
+		methods []string
+		handler http.HandlerFunc
+	}{
+		{"/api/v1/health", []string{"GET", "HEAD"}, healthHandler(logger, map[string]Pinger{
+			"clickhouse": clickhouse,
+			"postgres":   postgres,
+		}, healthTimeout)},
+		{"/api/v1/events", []string{"POST"}, ingest.handler(singleRoute)},
+		{"/api/v1/events/bulk", []string{"POST"}, ingest.handler(bulkRoute)},
+		{"/api/v1/events/search", []string{"POST"}, search.search},
+		{"/api/v1/events/{id}", []string{"GET", "HEAD"}, search.detail},
 	} {
-		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Allow", allow)
-			writeError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "지원하지 않는 메서드입니다.", nil)
+		// 메서드를 패턴에 넣으면 맞지 않는 요청이 아래 "/"의 파일 서버로 넘어가고, {id}가 bulk와 충돌한다.
+		mux.HandleFunc(route.path, func(w http.ResponseWriter, r *http.Request) {
+			if !slices.Contains(route.methods, r.Method) {
+				w.Header().Set("Allow", strings.Join(route.methods, ", "))
+				writeError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "지원하지 않는 메서드입니다.", nil)
+				return
+			}
+			route.handler(w, r)
 		})
 	}
 	// 그 외 경로에는 임베디드 웹 UI를 제공한다.
 	mux.Handle("/", http.FileServerFS(web.Assets))
 
 	var handler http.Handler = mux
+	handler = httpserver.WithPanicLog(logger)(handler)
 	// 요청 ID를 만든 뒤 요청 로그를 남긴다.
 	handler = httpserver.WithLogging(logger)(handler)
 	handler = httpserver.WithRequestID(handler)
