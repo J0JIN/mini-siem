@@ -43,8 +43,10 @@ type Run struct {
 }
 
 // lastRunColumn은 규칙마다 (rule_id, id) 인덱스의 마지막 항목 하나만 읽는다.
+// rule_id를 등호로 비교하면 planner가 PK를 최신부터 거꾸로 읽는 계획을 고를 수 있다. 그러면 오래 실행하지 않은 규칙 하나를
+// 찾느라 이력을 모두 읽는다. 범위로 비교하고 rule_id까지 정렬하면 이 순서를 가진 인덱스만 쓸 수 있다.
 const lastRunColumn = `, (SELECT to_jsonb(run) FROM (SELECT started_at, finished_at, error_code FROM rule_runs
-	WHERE rule_id = rules.id ORDER BY id DESC LIMIT 1) run) AS last_run`
+	WHERE rule_id >= rules.id AND rule_id <= rules.id ORDER BY rule_id DESC, id DESC LIMIT 1) run) AS last_run`
 
 const ruleColumns = `id, name, description, enabled, query, window_seconds, threshold, group_by, severity,
 	cooldown_seconds, schedule_seconds, created_at, updated_at`
@@ -163,6 +165,7 @@ func (s *Store) rule(ctx context.Context, action, query string, args ...any) (Ru
 // Claim은 worker 하나가 lease 동안 맡은 규칙이다.
 type Claim struct {
 	Rule
+	DueAt      time.Time // 실행이 예정됐던 DB 시각
 	StartedAt  time.Time // 규칙을 가져온 DB 시각. 평가 구간의 끝으로 쓴다.
 	LeaseToken pgtype.UUID
 }
@@ -201,7 +204,7 @@ func (s *Store) claim(ctx context.Context, lease time.Duration, condition string
 			WHERE `+condition+` AND (lease_expires_at IS NULL OR lease_expires_at <= `+s.clock+`)
 			ORDER BY next_run_at, id LIMIT 1
 			FOR UPDATE SKIP LOCKED)
-		RETURNING `+ruleColumns+`, `+s.clock+` AS started_at, lease_token`, append([]any{lease}, args...)...)
+		RETURNING `+ruleColumns+`, next_run_at AS due_at, `+s.clock+` AS started_at, lease_token`, append([]any{lease}, args...)...)
 	claim, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByNameLax[Claim])
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Claim{}, false, nil
@@ -244,8 +247,11 @@ func (s *Store) CompleteRule(ctx context.Context, claim Claim, result Result) er
 	if err := result.validate(); err != nil {
 		return err
 	}
-	// 잠금을 기다린 뒤의 문장이 그동안 바뀐 규칙을 볼 수 있어야 한다.
-	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+	// READ COMMITTED여야 잠금을 기다린 뒤의 문장이 그동안 바뀐 규칙을 볼 수 있다.
+	// Alert를 전송하는 도중에 연결이 멈추면 서버는 트랜잭션을 실행 중으로 보아 idle_in_transaction_session_timeout을
+	// 적용하지 않는다. transaction_timeout이 없으면 규칙이 계속 잠겨 lease가 끝나도 아무도 맡지 못한다.
+	begin := pgx.TxOptions{BeginQuery: "BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL transaction_timeout = '5s'"}
+	err := pgx.BeginTxFunc(ctx, s.pool, begin, func(tx pgx.Tx) error {
 		// 잠금을 얻은 다음 문장에서 시각을 읽어야 기다리는 동안 만료된 lease를 걸러낸다.
 		if _, err := tx.Exec(ctx, "SELECT FROM rules WHERE id = $1 FOR UPDATE", parseID(claim.ID)); err != nil {
 			return err
@@ -266,13 +272,35 @@ func (s *Store) CompleteRule(ctx context.Context, claim Claim, result Result) er
 		if err := s.recordDetections(ctx, tx, rule, result.Detections); err != nil {
 			return err
 		}
-		// ponytail: 이력을 지우지 않는다. 15초 주기면 규칙마다 하루 5,760행이 쌓이므로, 부담이 되면 오래된 행을 지운다.
 		_, err = tx.Exec(ctx, "INSERT INTO rule_runs (rule_id, started_at, finished_at, error_code) VALUES ($1, $2, "+s.clock+", $3)",
 			parseID(claim.ID), claim.StartedAt, result.ErrorCode)
 		return err
 	})
 	if err != nil {
 		return fmt.Errorf("complete rule: %w", safeError(ctx, err))
+	}
+	return nil
+}
+
+// pruneBatch는 PruneRuns가 한 번에 지우는 행의 수다. 1분마다 지우면 하루 720만 행이고, 15초 규칙 하나는 하루 5,760행을 만든다.
+const pruneBatch = 5000
+
+// PruneRuns는 끝난 지 7일이 지난 실행 이력을 오래된 것부터 pruneBatch개까지 지운다. 규칙마다 마지막 실행은 남긴다.
+// 여러 worker가 동시에 불러도 서로 기다리지 않는다.
+func (s *Store) PruneRuns(ctx context.Context) error {
+	// id는 끝난 순서로 커지므로 7일이 안 된 첫 행보다 앞의 행만 지운다. 이력 전체를 읽지 않아도 된다.
+	_, err := s.pool.Exec(ctx, `
+		WITH recent AS MATERIALIZED (
+			SELECT id FROM rule_runs WHERE finished_at >= `+s.clock+` - interval '7 days' ORDER BY id LIMIT 1)
+		DELETE FROM rule_runs WHERE id = ANY(ARRAY(
+			SELECT id FROM rule_runs old
+			WHERE id < coalesce((SELECT id FROM recent), 9223372036854775807)
+				AND id <> (SELECT id FROM rule_runs WHERE rule_id >= old.rule_id AND rule_id <= old.rule_id
+					ORDER BY rule_id DESC, id DESC LIMIT 1) -- lastRunColumn과 같은 이유로 범위로 비교한다.
+			ORDER BY id LIMIT $1
+			FOR UPDATE SKIP LOCKED))`, pruneBatch)
+	if err != nil {
+		return fmt.Errorf("prune rule runs: %w", safeError(ctx, err))
 	}
 	return nil
 }

@@ -34,12 +34,16 @@ type EvaluationError struct{ Err error }
 func (e *EvaluationError) Error() string { return "evaluate rule: " + e.Err.Error() }
 func (e *EvaluationError) Unwrap() error { return e.Err }
 
-// Execute는 맡은 규칙을 평가하고 결과를 기록해 lease를 푼다. ctx가 끝나도 기록은 한다.
+// Execute는 맡은 규칙을 평가하고 결과를 기록해 lease를 푼다. ctx가 끝나거나 평가가 panic으로 끝나도 기록은 한다.
 // 평가가 실패하면 *EvaluationError를, 기록하지 못하면 CompleteRule의 오류를 반환한다.
 func Execute(ctx context.Context, logger *slog.Logger, events EventStore, rules Completer, claim metastore.Claim) (Evaluation, error) {
 	logger = logger.With("rule_id", claim.ID)
 	evalCtx, cancel := context.WithTimeout(ctx, EvaluateTimeout)
-	res, evalErr := Evaluate(evalCtx, events, claim.Rule, claim.StartedAt)
+	var res Evaluation
+	evalErr := guard(logger, func() (err error) {
+		res, err = Evaluate(evalCtx, events, claim.Rule, claim.StartedAt)
+		return err
+	})
 	cancel()
 	result := metastore.Result{Detections: res.Detections}
 	if evalErr != nil {
@@ -52,7 +56,7 @@ func Execute(ctx context.Context, logger *slog.Logger, events EventStore, rules 
 	complete := func(timeout time.Duration, result metastore.Result) error {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 		defer cancel()
-		return rules.CompleteRule(ctx, claim, result)
+		return guard(logger, func() error { return rules.CompleteRule(ctx, claim, result) })
 	}
 	err := complete(completeTimeout, result)
 	if err != nil && !errors.Is(err, metastore.ErrLeaseLost) {

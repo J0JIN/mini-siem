@@ -253,7 +253,7 @@ func TestClaimRule(t *testing.T) {
 
 	expectNoClaim(t, ctx, s.at(-time.Microsecond))
 	first := mustClaim(t, ctx, s.at(time.Second))
-	if first.Rule != created || !first.StartedAt.Equal(base.Add(time.Second)) || !first.LeaseToken.Valid {
+	if first.Rule != created || !first.DueAt.Equal(base) || !first.StartedAt.Equal(base.Add(time.Second)) || !first.LeaseToken.Valid {
 		t.Errorf("claim = %+v", first)
 	}
 	if second := mustClaim(t, ctx, s.at(time.Second)); second.ID != later.ID || second.LeaseToken == first.LeaseToken {
@@ -423,6 +423,110 @@ func TestLastRun(t *testing.T) {
 	expectErr(t, "GetRuleNow", err, ErrNotFound)
 }
 
+// 이력이 많아도 규칙마다 인덱스의 항목 하나만 읽는다. 오래 실행하지 않은 규칙이 있으면 PK를 거꾸로 읽는 계획은 이력을 모두 읽는다.
+func TestLastRunPlan(t *testing.T) {
+	s, ctx := openStore(t)
+	quiet := must[Rule](t)(s.CreateRule(ctx, spec("quiet")))
+	busy := must[Rule](t)(s.CreateRule(ctx, spec("busy")))
+	insertRuns(t, ctx, s, quiet.ID, "10 days", 1)
+	insertRuns(t, ctx, s, busy.ID, "1 day", 50_000)
+	must[pgconn.CommandTag](t)(s.pool.Exec(ctx, "ANALYZE rules, rule_runs"))
+	plan := explain(t, ctx, s, "SELECT "+ruleColumns+lastRunColumn+" FROM rules")
+	if !strings.Contains(plan, "using rule_runs_rule_id_id on rule_runs") || strings.Contains(plan, "rule_runs_pkey") || strings.Contains(plan, "Sort") {
+		t.Errorf("실행 계획:\n%s", plan)
+	}
+}
+
+func explain(t *testing.T, ctx context.Context, s *Store, query string, args ...any) string {
+	t.Helper()
+	rows, _ := s.pool.Query(ctx, "EXPLAIN (ANALYZE, BUFFERS, TIMING OFF) "+query, args...)
+	return strings.Join(must[[]string](t)(pgx.CollectRows(rows, pgx.RowTo[string])), "\n")
+}
+
+// insertRuns는 base보다 age만큼 전에 끝난 실행 n개를 넣는다.
+func insertRuns(t *testing.T, ctx context.Context, s *Store, ruleID, age string, n int) {
+	t.Helper()
+	must[pgconn.CommandTag](t)(s.pool.Exec(ctx, `INSERT INTO rule_runs (rule_id, started_at, finished_at, error_code)
+		SELECT $1, at, at, '' FROM (SELECT $2::timestamptz - $3::interval AS at), generate_series(1, $4)`, parseID(ruleID), base, age, n))
+}
+
+func TestPruneRuns(t *testing.T) {
+	s, ctx := openStore(t)
+	remaining := func(rule Rule) (ages []string) {
+		t.Helper()
+		rows, _ := s.pool.Query(ctx, "SELECT ($2 - finished_at)::text FROM rule_runs WHERE rule_id = $1 ORDER BY id", rule.ID, base)
+		return must[[]string](t)(pgx.CollectRows(rows, pgx.RowTo[string]))
+	}
+	prune := func() {
+		t.Helper()
+		if err := s.at(0).PruneRuns(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prune() // 이력이 없어도 된다.
+
+	quiet, active := must[Rule](t)(s.CreateRule(ctx, spec("quiet"))), must[Rule](t)(s.CreateRule(ctx, spec("active")))
+	for _, age := range []string{"30 days", "20 days"} {
+		insertRuns(t, ctx, s, quiet.ID, age, 1)
+	}
+	insertRuns(t, ctx, s, active.ID, "7 days 00:00:00.000001", 1)
+	prune() // 지울 때가 안 된 이력이 하나도 없는 경우
+	if q, a := remaining(quiet), remaining(active); !slices.Equal(q, []string{"20 days"}) || len(a) != 1 {
+		t.Errorf("마지막 실행만 남아야 한다: %v, %v", q, a)
+	}
+	for _, age := range []string{"7 days", "1 day"} {
+		insertRuns(t, ctx, s, active.ID, age, 1)
+	}
+	prune()
+	if got := remaining(quiet); !slices.Equal(got, []string{"20 days"}) {
+		t.Errorf("오래 실행하지 않은 규칙 = %v", got)
+	}
+	if got := remaining(active); !slices.Equal(got, []string{"7 days", "1 day"}) {
+		t.Errorf("계속 실행하는 규칙 = %v", got)
+	}
+	if got := must[Rule](t)(s.GetRule(ctx, quiet.ID)); got.LastRun == nil {
+		t.Error("마지막 실행이 지워졌다")
+	}
+}
+
+// 한 번에 pruneBatch개만 지우고, 여러 worker가 함께 지워도 기다리거나 실패하지 않고 서로 다른 행을 지운다.
+func TestPruneRunsConcurrently(t *testing.T) {
+	s, ctx := openStore(t)
+	const workers = 3
+	rule := must[Rule](t)(s.CreateRule(ctx, spec("r")))
+	insertRuns(t, ctx, s, rule.ID, "8 days", workers*pruneBatch+10)
+	insertRuns(t, ctx, s, rule.ID, "1 day", 1)
+
+	// 다른 worker가 지우는 중인 행은 건너뛴다.
+	tx := must[pgx.Tx](t)(s.pool.Begin(ctx))
+	defer tx.Rollback(ctx)
+	must[pgconn.CommandTag](t)(tx.Exec(ctx, "DELETE FROM rule_runs WHERE id IN (SELECT id FROM rule_runs ORDER BY id LIMIT 5)"))
+	if err := s.at(0).PruneRuns(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, ctx, s, "rule_runs"); n != (workers-1)*pruneBatch+11 {
+		t.Errorf("한 번 지운 뒤 %d개", n)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for range workers { // 겹친 만큼 덜 지울 수 있어 여러 번 부른다.
+				if err := s.at(0).PruneRuns(ctx); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if n := count(t, ctx, s, "rule_runs"); n != 1 {
+		t.Errorf("모두 지운 뒤 %d개", n)
+	}
+}
+
 func TestCompleteRule(t *testing.T) {
 	s, ctx := openStore(t)
 	rule := must[Rule](t)(s.at(0).CreateRule(ctx, spec("r")))
@@ -487,6 +591,14 @@ func TestFailedRunKeepsSchedule(t *testing.T) {
 	complete(due+time.Minute, mustClaim(t, ctx, s.at(due+time.Minute)), "")
 	expectNoClaim(t, ctx, s.at(2*due+time.Minute-time.Microsecond))
 	mustClaim(t, ctx, s.at(2*due+time.Minute))
+
+	// 간격이 60초보다 짧은 규칙은 실패해도 그 간격으로 다시 실행한다.
+	must[Rule](t)(s.at(0).CreateRule(ctx, spec("15초")))
+	complete(0, mustClaim(t, ctx, s.at(0)), "timeout")
+	expectNoClaim(t, ctx, s.at(15*time.Second-time.Microsecond))
+	complete(15*time.Second, mustClaim(t, ctx, s.at(15*time.Second)), "timeout")
+	expectNoClaim(t, ctx, s.at(30*time.Second-time.Microsecond))
+	mustClaim(t, ctx, s.at(30*time.Second))
 }
 
 // 마지막 단계에서 실패해도 앞의 변경이 남지 않고, 같은 lease로 다시 완료할 수 있다.
@@ -662,7 +774,7 @@ func TestClaimAfterStalledTransaction(t *testing.T) {
 	stalled := must[pgx.Tx](t)(s.pool.Begin(ctx))
 	defer stalled.Rollback(ctx)
 	// 제품에서는 database.OpenPostgres가 모든 연결에 10초로 설정한다.
-	must[pgconn.CommandTag](t)(stalled.Exec(ctx, "SET LOCAL idle_in_transaction_session_timeout = '1s'"))
+	must[pgconn.CommandTag](t)(stalled.Exec(ctx, "SET LOCAL idle_in_transaction_session_timeout = '3s'"))
 	must[pgconn.CommandTag](t)(stalled.Exec(ctx, "SELECT FROM rules WHERE id = $1 FOR UPDATE", rule.ID))
 
 	expired := s.at(lease)
@@ -684,6 +796,26 @@ func TestClaimAfterStalledTransaction(t *testing.T) {
 	}
 	if err := stalled.Commit(ctx); err == nil {
 		t.Error("멈춘 트랜잭션이 commit됐다")
+	}
+}
+
+// 문장을 보내는 도중에 멈춘 연결은 idle_in_transaction_session_timeout으로 끊기지 않는다. 결과를 기록하는 트랜잭션에는 전체 제한이 있어야 한다.
+func TestCompleteRuleLimitsTransaction(t *testing.T) {
+	s, ctx := openStore(t)
+	must[Rule](t)(s.at(0).CreateRule(ctx, spec("r")))
+	must[pgconn.CommandTag](t)(s.pool.Exec(ctx, `
+		CREATE FUNCTION check_limit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+			IF current_setting('transaction_timeout') <> '5s' THEN RAISE EXCEPTION 'no limit'; END IF;
+			RETURN NEW;
+		END $$;
+		CREATE TRIGGER check_limit BEFORE INSERT ON rule_runs FOR EACH ROW EXECUTE FUNCTION check_limit()`))
+	if err := s.at(0).CompleteRule(ctx, mustClaim(t, ctx, s.at(0)), Result{}); err != nil {
+		t.Error(err)
+	}
+	// 풀로 돌아간 연결에는 남지 않는다.
+	var limit string
+	if err := s.pool.QueryRow(ctx, "SHOW transaction_timeout").Scan(&limit); err != nil || limit != "0" {
+		t.Errorf("transaction_timeout = %q, %v", limit, err)
 	}
 }
 

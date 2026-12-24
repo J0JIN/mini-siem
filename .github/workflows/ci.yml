@@ -201,9 +201,22 @@ jobs:
           jq -e --arg id "$id" '.total == 1 and (.items | map(.id)) == [$id] and .next_cursor == null
             and ([.histogram.buckets[].count] | add) == 1 and .facets.severity == [{value: 4, count: 1}]' search.json
           curl -fsS --max-time 15 "$url/$id" | jq -e --arg id "$id" '.id == $id and .raw.source == "smoke"'
+      - name: worker 종료 확인
+        run: |
+          # 다음 단계의 수동 실행과 겹치지 않도록 멈춘다. 강제로 끝나면 종료 코드가 137이다.
+          docker compose stop worker
+          [ "$(docker compose ps -a worker --format '{{.State}} {{.ExitCode}}')" = "exited 0" ]
+          docker compose logs --no-log-prefix worker | grep -q '"msg":"worker stopped"'
+          # 기본 규칙을 실제로 실행했고, 맡은 채로 남은 규칙이 없어야 한다.
+          rows=$(docker compose exec -T postgres psql -U minisiem -d minisiem -Atc \
+            "SELECT (SELECT count(DISTINCT rule_id) FROM rule_runs WHERE error_code = ''), (SELECT count(*) FROM rules WHERE lease_token IS NOT NULL)")
+          echo "실행한 규칙|남은 lease=$rows"
+          [ "$rows" = '3|0' ]
       - name: 기본 규칙 Preview와 수동 실행 확인
         run: |
           url=http://127.0.0.1:8080/api/v1
+          query() { docker compose exec -T postgres psql -U minisiem -d minisiem -Atc "$1"; }
+          runs=$(query 'SELECT count(*) FROM rule_runs')
           for _ in $(seq 5); do
             printf '{"timestamp":"%s","source_type":"auth","source":"smoke","severity":3,"category":"authentication","action":"failure","message":"m","src_ip":"192.0.2.77"}\n' \
               "$(date -u -d '-10 seconds' +%FT%TZ)"
@@ -216,10 +229,35 @@ jobs:
           done
           curl -fsS --max-time 15 "$url/rules/$rule" | jq -e '.last_run.success'
           # Preview는 실행으로 세지 않고, 두 번 실행해도 Alert는 하나다.
-          rows=$(docker compose exec -T postgres psql -U minisiem -d minisiem -Atc \
-            'SELECT (SELECT count(*) FROM alerts), (SELECT count(*) FROM rule_runs)')
+          rows=$(query "SELECT (SELECT count(*) FROM alerts), (SELECT count(*) - $runs FROM rule_runs)")
           echo "alerts|runs=$rows"
           [ "$rows" = '1|2' ]
+      - name: worker 두 개의 탐지 확인
+        run: |
+          query() { docker compose exec -T postgres psql -U minisiem -d minisiem -Atc "$1"; }
+          docker compose up -d --wait --wait-timeout 300 --scale worker=2
+          [ "$(docker compose ps -q --status running worker | wc -l)" -eq 2 ]
+          sent=$(query 'SELECT now()')
+          for _ in $(seq 5); do
+            printf '{"timestamp":"%s","source_type":"auth","source":"smoke","severity":3,"category":"authentication","action":"failure","message":"m","src_ip":"192.0.2.88"}\n' \
+              "$(date -u -d '-5 seconds' +%FT%TZ)"
+          done | curl -fsS --max-time 15 -H 'Content-Type: application/x-ndjson' --data-binary @- http://127.0.0.1:8080/api/v1/events/bulk
+          alerts="FROM alerts WHERE group_key = 'src_ip=192.0.2.88'"
+          for _ in $(seq 40); do
+            [ "$(query "SELECT count(*) $alerts")" = 0 ] || break
+            sleep 1
+          done
+          query "SELECT 'Alert까지 ' || (created_at - timestamptz '$sent') $alerts"
+          [ "$(query "SELECT count(*) $alerts AND created_at <= timestamptz '$sent' + interval '30 seconds' AND event_count = 5")" = 1 ]
+          # 같은 규칙이 몇 번 더 실행돼도 하나여야 한다.
+          runs="FROM rule_runs WHERE error_code = '' AND rule_id = (SELECT rule_id $alerts LIMIT 1)"
+          before=$(query "SELECT count(*) $runs")
+          for _ in $(seq 90); do
+            [ "$(query "SELECT count(*) $runs")" -lt $((before + 3)) ] || break
+            sleep 1
+          done
+          [ "$(query "SELECT count(*) $runs")" -ge $((before + 3)) ]
+          [ "$(query "SELECT count(*) $alerts")" = 1 ]
       - name: 재실행 확인
         run: |
           started() { docker inspect -f '{{.State.StartedAt}}' "$(docker compose ps -aq migrate)"; }
@@ -255,8 +293,8 @@ jobs:
           docker compose stop postgres
           wait_health 503 ok unavailable
           curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:8080/
-          # DB가 꺼진 상태에서도 API가 새로 시작되어야 한다.
-          docker restart "$(docker compose ps -q api)"
+          # DB가 꺼진 상태에서도 API와 worker가 새로 시작되어야 한다.
+          docker restart "$(docker compose ps -q api)" "$(docker compose ps -q worker)"
           wait_health 503 ok unavailable
           docker compose start postgres
           wait_health 200 ok ok
@@ -269,6 +307,19 @@ jobs:
           jq -e '.details.stored == 0 and .request_id != ""' store.json
           docker compose start clickhouse
           wait_health 200 ok ok
+          # worker도 다시 시작하지 않고 규칙을 이어서 실행해야 한다.
+          query() { docker compose exec -T postgres psql -U minisiem -d minisiem -Atc "$1"; }
+          recovered=$(query 'SELECT now()')
+          for _ in $(seq 40); do
+            runs=$(query "SELECT count(*) FROM rule_runs WHERE error_code = '' AND started_at > '$recovered'")
+            [ "$runs" = 0 ] || break
+            sleep 1
+          done
+          echo "복구 뒤 성공한 실행=$runs"
+          [ "$runs" -gt 0 ]
+          docker compose logs --no-log-prefix worker > worker.log
+          grep -q 'rule claim failed' worker.log
+          if grep -E 'SELECT|category=|192\.0\.2|:5432|:9000|minisiem:' worker.log; then echo "worker 로그에 내용이 노출됨"; exit 1; fi
       - name: 비밀번호 불일치의 원인 로그 확인
         run: |
           id=$(docker compose run -d --no-deps \

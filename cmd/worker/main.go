@@ -8,7 +8,11 @@ import (
 	"os/signal"
 	"syscall"
 
+	"minisiem/internal/detection"
+	"minisiem/internal/eventstore"
+	"minisiem/internal/metastore"
 	"minisiem/internal/platform/config"
+	"minisiem/internal/platform/database"
 	"minisiem/internal/platform/logging"
 )
 
@@ -23,15 +27,24 @@ func main() {
 	logger := logging.New(cfg.LogLevel)
 	slog.SetDefault(logger)
 
-	// 현재는 규칙 스케줄러가 없어, 설정이 로드됐는지만 로그로 확인한다.
-	logger.Info("worker starting")
+	// 풀만 만들고 접속은 하지 않는다. DB가 꺼져 있어도 시작하고 접속될 때까지 다시 시도한다.
+	// 풀은 닫지 않는다. PostgreSQL이 응답하지 않으면 pgxpool의 Close가 15초까지 기다려 종료가 늦어진다.
+	clickhouse, err := database.OpenClickHouse(cfg.ClickHouseDSN)
+	if err != nil {
+		logger.Error("clickhouse setup failed", "error", err)
+		os.Exit(1)
+	}
+	postgres, err := database.OpenPostgres(context.Background(), cfg.PostgresDSN)
+	if err != nil {
+		logger.Error("postgres setup failed", "error", err)
+		os.Exit(1)
+	}
 
-	// Ctrl+C(SIGINT) 또는 SIGTERM을 받으면 ctx.Done()이 준비된다.
+	// Ctrl+C(SIGINT) 또는 SIGTERM을 받으면 ctx가 끝나고, 실행 중인 규칙의 결과를 기록한 뒤 RunWorker가 반환한다.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	// main이 끝날 때 신호 감지를 정리한다.
 	defer stop()
-	// 종료 신호가 올 때까지 대기한다.
-	<-ctx.Done()
 
-	logger.Info("worker stopping")
+	logger.Info("worker starting")
+	detection.RunWorker(ctx, logger, eventstore.New(clickhouse), metastore.New(postgres))
+	logger.Info("worker stopped")
 }
