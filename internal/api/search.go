@@ -43,6 +43,7 @@ const (
 type EventSearcher interface {
 	Search(ctx context.Context, q search.Query, scope search.Scope, page search.Page) (eventstore.SearchResult, error)
 	Event(ctx context.Context, id string, scope search.Scope) (event.Event, error)
+	Events(ctx context.Context, ids []string, scope search.Scope) ([]event.Event, error)
 	detection.EventStore // 규칙 평가도 검색과 같은 자리를 쓴다.
 }
 
@@ -138,7 +139,10 @@ func (s *searcher) search(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if encodedSize(res.Events)+encodedSize(res.Groups) > maxItemsBytes {
+	// 인코딩할 수 없는 값이 있으면 respond도 실패해 오류로 응답한다.
+	eventBytes, _ := encodedSize(res.Events)
+	groupBytes, _ := encodedSize(res.Groups)
+	if eventBytes+groupBytes > maxItemsBytes {
 		s.writeSearchError(w, r, eventstore.ErrResultTooLarge)
 		return
 	}
@@ -205,25 +209,35 @@ func (s *searcher) detail(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// reserve는 응답 하나를 메모리에 둘 자리를 얻는다. 얻으면 호출자가 응답을 다 쓴 뒤 responding에서 비운다.
-func (s *searcher) reserve(w http.ResponseWriter, r *http.Request) bool {
+// tryReserve는 응답 하나를 메모리에 둘 자리를 얻는다. 얻으면 호출자가 응답을 다 쓴 뒤 responding에서 비운다.
+func (s *searcher) tryReserve() bool {
 	select {
 	case s.responding <- struct{}{}:
 		return true
 	default:
-		writeBusy(w, r)
 		return false
 	}
 }
 
+// reserve는 자리가 없으면 429로 응답하는 tryReserve다.
+func (s *searcher) reserve(w http.ResponseWriter, r *http.Request) bool {
+	ok := s.tryReserve()
+	if !ok {
+		writeBusy(w, r)
+	}
+	return ok
+}
+
 // encodedSize는 items가 JSON에서 차지하는 크기다. 하나씩 인코딩하고 버려 메모리를 거의 쓰지 않는다.
-func encodedSize[T any](items []T) int {
+func encodedSize[T any](items []T) (int, error) {
 	var size byteCounter
 	enc := newEncoder(&size)
 	for i := range items {
-		_ = enc.Encode(&items[i]) // 여기서 실패하면 respond도 실패해 오류로 응답한다.
+		if err := enc.Encode(&items[i]); err != nil {
+			return 0, err
+		}
 	}
-	return int(size)
+	return int(size), nil
 }
 
 type byteCounter int
@@ -241,34 +255,49 @@ func (s *searcher) respond(w http.ResponseWriter, r *http.Request, body any) {
 	}
 }
 
-// acquire는 DB에서 쿼리를 실행할 자리를 얻는다. 얻으면 호출자가 쿼리가 끝난 뒤 searching에서 비운다.
-func (s *searcher) acquire(ctx context.Context, w http.ResponseWriter, r *http.Request) bool {
+// errBusy는 동시 실행 상한에 걸려 쿼리를 실행하지 않았다는 뜻이다.
+var errBusy = errors.New("too_many_requests")
+
+// slot은 DB에서 쿼리를 실행할 자리를 얻는다. 얻으면 호출자가 쿼리가 끝난 뒤 searching에서 비운다.
+func (s *searcher) slot(ctx context.Context) error {
 	select {
 	case s.searching <- struct{}{}:
-		return true
+		return nil
 	case <-time.After(slotWait):
-		writeBusy(w, r)
+		return errBusy
 	case <-ctx.Done():
-		s.writeSearchError(w, r, ctx.Err())
+		return ctx.Err()
 	}
-	return false
 }
 
-// runSearch는 자리를 얻어 read를 실행한다. 실패하면 오류로 응답하고 false를 반환한다.
+// acquire는 자리를 얻지 못하면 오류로 응답하는 slot이다.
+func (s *searcher) acquire(ctx context.Context, w http.ResponseWriter, r *http.Request) bool {
+	err := s.slot(ctx)
+	if err != nil {
+		s.writeSearchError(w, r, err)
+	}
+	return err == nil
+}
+
+// readSlot은 자리를 얻어 read를 실행한다. 자리는 read가 실제로 끝나야 비운다.
+func readSlot[T any](ctx context.Context, s *searcher, read func(context.Context) (T, error)) (T, error) {
+	if err := s.slot(ctx); err != nil {
+		var zero T
+		return zero, err
+	}
+	return await(ctx, s.logger, func() { <-s.searching }, func() (T, error) { return read(ctx) })
+}
+
+// runSearch는 요청의 제한 시간 안에서 readSlot을 실행한다. 실패하면 오류로 응답하고 false를 반환한다.
 func runSearch[T any](s *searcher, w http.ResponseWriter, r *http.Request, start time.Time, read func(context.Context) (T, error)) (T, bool) {
-	var zero T
 	_ = http.NewResponseController(w).SetWriteDeadline(start.Add(responseLimit))
 	ctx, cancel := context.WithDeadline(r.Context(), start.Add(requestTimeout))
 	defer cancel()
-	if !s.acquire(ctx, w, r) {
-		return zero, false
-	}
-	res, err := await(ctx, s.logger, func() { <-s.searching }, func() (T, error) { return read(ctx) })
+	res, err := readSlot(ctx, s, read)
 	if err != nil {
 		s.writeSearchError(w, r, err)
-		return zero, false
 	}
-	return res, true
+	return res, err == nil
 }
 
 func (s *searcher) writeSearchError(w http.ResponseWriter, r *http.Request, err error) {
@@ -277,6 +306,9 @@ func (s *searcher) writeSearchError(w http.ResponseWriter, r *http.Request, err 
 		return
 	}
 	switch {
+	case errors.Is(err, errBusy):
+		writeBusy(w, r)
+		return
 	case errors.Is(err, eventstore.ErrNotFound):
 		writeError(w, r, http.StatusNotFound, "event_not_found", "보관 중인 이벤트에서 찾지 못했습니다.", nil)
 		return
@@ -351,23 +383,38 @@ type cursorData struct {
 
 // 커서는 서명하지 않는다. 고치면 같은 검색의 다른 위치를 읽을 뿐이며, 값은 바인드되고 tenant와 기간 조건은 그대로 붙는다.
 func encodeCursor(p search.Position, key [8]byte) string {
-	c := cursorData{Version: cursorVersion, Key: key, Milli: p.Time.UnixMilli(), Skip: p.Skip}
-	_, _ = hex.Decode(c.ID[:], []byte(strings.ReplaceAll(p.ID, "-", "")))
-	var b bytes.Buffer
-	_ = binary.Write(&b, binary.BigEndian, c) // 크기가 고정된 값이라 실패하지 않는다.
-	return base64.RawURLEncoding.EncodeToString(b.Bytes())
+	return packCursor(cursorData{cursorVersion, key, p.Time.UnixMilli(), packID(p.ID), p.Skip})
 }
 
 func decodeCursor(s string, key [8]byte) (search.Position, bool) {
 	var c cursorData
+	if !unpackCursor(s, &c) || c.Version != cursorVersion || c.Key != key || c.Skip == 0 {
+		return search.Position{}, false
+	}
+	return search.Position{Time: time.UnixMilli(c.Milli).UTC(), ID: unpackID(c.ID), Skip: c.Skip}, true
+}
+
+// packCursor의 c는 크기가 고정된 구조체여야 한다.
+func packCursor(c any) string {
+	var b bytes.Buffer
+	_ = binary.Write(&b, binary.BigEndian, c)
+	return base64.RawURLEncoding.EncodeToString(b.Bytes())
+}
+
+func unpackCursor(s string, c any) bool {
 	data, err := base64.RawURLEncoding.Strict().DecodeString(s)
 	if err != nil || len(data) != binary.Size(c) {
-		return search.Position{}, false
+		return false
 	}
-	_, _ = binary.Decode(data, binary.BigEndian, &c)
-	if c.Version != cursorVersion || c.Key != key || c.Skip == 0 {
-		return search.Position{}, false
-	}
-	id := fmt.Sprintf("%x-%x-%x-%x-%x", c.ID[:4], c.ID[4:6], c.ID[6:8], c.ID[8:10], c.ID[10:])
-	return search.Position{Time: time.UnixMilli(c.Milli).UTC(), ID: id, Skip: c.Skip}, true
+	_, err = binary.Decode(data, binary.BigEndian, c)
+	return err == nil
+}
+
+func packID(id string) (packed [16]byte) {
+	_, _ = hex.Decode(packed[:], []byte(strings.ReplaceAll(id, "-", "")))
+	return packed
+}
+
+func unpackID(id [16]byte) string {
+	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
 }

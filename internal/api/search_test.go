@@ -39,6 +39,10 @@ func (f searchFunc) Event(ctx context.Context, _ string, _ search.Scope) (event.
 	return event.Event{}, f(ctx)
 }
 
+func (f searchFunc) Events(ctx context.Context, _ []string, _ search.Scope) ([]event.Event, error) {
+	return nil, f(ctx)
+}
+
 func (f searchFunc) MatchGroups(ctx context.Context, _ []search.Condition, _ *search.Field, _ search.Scope, _, _ int) ([]eventstore.MatchedGroup, error) {
 	return nil, f(ctx)
 }
