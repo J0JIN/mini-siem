@@ -42,6 +42,7 @@ func New(logger *slog.Logger, clickhouse, postgres Pinger, store EventStore, eve
 		{"/api/v1/alerts", []string{"GET", "HEAD"}, alert.list},
 		{"/api/v1/alerts/{id}", []string{"GET", "HEAD"}, alert.detail},
 		{"/api/v1/alerts/{id}/status", []string{"PATCH"}, alert.setStatus},
+		{"/api/v1/dashboard/summary", []string{"GET", "HEAD"}, alert.dashboard},
 	} {
 		// 메서드를 패턴에 넣으면 맞지 않는 요청이 아래 "/"의 파일 서버로 넘어가고, {id}가 bulk와 충돌한다.
 		mux.HandleFunc(route.path, func(w http.ResponseWriter, r *http.Request) {
