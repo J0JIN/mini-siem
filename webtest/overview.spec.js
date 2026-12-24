@@ -1,0 +1,239 @@
+const { randomUUID } = require("node:crypto");
+const { test, expect } = require("@playwright/test");
+
+// 요약은 DB 전체를 센다. 다른 파일의 테스트가 동시에 이벤트를 넣으면 건수가 달라지므로 playwright.config.js가 하나씩 실행한다.
+// 기본 탐지 규칙(severity 5, 로그인 실패, 악성코드 차단)에 걸리는 값은 쓰지 않는다.
+const run = randomUUID();
+const source = "e2e-" + run;
+const HTML = `<img src=x onerror="window.xss=1">`;
+
+function events(count, fields) {
+	const timestamp = new Date(Date.now() - 2 * 60 * 1000).toISOString();
+	return Array.from({ length: count }, () => ({ timestamp, source_type: source, source, severity: 2, message: "e2e overview", ...fields }));
+}
+
+async function send(request, list) {
+	const res = await request.post("/api/v1/events/bulk", {
+		headers: { "Content-Type": "application/x-ndjson" }, data: list.map((e) => JSON.stringify(e)).join("\n"),
+	});
+	expect(await res.json()).toMatchObject({ accepted: list.length, rejected: 0 });
+}
+
+// 규칙을 직접 실행해 Alert를 하나 만들고 규칙은 지운다. Alert를 지우는 API는 없어 CI가 DB에서 지운다.
+async function raiseAlert(request, name, ip) {
+	const created = await request.post("/api/v1/rules", { data: {
+		name, description: "", enabled: false, query: `source=${source} src_ip=${ip}`, window_seconds: 600, threshold: 5,
+		group_by: "src_ip", severity: 4, cooldown_seconds: 600, schedule_seconds: 60,
+	} });
+	expect(created.status()).toBe(201);
+	const { id } = await created.json();
+	const ran = await request.post(`/api/v1/rules/${id}/run`);
+	expect((await ran.json()).detections).toHaveLength(1);
+	expect((await request.delete(`/api/v1/rules/${id}`)).status()).toBe(204);
+}
+
+let problems;
+test.beforeEach(async ({ page }) => {
+	problems = [];
+	page.on("pageerror", (err) => problems.push(String(err)));
+	await page.clock.install(); // 시간은 그대로 흐르고, 필요할 때 앞으로 넘긴다.
+});
+test.afterEach(async ({ page }) => {
+	expect(problems).toEqual([]);
+	expect(await page.evaluate(() => window.xss)).toBeUndefined();
+});
+
+const status = (page) => page.locator("#overview-status");
+const total = (page) => page.locator("#overview-events .figures a", { hasText: "구간 전체" });
+const recent = (page) => page.locator("#overview-events .figures a", { hasText: "최근 15분" });
+const open = (page) => page.locator("#overview-alerts .figures a", { hasText: "열린 Alert" });
+const number = async (locator) => Number((await locator.innerText()).match(/([\d,]+)건/)[1].replaceAll(",", ""));
+const text = (n) => n.toLocaleString("ko-KR") + "건";
+
+async function openOverview(page, query = "") {
+	await page.goto("/#/overview" + query);
+	await expect(status(page)).toHaveText(/기준 · 30초마다 갱신$/);
+}
+
+// 갱신 주기 하나를 넘기고 새로 읽은 이벤트 요약을 돌려준다.
+async function nextRefresh(page) {
+	const summary = page.waitForResponse("**/dashboard/summary?*");
+	await page.clock.fastForward(30_000);
+	return (await (await summary).json()).events;
+}
+
+// 위에 줄이 늘어도 제자리에 있다. 페이지가 짧아 더 내릴 수 없으면 맞출 수 없다.
+async function expectSamePlace(page, locator, y) {
+	const bottom = await page.evaluate(() => scrollY + innerHeight >= document.documentElement.scrollHeight - 1);
+	if (!bottom) expect(Math.abs((await locator.boundingBox()).y - y)).toBeLessThan(2);
+}
+
+async function expectNoSideScroll(page) {
+	expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+}
+
+// 같은 DB에 여러 번 실행해도 상위 10개에 들 만큼의 건수다.
+async function enoughForTop(request) {
+	const to = new Date(Math.ceil(Date.now() / 60_000) * 60_000);
+	const params = new URLSearchParams({ from: new Date(to - 24 * 3600 * 1000).toISOString(), to: to.toISOString() });
+	const { events: { src_ip, username } } = await (await request.get("/api/v1/dashboard/summary?" + params)).json();
+	return Math.max(20, ...[src_ip, username].map((list) => (list[9]?.count ?? 0) + 1));
+}
+
+for (const [name, viewport] of [
+	["desktop", { width: 1280, height: 800 }],
+	["mobile", { width: 375, height: 812 }],
+]) {
+	const ip = "2001:db8:" + randomUUID().slice(0, 4).replace(/^0*(?=.)/, "") + "::1"; // 실행마다 다르다.
+	test.describe(name, () => {
+		test.use({ viewport });
+
+		test("이벤트와 Alert가 들어오면 화면과 상단이 스스로 갱신된다", async ({ page, request }) => {
+			const count = await enoughForTop(request);
+			await send(request, events(count, { src_ip: ip, username: `kim ${name} ${run} ${HTML}` }));
+			await page.goto("/");
+			await expect(page.locator("#app-nav a[aria-current]")).toHaveText("Overview");
+			await expect(status(page)).toHaveText(/기준 · 30초마다 갱신$/);
+			await expect(page.locator("#ingest-status")).toHaveText(/^정상 · 마지막 \d+초 전 \(기준 5분\)$/);
+			await expect(page.locator("#health-status")).toHaveText("정상");
+			await expect(page.locator("#time-range")).toHaveText(/^\d{4}-.+ ~ \d{4}-.+ \(UTC[+-]\d\d:\d\d\)$/);
+			const opened = await number(open(page));
+			const ipRow = page.locator("[data-field=src_ip] li", { hasText: ip });
+			await expect(ipRow.locator(".number")).toHaveText(count.toLocaleString("ko-KR"));
+			await expect(page.locator("[data-field=username]")).toContainText(`kim ${name} ${run} ${HTML}`);
+
+			const alert = `e2e ${name} ${run} ${HTML}`;
+			await send(request, events(7, { src_ip: ip, severity: 3 }));
+			await raiseAlert(request, alert, ip);
+			// 읽던 곳은 갱신해도 그대로다.
+			const link = ipRow.getByRole("link");
+			await link.focus();
+			await page.evaluate(() => { window.focused = document.activeElement; });
+			const { y } = await link.boundingBox();
+			const after = await nextRefresh(page);
+			// 전에 있던 이벤트는 그사이 구간을 벗어날 수 있어, 전체는 응답과 비교하고 늘어난 수는 이 테스트의 IP로 확인한다.
+			await expect(total(page)).toContainText(text(after.total));
+			await expect(recent(page)).toContainText(text(after.last_15m));
+			await expect(open(page)).toContainText(text(opened + 1));
+			await expect(page.locator("#open-alerts")).toHaveText(`열린 Alert ${text(opened + 1)}`);
+			await expect(ipRow.locator(".number")).toHaveText((count + 7).toLocaleString("ko-KR"));
+			expect(await page.evaluate(() => document.activeElement === window.focused)).toBe(true);
+			await expectSamePlace(page, link, y);
+			// focus 없이 스크롤만 해도 같다.
+			await link.blur();
+			const heading = page.getByRole("heading", { name: "source_type" });
+			await heading.evaluate((el) => el.scrollIntoView());
+			const place = await heading.boundingBox();
+			await raiseAlert(request, alert + " 2", ip);
+			await nextRefresh(page);
+			await expect(open(page)).toContainText(text(opened + 2));
+			await expectSamePlace(page, heading, place.y);
+			await expect(page.locator("#app-root img")).toHaveCount(0);
+			await expectNoSideScroll(page);
+
+			// 막대로 읽은 건수의 합이 전체와 같다.
+			const bars = page.getByRole("slider");
+			const buckets = await page.locator(".histogram-bars > div").count();
+			await bars.focus();
+			let sum = 0;
+			for (let i = 0; i < buckets; i++) {
+				sum += await number(page.locator(".histogram-readout"));
+				await page.keyboard.press("ArrowRight");
+			}
+			expect(sum).toBe(await number(total(page)));
+
+			// 최근 Alert는 상세 주소로 간다.
+			await page.locator(".recent-alerts a", { hasText: `e2e ${name} ${run}` }).first().click();
+			await expect(page).toHaveURL(/#\/alerts\?id=[0-9a-f-]{36}$/);
+			await expect(page.locator("#open-alerts")).toHaveText(`열린 Alert ${text(opened + 2)}`);
+		});
+	});
+}
+
+test("누른 값마다 Search의 건수가 같다", async ({ page, request }) => {
+	test.slow(); // 값마다 검색 화면을 다녀온다.
+	await send(request, [
+		...events(3, { src_ip: "2001:db8::21", username: `a "b" \\ | c ${run}`, severity: 4 }),
+		...events(2, { timestamp: new Date(Date.now() - 5 * 3600 * 1000).toISOString(), username: `호스트 ${run}` }),
+	]);
+	await openOverview(page);
+	const links = page.locator("#overview-events a");
+	const count = await links.count();
+	expect(count).toBeGreaterThan(10);
+	for (let i = 0; i < count; i++) {
+		const link = links.nth(i);
+		const label = await link.innerText();
+		const row = page.locator("#overview-events li", { has: page.locator("a") }).nth(i);
+		const want = (await row.locator("b, .number").innerText()).replace("건", "");
+		await link.click();
+		await expect(page.locator("#search-status"), label).toHaveText(new RegExp(`^이벤트 ${want}건`));
+		await page.goBack();
+		await expect(status(page)).toHaveText(/기준 · 30초마다 갱신$/);
+	}
+
+	// 건수가 있는 막대를 마우스와 키보드로 연다.
+	const slots = page.locator(".histogram-bars > div");
+	const filled = await slots.evaluateAll((all) => all.map((el, i) => (el.firstChild.offsetHeight ? i : -1)).filter((i) => i >= 0));
+	expect(filled.length).toBeGreaterThan(1);
+	for (const [i, how] of [[filled[0], "mouse"], [filled.at(-1), "keyboard"]]) {
+		if (how === "mouse") {
+			await slots.nth(i).hover();
+		} else {
+			await page.getByRole("slider").focus();
+			await page.keyboard.press("Home");
+			for (let k = 0; k < i; k++) await page.keyboard.press("ArrowRight");
+		}
+		const want = await number(page.locator(".histogram-readout"));
+		expect(want).toBeGreaterThan(0);
+		if (how === "mouse") await slots.nth(i).click();
+		else await page.keyboard.press("Enter");
+		await expect(page.locator("#search-status")).toHaveText(new RegExp(`^이벤트 ${want.toLocaleString("ko-KR")}건`));
+		await page.goBack();
+		await expect(status(page)).toHaveText(/기준 · 30초마다 갱신$/);
+	}
+});
+
+test("구간은 주소에 남고, 새로고침과 뒤로 가기에서 유지된다", async ({ page }) => {
+	await openOverview(page);
+	const range = page.getByLabel("구간 최근"); // 막대의 이름에도 "구간"이 있다.
+	await expect(range).toHaveValue("24h");
+	for (const value of ["1h", "30d"]) {
+		await range.selectOption(value);
+		await expect(page).toHaveURL(new RegExp(`#/overview\\?range=${value}$`));
+		await expect(status(page)).toHaveText(/기준 · 30초마다 갱신$/);
+	}
+	await page.reload();
+	await expect(range).toHaveValue("30d");
+	await expect(status(page)).toHaveText(/기준 · 30초마다 갱신$/);
+	await page.goBack();
+	await expect(range).toHaveValue("1h");
+});
+
+test("연결이 끊기면 이전 값과 그 시각을 남기고, 돌아오면 이어서 갱신한다", async ({ page, request }) => {
+	await send(request, events(1, {}));
+	await openOverview(page);
+	const before = await total(page).innerText();
+	await page.route("**/dashboard/summary?*", (route) => route.abort());
+	await page.clock.fastForward(30_000);
+	await expect(page.locator("#overview-error")).toContainText("연결 끊김");
+	await expect(page.locator("#overview-events > .note")).toContainText("의 값을 보여 줍니다");
+	await expect(total(page)).toHaveText(before);
+	await expect(page.locator("#ingest-status")).toHaveText(/^갱신 못 함 · .+에 정상/);
+	await page.unroute("**/dashboard/summary?*");
+	await page.locator("#overview-error").getByRole("button", { name: "다시 시도" }).click();
+	await expect(page.locator("#overview-error")).toBeEmpty();
+	await expect(page.locator("#ingest-status")).toHaveText(/^정상/);
+});
+
+test("브라우저의 시계가 이틀 틀려도 지금의 구간과 수집 상태를 보여 준다", async ({ page, request }) => {
+	await send(request, events(1, {}));
+	await openOverview(page);
+	const [want, status] = [await number(total(page)), await page.locator("#ingest-status").getAttribute("class")];
+	expect(want).toBeGreaterThan(0);
+	for (const days of [-2, 2]) {
+		await page.clock.setSystemTime(Date.now() + days * 24 * 3600 * 1000);
+		await page.reload();
+		await expect(total(page)).toContainText(text(want));
+		await expect(page.locator("#ingest-status")).toHaveClass(status);
+	}
+});

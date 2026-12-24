@@ -2,6 +2,11 @@
 window.MiniSIEM = { views: {} };
 
 (function () {
+	const MINUTE = 60 * 1000;
+
+	// 서버 시계 - 브라우저 시계(ms). 브라우저의 시계는 틀릴 수 있어 응답의 Date 헤더로 잰다.
+	let skew = 0;
+
 	// 서버는 요청을 받은 뒤 10초 안에 응답을 끝낸다. 이보다 길면 응답이 오지 않는 것이다.
 	const TIMEOUT_MS = 15000;
 
@@ -53,7 +58,11 @@ window.MiniSIEM = { views: {} };
 				data: body && JSON.stringify(body),
 				timeout: timeout || TIMEOUT_MS,
 			});
-			xhr.then(function (data) { resolve({ data: data, text: xhr.responseText }); },
+			xhr.then(function (data) {
+				const date = Date.parse(xhr.getResponseHeader("Date")); // 초 단위로 버린 값이다.
+				if (!isNaN(date)) skew = date + 1000 - Date.now();
+				resolve({ data: data, text: xhr.responseText, at: date || Date.now() });
+			},
 				function (failed, reason) { reject(toError(xhr, reason)); });
 			if (!signal) return;
 			if (signal.aborted) xhr.abort();
@@ -65,10 +74,25 @@ window.MiniSIEM = { views: {} };
 		return (await send(method, path, options)).data;
 	}
 
+	// 최근 span(ms)의 요약. at은 응답한 서버의 시각이다.
+	async function summary(span, signal) {
+		const used = skew;
+		const to = Math.ceil((Date.now() + used) / MINUTE) * MINUTE; // 서버도 분에 맞춘다. 먼저 맞춰야 30일을 넘지 않는다.
+		const params = new URLSearchParams({ from: new Date(to - span).toISOString(), to: new Date(to).toISOString() });
+		const { data, at } = await send("GET", "/dashboard/summary?" + params, { signal: signal });
+		// 시계가 크게 틀린 것을 이제 알았으면 엉뚱한 구간을 읽은 것이다.
+		if (Math.abs(skew - used) > MINUTE) return summary(span, signal);
+		return { data: data, at: at };
+	}
+
 	MiniSIEM.api = {
 		request: request,
 
 		health: function () { return request("GET", "/health", { timeout: 5000 }); },
+
+		now: function () { return Date.now() + skew; }, // 서버의 시각
+
+		summary: summary,
 
 		search: function (body, signal) { return request("POST", "/events/search", { body: body, signal: signal }); },
 

@@ -294,7 +294,9 @@
 			.append($("<summary>").text("분포"), Object.keys(facets).map(function (name) { return facet(name, facets[name]); }));
 		const $list = $("<div>").addClass("search-list").append(table(data));
 		if (page > 0 || data.next_cursor) $list.append(pager(page, data.next_cursor));
-		$results.append(histogramChart(histogram), $("<div>").addClass("search-columns-layout").append($facets, $list));
+		const chart = format.histogram();
+		chart.draw(histogram);
+		$results.append(chart.$el, $("<div>").addClass("search-columns-layout").append($facets, $list));
 	}
 
 	function pager(page, next) {
@@ -315,14 +317,9 @@
 		return extra === null ? null : format.addCondition(search.query, extra);
 	}
 
-	function valueText(field, value) {
-		if (value === null || value === "") return $("<i>").text("(값 없음)");
-		return field === "severity" ? format.severity(value) : $("<span>").text(format.clip(String(value)));
-	}
-
 	function facet(name, values) {
 		return $("<section>").append($("<h3>").text(name), $("<ul>").append(values.map(function (item) {
-			return $("<li>").append(valueButton(valueText(name, item.value), withCondition(name, item.value)),
+			return $("<li>").append(valueButton(format.valueText(name, item.value), withCondition(name, item.value)),
 				$("<span>").addClass("number").text(format.count(item.count)));
 		})));
 	}
@@ -337,7 +334,7 @@
 				// 그룹을 누르면 집계를 빼고 그 그룹의 이벤트를 보여 준다.
 				const extra = format.condition(field, group.key);
 				const query = extra === null ? null : format.addCondition(format.splitQuery(search.query).filter, extra);
-				return $("<tr>").append($("<td>").append(valueButton(valueText(field, group.key), query)),
+				return $("<tr>").append($("<td>").append(valueButton(format.valueText(field, group.key), query)),
 					$("<td>").addClass("number").text(format.count(group.count)));
 			});
 		} else if (items.length && !items[0].id) { // stats count
@@ -370,50 +367,6 @@
 			$button.trigger("focus"); // 상세를 닫으면 브라우저가 focus를 여기로 돌려준다.
 			openEvent(event);
 		});
-	}
-
-	// 막대를 가리키거나 화살표 키로 옮기면 그 구간의 건수를 글자로 보여 준다.
-	function histogramChart(histogram) {
-		const { buckets, interval_seconds: seconds } = histogram;
-		const max = Math.max(1, ...buckets.map(function (b) { return b.count; }));
-		const unit = seconds % 3600 === 0 ? seconds / 3600 + "시간" : seconds % 60 === 0 ? seconds / 60 + "분" : seconds + "초";
-		const idle = "구간 " + unit + " · 최대 " + format.count(max) + "건";
-		const $readout = $("<p>").addClass("histogram-readout").text(idle);
-		const $slots = buckets.map(function (b) {
-			return $("<div>").append($("<div>").css("height", b.count ? Math.max(3, b.count / max * 100) + "%" : 0));
-		});
-		let index = -1;
-
-		function label(i) {
-			const start = new Date(buckets[i].start);
-			return format.range(start, new Date(start.getTime() + seconds * 1000)) + " · " + format.count(buckets[i].count) + "건";
-		}
-		function select(i) {
-			if (index >= 0) $slots[index].removeClass("selected");
-			index = i;
-			$readout.text(i < 0 ? idle : label(i));
-			if (i < 0) return;
-			$slots[i].addClass("selected");
-			$bars.attr({ "aria-valuenow": i, "aria-valuetext": label(i) });
-		}
-		const $bars = $("<div>").addClass("histogram-bars").attr({
-			role: "slider", tabindex: 0, "aria-label": "시간별 이벤트 수, " + idle,
-			"aria-valuemin": 0, "aria-valuemax": buckets.length - 1, "aria-valuenow": 0, "aria-valuetext": label(0),
-		}).append($slots).on("mouseover", function (event) {
-			const i = $slots.findIndex(function ($slot) { return $slot[0].contains(event.target); });
-			if (i >= 0) select(i);
-		}).on("mouseleave blur", function () { select(-1); })
-			.on("focus", function () { if (index < 0) select(0); })
-			.on("keydown", function (event) {
-				const next = { ArrowLeft: index - 1, ArrowDown: index - 1, ArrowRight: index + 1, ArrowUp: index + 1,
-					Home: 0, End: buckets.length - 1 }[event.key];
-				if (next === undefined) return;
-				event.preventDefault();
-				select(Math.min(Math.max(next, 0), buckets.length - 1));
-			});
-		const ends = format.range(buckets[0].start, new Date(new Date(buckets.at(-1).start).getTime() + seconds * 1000)).split(" ~ ");
-		return $("<section>").addClass("histogram").append($readout, $bars,
-			$("<div>").addClass("histogram-axis").append(ends.map(function (end) { return $("<span>").text(end); })));
 	}
 
 	// ---- 상세 ----

@@ -2,10 +2,19 @@ QUnit.module("app.js 시작", function () {
 	QUnit.test("상태를 확인하고 기본 화면을 연다", async function (assert) {
 		// 기본 화면으로 옮기는 hashchange는 스크립트를 모두 불러온 뒤에 온다.
 		while (network.count() < 2) await new Promise(function (resolve) { setTimeout(resolve); });
-		assert.equal(location.hash, "#/search");
-		assert.equal(network.take().name, "GET /api/v1/health");
-		assert.equal(network.take().name, "POST /api/v1/events/search");
+		assert.equal(location.hash, "#/overview");
+		const health = network.take();
+		assert.equal(health.name, "GET /api/v1/health");
+		await health.reply(200, { status: "ok" });
+		const overview = network.take();
+		assert.true(overview.name.startsWith("GET /api/v1/dashboard/summary?"));
 		await visit("#/rules");
+		assert.true(overview.aborted);
+		const header = network.take(); // 상단에는 아직 값이 없으므로 다시 읽는다.
+		assert.true(header.name.startsWith("GET /api/v1/dashboard/summary?"));
+		await header.reply(503, {});
+		assert.equal($("#ingest-status").text(), "확인 못 함");
+		assert.equal($("#open-alerts").text(), "열린 Alert 확인 못 함");
 	});
 });
 
@@ -52,9 +61,9 @@ QUnit.module("app.js 탐색", function () {
 		assert.equal($("#app-nav a[aria-current]").text(), "Alerts");
 		await visit("#/constructor");
 		await hashChanged();
-		assert.equal(location.hash, "#/search");
-		assert.equal($("#app-nav a[aria-current]").text(), "Search");
-		network.take();
+		assert.equal(location.hash, "#/overview");
+		assert.equal($("#app-nav a[aria-current]").text(), "Overview");
+		await network.take().reply(503, {});
 		await visit("#/rules");
 	});
 

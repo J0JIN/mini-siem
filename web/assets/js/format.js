@@ -26,8 +26,9 @@
 		return "UTC" + (minutes < 0 ? "-" : "+") + pad(Math.floor(size / 60)) + ":" + pad(size % 60);
 	}
 
-	function range(from, to) {
-		return [from, to].map(function (at) { return time(at).replace(/\.000$/, ""); }).join(" ~ ");
+	// 시각 하나만 주면 그 시각만 쓴다.
+	function range(...times) {
+		return times.map(function (at) { return time(at).replace(/\.000$/, ""); }).join(" ~ ");
 	}
 
 	function count(n) { return Number(n).toLocaleString("ko-KR"); }
@@ -41,6 +42,22 @@
 		return $("<span>").addClass("severity severity-" + Number(n)).text(n + " " + (SEVERITIES[n] || ""));
 	}
 
+	const ALERT_STATUSES = { open: "열림", investigating: "조사 중", closed: "닫힘" };
+
+	function alertStatus(status) { return ALERT_STATUSES[status] || String(status); }
+
+	// 필드의 값을 보여 준다. 값이 없는 이벤트는 IP면 null, 나머지는 빈 문자열이다.
+	function valueText(field, value) {
+		if (value === null || value === "") return $("<i>").text("(값 없음)");
+		return field === "severity" ? severity(value) : $("<span>").text(clip(String(value)));
+	}
+
+	// 길이를 가장 큰 단위 하나로 줄인다. "42초", "3분", "5시간", "2일"
+	function duration(ms) {
+		const [unit, name] = [[86400, "일"], [3600, "시간"], [60, "분"], [1, "초"]].find(function ([size]) { return ms >= size * 1000; }) || [1, "초"];
+		return Math.floor(ms / 1000 / unit) + name;
+	}
+
 	// error는 MiniSIEM.api가 거부한 값이다. retry를 주면 다시 시도 버튼을 붙인다.
 	function errorBox(error, retry) {
 		const $box = $("<div>").addClass("error-box").append(
@@ -51,6 +68,75 @@
 	}
 
 	function link(view, params) { return "#/" + view + "?" + new URLSearchParams(params); }
+
+	// 시간별 건수의 막대. 가리키거나 화살표 키로 옮기면 그 구간의 건수를 글자로 보여 준다.
+	// $el을 화면에 넣고 draw로 그린다. 다시 그려도 focus와 고른 구간이 남는다.
+	// pick(from, to)을 주면 막대를 누르거나 Enter를 쳤을 때 그 구간의 시작과 끝을 밀리초로 넘긴다.
+	function histogram(pick) {
+		let buckets, width, idle, $slots;
+		let index = -1;
+		let tapped = false; // 터치에는 가리키기가 없어, 처음 누르면 건수를 보여 주고 다시 누르면 넘어간다.
+
+		const $readout = $("<p>").addClass("histogram-readout");
+		const $axis = $("<div>").addClass("histogram-axis");
+		const $bars = $("<div>").addClass("histogram-bars").toggleClass("pickable", !!pick).attr({ role: "slider", tabindex: 0, "aria-valuemin": 0 });
+
+		function start(i) { return new Date(buckets[i].start).getTime(); }
+		function label(i) { return range(start(i), start(i) + width) + " · " + count(buckets[i].count) + "건"; }
+		function slotAt(target) { return $slots.findIndex(function ($slot) { return $slot[0].contains(target); }); }
+
+		function show(i) {
+			if (index >= 0) $slots[index].removeClass("selected");
+			index = i;
+			$readout.text(i < 0 ? idle : label(i));
+			if (i >= 0) $slots[i].addClass("selected");
+		}
+		function describe(i) {
+			$bars.attr({ "aria-label": "시간별 이벤트 수, " + idle, "aria-valuemax": buckets.length - 1, "aria-valuenow": i, "aria-valuetext": label(i) });
+		}
+		function select(i) {
+			show(i);
+			if (i >= 0) describe(i);
+		}
+		function choose() { if (pick && index >= 0) pick(start(index), start(index) + width); }
+
+		function draw(data) {
+			const selected = index < 0 ? null : start(index);
+			const max = Math.max(...data.buckets.map(function (b) { return b.count; }));
+			const seconds = data.interval_seconds;
+			const unit = seconds % 3600 === 0 ? seconds / 3600 + "시간" : seconds % 60 === 0 ? seconds / 60 + "분" : seconds + "초";
+			idle = "구간 " + unit + " · 최대 " + count(max) + "건" + (pick ? " · 막대를 누르거나 Enter로 검색" : "");
+			buckets = data.buckets;
+			width = seconds * 1000;
+			$slots = buckets.map(function (b) {
+				return $("<div>").append($("<div>").css("height", b.count ? Math.max(3, b.count / max * 100) + "%" : 0));
+			});
+			$bars.empty().append($slots);
+			$axis.empty().append(range(start(0), start(buckets.length - 1) + width).split(" ~ ").map(function (end) { return $("<span>").text(end); }));
+			index = -1;
+			// 고른 구간이 기간에서 밀려났으면 가장 가까운 첫 구간을 고른다.
+			show(selected === null ? -1 : Math.max(0, buckets.findLastIndex(function (b, i) { return start(i) <= selected; })));
+			// focus가 있을 때 고치면 화면 낭독기가 그릴 때마다 읽는다. 다음에 키로 옮길 때 고친다.
+			if (document.activeElement !== $bars[0]) describe(Math.max(0, index));
+		}
+
+		$bars.on("mouseover", function (event) {
+			const i = slotAt(event.target);
+			if (i >= 0) select(i);
+		}).on("mouseleave blur", function () { select(-1); })
+			.on("focus", function () { if (index < 0) select(0); })
+			.on("pointerdown", function (event) { tapped = event.originalEvent.pointerType === "touch" && slotAt(event.target) !== index; })
+			.on("click", function () { if (!tapped) choose(); })
+			.on("keydown", function (event) {
+				if (event.key === "Enter") choose();
+				const next = { ArrowLeft: index - 1, ArrowDown: index - 1, ArrowRight: index + 1, ArrowUp: index + 1,
+					Home: 0, End: buckets.length - 1 }[event.key];
+				if (next === undefined) return;
+				event.preventDefault();
+				select(Math.min(Math.max(next, 0), buckets.length - 1));
+			});
+		return { $el: $("<section>").addClass("histogram").append($readout, $bars, $axis), draw: draw };
+	}
 
 	// ---- JSON 원문 ----
 	// 파싱하지 않고 토큰만 나눠, 수와 겹치는 키를 응답에 온 그대로 보여 준다. 입력은 유효한 JSON이어야 한다.
@@ -130,7 +216,7 @@
 	}
 
 	MiniSIEM.format = {
-		time, utcOffset, range, count, clip, severity, errorBox, link,
+		time, utcOffset, range, count, clip, duration, severity, alertStatus, valueText, errorBox, link, histogram,
 		prettyJSON, jsonMembers, condition, splitQuery, addCondition,
 	};
 })();

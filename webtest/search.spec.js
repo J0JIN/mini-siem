@@ -71,6 +71,8 @@ for (const [name, viewport] of Object.entries({
 		test("검색하고, 페이지를 넘기고, 상세를 열고, 값으로 조건을 더한다", async ({ page }) => {
 			await page.goto("/");
 			await expect(page.locator("#health-status")).toHaveText("정상");
+			await expect(page.locator("#app-nav a[aria-current]")).toHaveText("Overview");
+			await page.getByRole("link", { name: "Search", exact: true }).click();
 			await expect(page.locator("#app-nav a[aria-current]")).toHaveText("Search");
 			await page.getByLabel("기간").selectOption("4h");
 			await search(page, `source=${source}`);
