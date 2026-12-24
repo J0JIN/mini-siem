@@ -467,7 +467,7 @@ curl http://127.0.0.1:8080/api/v1/health
 | `minisiem_search_requests_total{result}` | counter | `/events/search` 요청 수. `result`는 [응답의 `code`](#이벤트-검색)이고 성공은 `ok`다 |
 | `minisiem_search_duration_seconds` | histogram | 검색이 자리를 기다리고 ClickHouse에서 실행된 시간. 실패, 시간 초과, 취소도 넣고 실행하지 않은 400과 429는 뺀다 |
 | `minisiem_slots_in_use{slot}`, `minisiem_slots_max{slot}` | gauge | 동시 실행 자리의 사용량과 한도. `store`(저장), `search`(검색, 상세 조회, 규칙 평가, 근거 조회, 대시보드의 쿼리), `response`(그 응답) |
-| `minisiem_slot_rejections_total{slot}` | counter | 자리가 없어 처리하지 않은 횟수 |
+| `minisiem_slot_rejections_total{slot}` | counter | 자리가 없어 처리하지 않은 횟수. 수집 본문을 읽는 자리(`/events` 32개, `/events/bulk` 8개)의 거부는 여기에 없고 `minisiem_ingest_requests_total{result="too_many_requests"}`로만 보인다 |
 | `minisiem_db_pool_connections_in_use{db}`, `minisiem_db_pool_connections_max{db}` | gauge | API의 연결 풀 사용량과 한도. `clickhouse`, `postgres` |
 | `minisiem_rule_stats_up` | gauge | PostgreSQL에서 규칙의 상태를 읽었으면 1, 못 읽었으면 0. 0이면 아래 세 지표가 없다 |
 | `minisiem_rule_runs_last_5m{result}` | gauge | 최근 5분에 끝난 규칙 실행 수. 성공은 `ok`, 나머지는 실행 이력의 `error_code`이고 `clickhouse:번호`는 `clickhouse_error`로 합친다 |
@@ -475,9 +475,9 @@ curl http://127.0.0.1:8080/api/v1/health
 | `minisiem_rule_max_delay_seconds` | gauge | 그중 가장 오래 지난 시간. 30초를 넘으면 worker가 밀렸거나 멈춘 것이다 |
 
 - `result`의 `canceled`는 클라이언트가 응답 전에 끊은 요청, `panic`은 코드의 결함으로 응답하지 못한 요청이다. 저장소 호출에서 난 panic은 응답대로 `storage_failed`, `search_failed`다. 본문을 보내다 끊으면 `incomplete_body`다.
-- 본문 전체를 거부한 요청(`malformed_request`, `too_many_events`, `body_too_large`)은 이벤트가 몇 건인지 알 수 없어 이벤트 수에 넣지 않는다.
+- 본문 전체를 거부한 요청(`malformed_request`, `too_many_events`, `body_too_large`)은 이벤트가 몇 건인지 알 수 없어 이벤트 수에 넣지 않는다. 429와, 저장할 자리를 기다리다 끝난 `storage_timeout`, `canceled`도 이벤트를 읽기 전이라 넣지 않는다.
 - counter와 자리, 연결 풀은 API 프로세스 하나의 값이고 다시 시작하면 0부터 센다. `minisiem_rule`로 시작하는 지표는 PostgreSQL에서 읽어 모든 API가 같은 값을 주므로 더하지 않는다. 규칙을 지우면 실행 이력도 지워진다. worker의 연결 풀은 나오지 않는다.
-- `summary`는 최근 5분의 값이다. `ingest_failures`는 요청은 맞지만 저장하지 못한 요청(`storage_*`, `panic`)이고 400과 429는 세지 않는다. `slow_searches`는 2초(필드 검색 p95 목표)보다 오래 걸린 검색이다. 이 둘은 1분 단위로 세어 실제 구간이 4~5분이다. 규칙의 세 값은 읽지 못하면 `null`이다.
+- `summary`는 최근 5분의 값이다. `ingest_failures`는 요청은 맞지만 저장하지 못한 요청(`storage_*`, `panic`)이고 400과 429는 세지 않는다. `slow_searches`는 2초(필드 검색 p95 목표)보다 오래 걸린 검색이다. `rule_failures`는 `ok`와 `canceled`가 아닌 실행이다. `canceled`는 worker를 종료하거나 요청을 끊은 것이라 뺀다. 앞의 두 값은 1분 단위로 세어 실제 구간이 4~5분이다. 규칙의 세 값은 읽지 못하면 `null`이다.
 - PostgreSQL을 기다리는 시간은 1초까지다. 못 읽은 원인은 API 로그의 `rule stats failed`에서 `cause`로 확인한다.
 
 ## 문서

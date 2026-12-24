@@ -49,7 +49,7 @@ var (
 
 	// 규칙의 결과는 실행 이력의 error_code다. clickhouse:번호는 clickhouse_error로 합친다.
 	ruleResults = []string{resultOK, resultCanceled, resultPanic, resultOther, "timeout", "pool_timeout", "connect", "memory_limit",
-		"clickhouse_error", "invalid_rule", "record_failed"}
+		"result_too_large", "clickhouse_error", "invalid_rule", "record_failed"}
 )
 
 const (
@@ -230,7 +230,7 @@ type healthSummary struct {
 	IngestFailures   uint64   `json:"ingest_failures"`
 	SlowSearches     uint64   `json:"slow_searches"`
 	RuleRuns         *int64   `json:"rule_runs"`
-	RuleFailures     *int64   `json:"rule_failures"`
+	RuleFailures     *int64   `json:"rule_failures"` // canceled는 배포나 사용자가 끊은 것이라 세지 않는다.
 	RuleDelaySeconds *float64 `json:"rule_delay_seconds"`
 }
 
@@ -241,7 +241,7 @@ func (m *metrics) summary(ctx context.Context) healthSummary {
 		for _, n := range stats.Runs {
 			runs += n
 		}
-		failures, delay := runs-stats.Runs[""], stats.Delay.Seconds()
+		failures, delay := runs-stats.Runs[""]-stats.Runs[resultCanceled], stats.Delay.Seconds()
 		res.RuleRuns, res.RuleFailures, res.RuleDelaySeconds = &runs, &failures, &delay
 	}
 	return res
@@ -290,7 +290,7 @@ func (m *metrics) handler(w http.ResponseWriter, r *http.Request) {
 	for _, s := range m.slots {
 		out.sample("minisiem_slots_max", "slot", s.name, float64(cap(s.slots)))
 	}
-	out.counters("minisiem_slot_rejections_total", "자리가 없어 처리하지 않은 횟수.", "slot", m.slotRejections)
+	out.counters("minisiem_slot_rejections_total", "자리가 없어 처리하지 않은 횟수. 수집 본문을 읽는 자리의 거부는 여기에 없고 minisiem_ingest_requests_total의 too_many_requests에만 있다.", "slot", m.slotRejections)
 
 	const inUse, limit = "minisiem_db_pool_connections_in_use", "minisiem_db_pool_connections_max"
 	out.family(inUse, "gauge", "이 API 프로세스의 DB 연결 풀에서 쓰고 있는 연결. 접속 중인 것을 포함한다.")

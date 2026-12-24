@@ -127,7 +127,7 @@ func (s *searcher) search(w http.ResponseWriter, r *http.Request) {
 	res, err := runSearch(s, w, r, start, func(ctx context.Context) (eventstore.SearchResult, error) {
 		return s.store.Search(ctx, q, scope, page)
 	})
-	if !errors.Is(err, errBusy) {
+	if !errors.Is(err, errBusy) && !errors.Is(err, search.ErrTimeRange) { // 둘 다 쿼리를 실행하지 않았다.
 		s.metrics.observeSearch(time.Since(began))
 	}
 	if err != nil {

@@ -258,9 +258,12 @@ jobs:
           metric() { awk -v name="$2" '$1 == name { print $2; found = 1 } END { exit !found }' "$1"; }
           scrape() { curl -fsS --max-time 5 http://127.0.0.1:8080/metrics > "$1"; }
           increased() {
-            local got=$(($(metric after.txt "$1") - $(metric before.txt "$1")))
-            echo "$1 +$got"
-            [ "$got" -eq "$2" ]
+            # 따로 대입해야 없는 지표에서 멈춘다. local이나 $(( )) 안에서는 metric의 실패가 사라진다.
+            local before after
+            before=$(metric before.txt "$1")
+            after=$(metric after.txt "$1")
+            echo "$1 +$((after - before))"
+            [ "$((after - before))" -eq "$2" ]
           }
           # 앞에서 저장한 묶음을 같은 키로 다시 보내면 2건이 중복이고 1건이 거부다.
           scrape before.txt

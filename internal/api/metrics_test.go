@@ -388,7 +388,7 @@ func TestRuleMetrics(t *testing.T) {
 
 		read = func(context.Context) error { return nil }
 		samples := scrape(t, handler)
-		want := map[string]float64{"ok": 3, "timeout": 1, "clickhouse_error": 2, "other": 1}
+		want := map[string]float64{"ok": 3, "timeout": 1, "canceled": 1, "result_too_large": 1, "clickhouse_error": 2, "other": 1}
 		for _, result := range ruleResults {
 			if got, ok := samples[`minisiem_rule_runs_last_5m{result="`+result+`"}`]; !ok || got != want[result] {
 				t.Errorf("%s = %v, %v", result, got, ok)
@@ -397,7 +397,7 @@ func TestRuleMetrics(t *testing.T) {
 		if samples["minisiem_rule_stats_up"] != 1 || samples["minisiem_rules_overdue"] != 2 || samples["minisiem_rule_max_delay_seconds"] != 1.5 {
 			t.Errorf("%v", samples)
 		}
-		if got := summaryOf(t, handler); *got.RuleRuns != 7 || *got.RuleFailures != 4 || *got.RuleDelaySeconds != 1.5 {
+		if got := summaryOf(t, handler); *got.RuleRuns != 9 || *got.RuleFailures != 5 || *got.RuleDelaySeconds != 1.5 {
 			t.Errorf("health = %+v", got)
 		}
 
@@ -623,6 +623,13 @@ func TestMetricsDatabasesDown(t *testing.T) {
 	})
 	if got[`ingest_requests{result="storage_failed"}`] != 1 || got[`ingest_events{result="unconfirmed"}`] != 1 || got[`search_requests{result="search_failed"}`] != 1 {
 		t.Errorf("%v", got)
+	}
+	// 저장소가 실행 전에 거부한 기간은 검색 시간에 넣지 않는다.
+	got = increased(t, handler, func() {
+		postSearch(handler, searchBody(fields{"from": "1800-01-01T00:00:00Z", "to": "1800-01-02T00:00:00Z"}))
+	})
+	if want := map[string]float64{`search_requests{result="invalid_time_range"}`: 1}; !maps.Equal(got, want) {
+		t.Errorf("저장할 수 없는 기간: %v", got)
 	}
 	samples := scrape(t, handler)
 	if value, ok := samples["minisiem_rule_stats_up"]; !ok || value != 0 || samples[`minisiem_db_pool_connections_max{db="postgres"}`] == 0 {
