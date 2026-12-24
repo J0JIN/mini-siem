@@ -1,0 +1,7 @@
+{
+	"private": true,
+	"devDependencies": {
+		"@playwright/test": "1.66.1",
+		"qunit": "3.0.0"
+	}
+}

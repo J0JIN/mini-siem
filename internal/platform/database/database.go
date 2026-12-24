@@ -13,6 +13,10 @@ import (
 
 const dialTimeout = 5 * time.Second
 
+// 트랜잭션 도중 프로세스가 멈추거나 네트워크가 끊기면 서버가 이 시간 뒤에 연결을 끊어 잠금을 푼다.
+// 없으면 worker가 잠근 규칙을 다른 worker가 계속 건너뛴다.
+const idleInTransactionTimeout = "10s"
+
 // 두 드라이버 모두 풀을 만들 때 접속하지 않으므로 DB가 꺼져 있어도 성공한다.
 // 파싱 오류에는 DSN 일부가 들어갈 수 있어 원인을 남기지 않는다.
 
@@ -39,6 +43,7 @@ func OpenPostgres(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 		return nil, errors.New("invalid POSTGRES_DSN")
 	}
 	cfg.ConnConfig.ConnectTimeout = dialTimeout
+	cfg.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = idleInTransactionTimeout
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, errors.New("invalid PostgreSQL pool options")

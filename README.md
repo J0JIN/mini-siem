@@ -115,6 +115,8 @@ docker compose -p <이전 이름> up -d --build --wait --remove-orphans
 | `clickhouse:516` | ClickHouse 계정 또는 비밀번호 불일치. `up`을 다시 실행해 같은 값으로 컨테이너를 만든다 |
 | `connect`, `timeout` | DB가 꺼져 있거나 응답하지 않음, 또는 DSN의 주소나 포트가 틀림. `docker compose ps -a`와 DSN을 확인한다. ClickHouse 연결 풀의 자리가 모두 사용 중일 때도 `timeout`이다 |
 
+`migrate`가 실패하면 API와 worker가 시작하지 않는다. `docker compose logs migrate`에서 어느 DB의 어느 단계인지 본다. PostgreSQL 오류의 분류는 위 표와 같다.
+
 ### API 직접 실행
 
 `go run`은 `.env`를 읽지 않으므로 환경 변수를 직접 지정한다. 아래는 Compose DB에 기본 비밀번호로 접속하는 예다. PowerShell에서는 `$env:이름 = "값"`으로 지정한다.
@@ -127,6 +129,19 @@ go run ./cmd/api
 ```
 
 기본 주소는 `127.0.0.1:8080`이고 `HTTP_ADDR`로 바꾼다.
+
+같은 환경 변수로 `go run ./cmd/migrate`를 실행하면 두 DB의 스키마를 만들고, `go test ./...`를 실행하면 DB 테스트까지 돈다. 테스트는 `minisiem_test_`로 시작하는 임시 database를 만들고 지우므로 database를 만들 권한이 필요하다. 변수가 없으면 그 DB의 테스트를 건너뛴다.
+
+### 브라우저 테스트
+
+Node.js 20 이상과 Chrome이 필요하다. 의존성은 `webtest` 폴더에만 설치하며 API 바이너리와 이미지에는 들어가지 않는다.
+
+```sh
+cd webtest
+npm ci
+npx playwright test qunit    # app.js의 QUnit 테스트. 서버가 필요 없다
+npx playwright test          # Compose가 떠 있을 때. 실제 화면까지 확인한다
+```
 
 ## 이벤트 수집
 
@@ -177,6 +192,32 @@ printf '%s\n' "$event" '{}' | curl -H 'Content-Type: application/x-ndjson' -H "I
 - 저장 실패(422, 503)의 `details`에는 저장이 확인된 건수 `stored`와 `duplicates`, `rejected`, `retry`(`yes`, `no`, `unknown`)가 있다. 503에서는 `stored`보다 많이 저장됐을 수 있다.
 - 저장은 한 번에 4개 요청까지 처리한다. 동시에 받는 요청은 저장 중인 요청을 포함해 `/events` 32개, `/events/bulk` 8개까지이며 넘으면 429다. 응답은 요청을 받은 뒤 10초 안에 온다.
 - 원인은 API 로그의 `event store failed`에서 `cause`로 확인한다. `clickhouse:241`은 메모리 부족이다. 이벤트가 커서 매번 실패하는 경우와 서버가 잠시 바쁜 경우를 구분할 수 없다. `pool_timeout`은 ClickHouse 연결 풀의 자리가 모두 사용 중이라는 뜻이다.
+
+### 샘플 이벤트 만들기
+
+`cmd/generator`는 합성 auth, network, endpoint 이벤트를 bulk API로 보낸다. 옵션이 없으면 최근 1시간에 걸친 1,000건을 로컬 API로 보낸다.
+
+```sh
+go run ./cmd/generator
+go run ./cmd/generator -count 100000 -batch 10000 -range 24h -rate 5000
+```
+
+| 옵션 | 기본값 | 설명 |
+|---|---|---|
+| `-url` | `http://127.0.0.1:8080` | API 주소 |
+| `-count` | 1000 | 보낼 이벤트 수 |
+| `-batch` | 5000 | 요청 하나의 이벤트 수(최대 10,000) |
+| `-concurrency` | 4 | 동시 요청 수(최대 4). API가 동시에 저장하는 수와 같다 |
+| `-rate` | 0 | 초당 이벤트 수. 0이면 제한하지 않는다 |
+| `-seed` | 1 | 난수의 시작값 |
+| `-end`, `-range` | 현재, `1h` | 이벤트 시각은 `end`에서 끝나는 `range` 동안 고르게 퍼진다. 시작은 30일 전보다 최근이어야 한다. 오래된 이벤트는 TTL로 지워지므로 29일(`696h`) 이하를 권한다 |
+
+- 200건마다 8건은 같은 외부 IP가 70초 동안 이어서 낸 로그인 실패다. 마지막 묶음은 `end`에 끝난다. `category=authentication`, `action=failure`이고 메시지에 `failed password`가 있다.
+- 많은 양을 짧은 `range`에 넣으면 정상 이벤트도 탐지 규칙에 걸린다. 대량 적재는 `range`를 `24h` 이상으로 잡는다.
+- `seed`, `count`, `end`, `range`가 같으면 같은 이벤트를 만든다. 실제로 쓴 값은 실행할 때 출력한다. 요청 키는 실행마다 달라서 다시 실행하면 새 이벤트로 저장된다.
+- 408, 429, 503과 연결 오류는 같은 키와 본문으로 8번까지 다시 보낸다. 그래도 실패하거나 다시 보내도 소용없는 오류면 새 요청을 멈춘다.
+- Ctrl+C를 누르면 보낸 요청의 응답만 기다린 뒤 결과를 출력한다. 한 번 더 누르면 바로 끝난다.
+- 종료 코드는 `count`건이 모두 저장된 것을 확인했을 때만 0이다. 옵션이 잘못되면 2, 나머지는 1이다. `go run`은 0이 아니면 항상 1로 끝난다.
 
 ## 문서
 

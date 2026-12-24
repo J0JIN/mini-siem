@@ -29,6 +29,25 @@ func TestOpenDoesNotConnect(t *testing.T) {
 	pool.Close()
 }
 
+func TestOpenPostgresLimitsIdleTransaction(t *testing.T) {
+	dsn := os.Getenv("POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("POSTGRES_DSN is not set")
+	}
+	pool, err := OpenPostgres(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var got string
+	if err := pool.QueryRow(t.Context(), "SHOW idle_in_transaction_session_timeout").Scan(&got); err != nil {
+		t.Fatal(ErrorKind(err))
+	}
+	if got != "10s" {
+		t.Errorf("idle_in_transaction_session_timeout = %q, want 10s", got)
+	}
+}
+
 func TestOpenHidesDSNInError(t *testing.T) {
 	const dsn = "bad://user:secret-value@db.example:port/minisiem"
 

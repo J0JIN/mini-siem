@@ -17,6 +17,35 @@ jobs:
   go:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18.4
+        env:
+          POSTGRES_PASSWORD: minisiem
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+      clickhouse:
+        # 버전과 nofile은 docker-compose.yml과 같게 둔다.
+        image: clickhouse/clickhouse-server:26.6
+        env:
+          CLICKHOUSE_USER: minisiem
+          CLICKHOUSE_PASSWORD: minisiem
+        ports:
+          - 127.0.0.1:9000:9000
+        options: >-
+          --ulimit nofile=262144:262144
+          --health-cmd "wget --spider -q http://clickhouse:8123/ping"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      CLICKHOUSE_DSN: clickhouse://minisiem:minisiem@127.0.0.1:9000/default
+      POSTGRES_DSN: postgres://postgres:minisiem@127.0.0.1:5432/postgres?sslmode=disable
     steps:
       - uses: actions/checkout@v7
         with:
@@ -35,7 +64,10 @@ jobs:
       - name: go vet
         run: go vet ./...
       - name: go test
-        run: go test -count=1 ./...
+        run: |
+          set -o pipefail
+          go test -count=1 -v ./... | tee "$RUNNER_TEMP/test.log"
+          if grep -e '--- SKIP' "$RUNNER_TEMP/test.log"; then echo "건너뛴 테스트가 있음"; exit 1; fi
       - name: go test -race
         run: go test -race -count=1 ./...
 
@@ -73,6 +105,10 @@ jobs:
           expected=$(ls migrations/clickhouse/*.sql | wc -l)
           echo "applied=$applied expected=$expected"
           [ "$applied" -eq "$expected" ]
+          applied=$(docker compose exec -T postgres psql -U minisiem -d minisiem -Atc 'SELECT count(*) FROM schema_migrations')
+          expected=$(ls migrations/postgres/*.sql | wc -l)
+          echo "postgres applied=$applied expected=$expected"
+          [ "$applied" -eq "$expected" ]
       - name: 게시 포트가 루프백뿐인지 확인
         run: |
           ports=$(docker compose ps -q | xargs docker inspect \
@@ -109,6 +145,12 @@ jobs:
           jq -e '. == {status: "ok", components: {api: "ok", clickhouse: "ok", postgres: "ok"}}' <<<"$body"
           curl -fsS --max-time 5 http://127.0.0.1:8080/ | grep -q '<title>MiniSIEM</title>'
           curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:8080/assets/js/app.js
+      - name: 브라우저 테스트
+        working-directory: webtest
+        run: |
+          npm ci
+          npx playwright install --with-deps --only-shell chromium
+          npx playwright test
       - name: 이벤트 수집과 재시도 확인
         run: |
           url=http://127.0.0.1:8080/api/v1/events
@@ -158,6 +200,9 @@ jobs:
             'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" -d minisiem -q "SELECT count() FROM schema_migrations"')
           echo "이력 행 수=$rows"
           [ "$rows" -eq "$(ls migrations/clickhouse/*.sql | wc -l)" ]
+          rows=$(docker compose exec -T postgres psql -U minisiem -d minisiem -Atc 'SELECT count(*) FROM schema_migrations')
+          echo "PostgreSQL 이력 행 수=$rows"
+          [ "$rows" -eq "$(ls migrations/postgres/*.sql | wc -l)" ]
       - name: DB 중단과 복구 확인
         run: |
           # 원하는 HTTP 코드와 ClickHouse, PostgreSQL 상태가 될 때까지 최대 30초 기다린다.
@@ -208,6 +253,14 @@ jobs:
           grep -q '"cause":"sqlstate:28P01"' wrong.log
           if grep -qE 'clickhouse:516|sqlstate' wrong.json; then echo "응답에 원인이 노출됨"; exit 1; fi
           if grep -qE 'wrong|minisiem' wrong.log; then echo "로그에 접속 정보가 노출됨"; exit 1; fi
+
+          # PostgreSQL migration만 실패해도 migrate가 실패해야 API와 worker가 시작하지 않는다.
+          if docker compose run --rm --no-deps -e POSTGRES_DSN='postgres://minisiem:wrong@postgres:5432/minisiem?sslmode=disable' \
+            migrate > migrate.log 2>&1; then echo "migrate가 성공함"; exit 1; fi
+          cat migrate.log
+          grep 'postgres migration failed' migrate.log > failed.log
+          grep -q 'sqlstate:28P01' failed.log
+          if grep -qE 'wrong|minisiem' failed.log; then echo "로그에 접속 정보가 노출됨"; exit 1; fi
       - name: migrate 실패 시 API 미시작 확인
         run: |
           # 별도 프로젝트에서 migrate만 잘못된 비밀번호를 쓴다. 호스트 포트는 게시하지 않는다.

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -41,6 +42,28 @@ func openStore(t *testing.T) (*Store, driver.Conn, context.Context) {
 		t.Fatal(err)
 	}
 	return New(conn), conn, ctx
+}
+
+// waitingStore는 서버가 async insert를 항상 wait만큼 모았다가 쓰게 하는 Store다.
+// 기본값인 적응형 대기에서는 insert가 뜸하면 서버가 기다리지 않고 바로 쓴다.
+func waitingStore(t *testing.T, ctx context.Context, conn driver.Conn, wait time.Duration) *Store {
+	t.Helper()
+	opts, err := clickhouse.ParseDSN(os.Getenv("CLICKHOUSE_DSN"))
+	if err != nil {
+		t.Fatal("invalid CLICKHOUSE_DSN")
+	}
+	if err := conn.QueryRow(ctx, "SELECT currentDatabase()").Scan(&opts.Auth.Database); err != nil {
+		t.Fatal(err)
+	}
+	// 드라이버는 연결 설정과 Insert의 쿼리 설정을 함께 보낸다.
+	opts.Settings["async_insert_use_adaptive_busy_timeout"] = 0
+	opts.Settings["async_insert_busy_timeout_max_ms"] = int(wait.Milliseconds())
+	waiting, err := clickhouse.Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { waiting.Close() })
+	return New(waiting)
 }
 
 func count(t *testing.T, ctx context.Context, conn driver.Conn, query string, args ...any) (n uint64) {
@@ -175,7 +198,8 @@ func TestInsertPartial(t *testing.T) {
 
 // 동시에 보낸 async 요청은 각자 자기 이벤트의 저장 결과를 받아야 한다.
 func TestInsertConcurrentAsync(t *testing.T) {
-	store, conn, ctx := openStore(t)
+	_, conn, ctx := openStore(t)
+	store := waitingStore(t, ctx, conn, time.Second) // 동시에 보낸 요청이 한 묶음에 들어갈 만큼 길다.
 	// bad를 정상 요청 7개와 함께 보내고, 실패한 정상 요청의 수와 bad의 오류를 반환한다.
 	insertWith := func(t *testing.T, bad []event.Event) (failed uint64, badErr error) {
 		t.Helper()
@@ -214,29 +238,22 @@ func TestInsertConcurrentAsync(t *testing.T) {
 	})
 
 	t.Run("쓰기 오류", func(t *testing.T) {
-		// 묶는 시점은 서버가 정하므로 실제로 다른 요청과 묶일 때까지 되풀이한다.
-		for range 5 {
-			bad := make([]event.Event, 101) // 한 번에 쓸 수 있는 partition은 100개라 묶은 뒤에 실패한다.
-			for i := range bad {
-				bad[i] = parse(t, `"attributes":{}`)
-				bad[i].Timestamp = bad[i].Timestamp.AddDate(0, 0, -i)
-			}
-			const grouped = `SELECT count() FROM system.asynchronous_insert_log
-				WHERE database = currentDatabase() AND status = 'FlushError' AND rows = 1 AND flush_query_id IN
-				(SELECT flush_query_id FROM system.asynchronous_insert_log WHERE database = currentDatabase() AND rows = 101)`
-			failed, err := insertWith(t, bad)
-			if err == nil || errors.Is(err, ErrRejected) {
-				t.Fatalf("실패할 요청의 err = %v", err)
-			}
-			clickhousetest.Exec(t, ctx, conn, "SYSTEM FLUSH LOGS asynchronous_insert_log")
-			if got := count(t, ctx, conn, grouped); got != failed {
-				t.Fatalf("함께 묶인 정상 요청 %d개, 오류를 받은 정상 요청 %d개", got, failed)
-			}
-			if failed > 0 {
-				return
-			}
+		bad := make([]event.Event, 101) // 한 번에 쓸 수 있는 partition은 100개라 묶은 뒤에 실패한다.
+		for i := range bad {
+			bad[i] = parse(t, `"attributes":{}`)
+			bad[i].Timestamp = bad[i].Timestamp.AddDate(0, 0, -i)
 		}
-		t.Fatal("다른 요청과 묶이지 않아 확인하지 못했다")
+		const grouped = `SELECT count() FROM system.asynchronous_insert_log
+			WHERE database = currentDatabase() AND status = 'FlushError' AND rows = 1 AND flush_query_id IN
+			(SELECT flush_query_id FROM system.asynchronous_insert_log WHERE database = currentDatabase() AND rows = 101)`
+		failed, err := insertWith(t, bad)
+		if err == nil || errors.Is(err, ErrRejected) {
+			t.Fatalf("실패할 요청의 err = %v", err)
+		}
+		clickhousetest.Exec(t, ctx, conn, "SYSTEM FLUSH LOGS asynchronous_insert_log")
+		if got := count(t, ctx, conn, grouped); got != failed || failed == 0 {
+			t.Errorf("함께 묶인 정상 요청 %d개, 오류를 받은 정상 요청 %d개", got, failed)
+		}
 	})
 }
 
@@ -254,12 +271,10 @@ func TestInsertViewFailure(t *testing.T) {
 
 // async insert의 flush를 기다리는 중에도 취소와 제한 시간에 맞춰 반환한다.
 func TestInsertStops(t *testing.T) {
-	store, conn, ctx := openStore(t)
-	if err := conn.Ping(ctx); err != nil {
-		t.Fatal(err)
-	}
-	const wait = 30 * time.Millisecond // 서버가 묶음을 기다리는 최소 시간인 50ms보다 짧다.
-	for _, want := range []error{context.DeadlineExceeded, context.Canceled} {
+	_, conn, ctx := openStore(t)
+	store := waitingStore(t, ctx, conn, 10*time.Second)
+	const wait = 500 * time.Millisecond
+	for i, want := range []error{context.DeadlineExceeded, context.Canceled} {
 		short, cancel := context.WithCancel(ctx)
 		if want == context.DeadlineExceeded {
 			short, cancel = context.WithTimeout(ctx, wait)
@@ -271,6 +286,11 @@ func TestInsertStops(t *testing.T) {
 		cancel()
 		if elapsed := time.Since(start); stored != 0 || !errors.Is(err, want) || elapsed > time.Second {
 			t.Errorf("Insert = %d, %v (%s), want %v", stored, err, elapsed, want)
+		}
+		// 취소된 요청도 서버의 대기열에는 남는다. 여기에 없으면 flush를 기다리는 중에 취소한 것이 아니다.
+		if got := count(t, ctx, conn, `SELECT sum(length(entries.query_id)) FROM system.asynchronous_inserts
+			WHERE database = currentDatabase()`); got != uint64(i+1) {
+			t.Errorf("flush를 기다리는 요청 = %d, want %d", got, i+1)
 		}
 	}
 }
