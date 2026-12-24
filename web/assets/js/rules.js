@@ -4,6 +4,7 @@
 
 	const NEW = "new";
 	const SLACK_SECONDS = 30; // 서버가 실행 간격에 더하는 여유. internal/detection의 scheduleSlack과 같다.
+	const SAVING = "저장하는 중";
 	const MAX_RESULTS = 100; // 탐지는 1,000개까지 온다.
 
 	const NAMES = {
@@ -63,6 +64,7 @@
 						<button type="submit" class="primary">저장</button>
 						<button type="button" id="rule-revert">수정 취소</button>
 						<button type="button" id="rule-delete">규칙 삭제</button>
+						<span id="rule-working" class="note" role="status"></span>
 					</div>
 				</fieldset></form>
 				<p id="rule-dirty" class="note">저장하지 않은 수정이 있습니다. 미리보기와 실행은 저장한 뒤에 할 수 있고, 켜기와 끄기는 저장된 내용에만 적용됩니다.</p>
@@ -83,8 +85,14 @@
 			<div class="actions"><button type="button" id="rule-delete-cancel" autofocus>취소</button><button type="button" id="rule-delete-confirm" class="danger">삭제</button></div>
 		</dialog>`;
 
+	// 규칙의 id마다 진행 중인 작업의 이름. PUT은 전체 교체라 읽고 쓰는 두 작업이 겹치면 이미 성공으로 알린 수정이 되돌아간다.
+	// 요청은 떠나도 계속되므로 화면을 옮겨도 남긴다.
+	const working = new Map();
+
 	let $error, $notice, $status, $list, $title, $state, $checkStatus, $result, $dialog;
 	let reading;       // 지금 주소에서 보낸 요청의 AbortController. 저장, 실행, 삭제는 취소하지 않고 결과만 버린다.
+	let viewing;       // 주소의 id. 목록이면 null이다.
+	let listedAt;      // 목록을 읽은 시각의 글. 읽는 중이거나 읽지 못했으면 비어 있다.
 	let editing;       // 편집 중인 규칙. { id, rule, base, known, shown }. 목록이거나 아직 읽지 못했으면 null이다.
 	//   rule   서버에서 마지막으로 읽은 규칙. 새 규칙이면 null이다.
 	//   base   폼을 채운 내용
@@ -140,8 +148,7 @@
 		const previous = editing && editing.id;
 		// 눌렀던 것이 사라지면 focus를 새 화면의 처음으로 옮긴다.
 		const inside = $("#app-root")[0].contains(document.activeElement);
-		reading.abort();
-		reading = new AbortController();
+		viewing = id;
 		keepDraft();
 		if ($dialog[0].open) $dialog[0].close();
 		$error.empty();
@@ -155,22 +162,94 @@
 		notice = "";
 	}
 
+	// 앞의 읽기를 취소하고 새로 읽는다.
+	function restart() {
+		reading.abort();
+		return (reading = new AbortController()).signal;
+	}
+
 	function say(text) { $notice.text(text).trigger("focus"); }
+
+	// ---- 진행 중인 작업 ----
+
+	// 같은 규칙의 다른 작업이 진행 중이면 시작하지 않고 알린다. true를 돌려줬으면 결과를 화면에 반영하기 전에 end를 부른다.
+	function begin(id, name) {
+		if (working.has(id)) {
+			$notice.text("이 규칙은 " + working.get(id) + "입니다. 끝난 뒤 다시 누르세요.");
+			return false;
+		}
+		working.set(id, name);
+		drawWorking();
+		return true;
+	}
+
+	function end(id) {
+		working.delete(id);
+		drawWorking();
+	}
+
+	// 버튼은 그대로 두고 바꿔 focus가 남는다.
+	function drawWorking() {
+		if (reading.signal.aborted) return; // 다른 화면이다.
+		$list.add($state).find(".toggle").each(function () { drawToggle($(this)); });
+		if (!editing) return;
+		const name = working.get(editing.id);
+		$("#rule-working").text(name ? name + "입니다. 끝날 때까지 저장, 켜기와 끄기, 실행, 삭제를 할 수 없습니다." : "");
+		$("#rule-form fieldset").prop("disabled", name === SAVING); // 다른 작업 중에는 입력을 계속할 수 있다.
+		$("#rule-form [type=submit], #rule-delete").prop("disabled", !!name);
+		$("#rule-preview, #rule-run").prop("disabled", !!name || dirty());
+	}
+
+	// 서버에서 새로 읽은 규칙을 지금 화면에 보여 준다. 작업을 시작한 화면이 아닐 수 있다.
+	function accept(rule) {
+		if (reading.signal.aborted) return; // 다른 화면이다.
+		if (viewing === null) {
+			if (!listedAt) return readList(); // 읽는 중인 목록은 이 규칙이 바뀌기 전의 것일 수 있다.
+			const $old = rowOf(rule.id);
+			if ($old.length) redraw($old, function ($row) { $old.replaceWith($row); }, row(rule));
+			else $list.append(row(rule));
+			drawCount();
+		} else if (viewing === rule.id) {
+			if (!editing) {
+				$error.empty();
+				return readRule(rule.id);
+			}
+			if (differs(rule, editing.rule).length) { // 앞의 결과는 다른 규칙의 것이다.
+				$checkStatus.empty();
+				$result.empty();
+			}
+			editing.rule = rule;
+			if (!dirty()) fill(rule); // 고치는 중이면 폼은 두고, 저장할 때 달라진 것을 알린다.
+			drawRule();
+		}
+	}
+
+	// $old를 $new로 바꾼다. 안에 focus가 있었으면 같은 자리의 것으로 옮기고, 다른 곳의 focus는 건드리지 않는다.
+	function redraw($old, replace, $new) {
+		const at = $old.find("a, button").index(document.activeElement);
+		replace($new);
+		if (at >= 0) $new.find("a, button").eq(at).trigger("focus");
+	}
+
+	// 실패한 요청의 오류 상자. 화면을 떠난 뒤에도 쓰므로 title에 규칙의 이름을 넣는다.
+	function problem(error, title, note) {
+		return format.errorBox({ ...error, title: title }).append(note ? $("<p>").text(note) : null);
+	}
 
 	// ---- 목록 ----
 
 	// previous는 방금까지 편집하던 규칙이다. 그 줄로 focus를 돌려준다.
 	function readList(previous) {
-		reading.abort();
-		const { signal } = reading = new AbortController();
+		const signal = restart();
+		listedAt = "";
 		$error.empty();
 		$status.text("불러오는 중…");
 		$list.attr("aria-busy", "true").prop("inert", true);
 		api.request("GET", "/rules", { signal: signal }).then(function ({ items }) {
 			if (signal.aborted) return;
 			$list.removeAttr("aria-busy").prop("inert", false).empty().append(items.map(row));
-			$status.text(!items.length ? "규칙이 없습니다. 새 규칙을 만드세요." : "규칙 " + format.count(items.length) + "개 중 " +
-				format.count(items.filter(function (rule) { return rule.enabled; }).length) + "개 켜짐 · " + format.readAt());
+			listedAt = format.readAt();
+			drawCount();
 			if (previous && document.activeElement === $status[0]) rowOf(previous).find("a").trigger("focus");
 		}, function (error) {
 			if (signal.aborted) return;
@@ -180,17 +259,20 @@
 		});
 	}
 
+	function drawCount() {
+		const rules = $list.find(".toggle").map(function () { return $(this).data("rule"); }).get();
+		const unsure = rules.filter(function (rule) { return rule.unsure; }).length;
+		$status.text(!rules.length ? "규칙이 없습니다. 새 규칙을 만드세요." : "규칙 " + format.count(rules.length) + "개 중 " +
+			format.count(rules.filter(function (rule) { return rule.enabled && !rule.unsure; }).length) + "개 켜짐" +
+			(unsure ? ", " + format.count(unsure) + "개 확인 못 함" : "") + " · " + listedAt);
+	}
+
 	function rowOf(id) { return $list.children().filter(function () { return this.dataset.id === id; }); }
 
 	function row(rule) {
 		const [state, text] = runState(rule);
 		return $("<li>").attr("data-id", rule.id).append(
-			toggleButton(rule, function (saved, message) {
-				const $row = row(saved);
-				rowOf(rule.id).replaceWith($row);
-				$row.find("button").trigger("focus");
-				$notice.text(message);
-			}),
+			toggleButton(rule),
 			format.severity(rule.severity),
 			$("<div>").append($("<a>").attr("href", format.link("rules", { id: rule.id })).text(rule.name), $("<small>").text(summary(rule))),
 			$("<span>").addClass("state state-" + state).text(text));
@@ -203,6 +285,7 @@
 
 	// 마지막 실행이 지금도 규칙이 잘 돌고 있다는 뜻인지 판단한다. [상단과 같은 상태 이름, 글]을 돌려준다.
 	function runState(rule) {
+		if (rule.unsure) return ["unknown", "켜졌는지 확인하지 못함"];
 		const run = rule.last_run;
 		const last = !run ? "실행한 적 없음" :
 			(run.success ? "성공" : "실패: " + (ERROR_CODES[run.error_code] || run.error_code)) + " · " + format.time(run.finished_at).slice(0, 19);
@@ -219,46 +302,64 @@
 
 	// ---- 켜고 끄기 ----
 
-	// show(규칙, 알림)는 서버에 저장된 규칙을 화면에 다시 그린다.
-	function toggleButton(rule, show) {
-		return $("<button>").attr({ type: "button", role: "switch", "aria-checked": rule.enabled, "aria-label": rule.name + " 사용" }).addClass("toggle")
-			.append($("<span>").addClass("state state-" + (rule.enabled ? "ok" : "unknown")).text(rule.enabled ? "켜짐" : "꺼짐"))
-			.on("click", function () { toggle(rule, $(this), show); });
+	function toggleButton(rule) {
+		return drawToggle($("<button>").attr({ type: "button", role: "switch" }).addClass("toggle").data("rule", rule)
+			.append($("<span>")).on("click", function () { toggle(rule); }));
+	}
+
+	function drawToggle($button) {
+		const rule = $button.data("rule"), name = working.get(rule.id);
+		const on = rule.enabled && !rule.unsure;
+		$button.attr({ "aria-checked": on, "aria-disabled": name ? "true" : null, "aria-label": rule.name + " 사용" + (name ? " (" + name + ")" : rule.unsure ? " (확인 못 함)" : "") });
+		$button.children().attr("class", "state state-" + (on ? "ok" : "unknown")).text(name ? name + "…" : rule.unsure ? "확인 못 함" : on ? "켜짐" : "꺼짐");
+		return $button;
 	}
 
 	// PUT은 전체 교체라 지금 저장된 내용을 다시 읽어 enabled만 바꾼다.
-	async function toggle(rule, $button, show) {
-		if ($button.attr("aria-busy")) return;
-		const verb = rule.enabled ? "껐" : "켰";
-		$button.attr("aria-busy", "true").children().text(rule.enabled ? "끄는 중…" : "켜는 중…");
+	async function toggle(rule) {
+		const want = !rule.enabled, quoted = "'" + rule.name + "' 규칙";
+		if (!begin(rule.id, want ? "켜는 중" : "끄는 중")) return;
 		$error.empty();
 		$notice.empty();
 		const { signal } = reading;
-		let saved, message = "'" + rule.name + "' 규칙을 " + verb + "습니다.";
+		let saved, message = quoted + "을 " + (want ? "켰" : "껐") + "습니다.", $box, sent = false;
 		try {
 			saved = await api.request("GET", path(rule.id));
 			if (differs(saved, rule).length) {
-				message = "다른 곳에서 '" + rule.name + "' 규칙을 고쳤습니다. 켜거나 끄지 않고 지금 내용을 다시 읽었습니다. 확인한 뒤 다시 누르세요.";
-			} else if (saved.enabled === rule.enabled) {
-				saved = await api.request("PUT", path(rule.id), { body: { ...spec(saved), enabled: !rule.enabled } });
+				message = "다른 곳에서 " + quoted + "을 고쳤습니다. 켜거나 끄지 않고 지금 내용을 다시 읽었습니다. 확인한 뒤 다시 누르세요.";
+				if (signal.aborted) $box = problem({ message: message }, quoted + "을 켜거나 끄지 않음");
+			} else if (saved.enabled !== want) {
+				sent = true;
+				saved = await api.request("PUT", path(rule.id), { body: { ...spec(saved), enabled: want } });
 			}
 		} catch (error) {
-			if (signal.aborted) return;
-			show(rule, "");
-			$error.empty().append(format.errorBox({ ...error, title: "'" + rule.name + "' 규칙을 켜거나 끄지 못함" }));
-			return;
+			if (sent && error.unsure) { // 반영됐을 수 있다. 서버의 지금 상태를 보여 준다.
+				const now = await api.request("GET", path(rule.id)).catch(function () { return null; });
+				if (!now || now.enabled !== want) {
+					$box = problem(error, quoted + "을 " + (want ? "켜" : "끄") + "라는 요청의 결과를 받지 못함", now ?
+						"다시 읽어 보니 지금은 " + (now.enabled ? "켜져" : "꺼져") + " 있습니다." :
+						"규칙을 다시 읽지도 못해 " + (want ? "켜" : "꺼") + "졌는지 알 수 없습니다. 잠시 뒤 다시 읽어 확인하세요.");
+				}
+				saved = now || { ...saved, unsure: true };
+			} else {
+				$box = problem(error, quoted + "을 켜거나 끄지 못함");
+			}
 		}
-		if (!signal.aborted) show(saved, message);
+		end(rule.id);
+		if (saved) accept(saved);
+		if ($box) signal.aborted ? MiniSIEM.report($box) : $error.empty().append($box);
+		else if (!signal.aborted) $notice.text(message);
 	}
 
 	// ---- 편집 ----
 
 	function readRule(id) {
-		const { signal } = reading;
+		const signal = restart();
 		$title.text(id === NEW ? "새 규칙" : "규칙");
 		$("#rule-body").prop("hidden", true);
 		if (id === NEW) return edit(id, null);
 		$state.empty();
+		$("#rule-loading").remove();
 		const $wait = $("<p>").attr({ id: "rule-loading", role: "status" }).text("규칙을 불러오는 중…").insertAfter($title);
 		api.request("GET", path(id), { signal: signal }).then(function (rule) {
 			if (!signal.aborted) edit(id, rule);
@@ -333,7 +434,7 @@
 		$("#rule-cooldown_seconds-hint").text(same(cooldown) + "같은 그룹의 Alert를 이 시간 동안 새로 만들지 않습니다. 평가 구간(" + seconds(span) + ") 이상, 30일(2,592,000초) 이하");
 		$("#rule-revert").prop("hidden", !changed);
 		$("#rule-dirty").prop("hidden", !changed || !editing.rule);
-		$("#rule-preview, #rule-run").prop("disabled", changed);
+		drawWorking();
 	}
 
 	// 폼 밖의, 저장된 규칙의 상태
@@ -343,25 +444,12 @@
 			$state.empty().append($("<p>").addClass("note").text("새 규칙은 꺼진 상태로 저장됩니다. 저장한 뒤 미리보기로 확인하고 켜세요."));
 			return;
 		}
-		const focused = $state[0].contains(document.activeElement);
 		const [state, text] = runState(rule);
 		$title.text(rule.name);
-		$state.empty().append($("<div>").addClass("actions").append(
-			toggleButton(rule, function (saved, message) {
-				accept(saved);
-				$state.find("button").trigger("focus");
-				$notice.text(message);
-			}),
+		redraw($state, function ($new) { $state.empty().append($new); }, $("<div>").addClass("actions").append(
+			toggleButton(rule),
 			$("<span>").addClass("state state-" + state).text(text),
 			$("<a>").attr("href", format.link("alerts", { rule_id: rule.id })).text("이 규칙의 Alert")));
-		if (focused) $state.find("button").trigger("focus");
-	}
-
-	// 서버에서 새로 읽은 규칙을 보여 준다. 고치는 중이면 폼은 두고, 저장할 때 달라진 것을 알린다.
-	function accept(rule) {
-		editing.rule = rule;
-		if (!dirty()) fill(rule);
-		drawRule();
 	}
 
 	// ---- 저장 ----
@@ -376,34 +464,36 @@
 
 	async function save() {
 		const { id, known } = editing;
-		const { signal } = reading;
 		const mine = typed();
-		const $fields = $("#rule-form fieldset");
+		if (!begin(id, SAVING)) return;
 		clearProblems();
 		say("저장하는 중…");
-		$fields.prop("disabled", true);
-		let saved, theirs = [], failed;
+		let saved, theirs = [], failed, sent = false;
 		try {
 			if (id === NEW) {
+				sent = true;
 				saved = await api.request("POST", "/rules", { body: { ...mine, enabled: false } });
 			} else {
 				// PUT은 전체 교체이고 서버는 겹친 수정을 막지 않는다. 바로 앞에서 다시 읽어 확인한다. 그 사이의 짧은 틈은 남는다.
 				saved = await api.request("GET", path(id));
 				theirs = differs(saved, known).filter(function (name) { return saved[name] !== mine[name]; });
 				if (!theirs.length && differs(saved, mine).length) {
+					sent = true;
 					saved = await api.request("PUT", path(id), { body: { ...mine, enabled: saved.enabled } });
 				}
 			}
-		} catch (error) { failed = error; }
-		if (signal.aborted) { // 떠난 뒤에 저장됐으면 되살릴 것이 없다.
-			const draft = drafts.get(id);
-			if (!failed && !theirs.length && draft && editing?.id !== id) drafts.delete(id);
+		} catch (error) { failed = { ...error, unsure: sent && error.unsure }; } // 다시 읽다가 실패했으면 보낸 것이 없다.
+		end(id);
+		// 떠났다가 이 규칙으로 돌아왔어도 폼은 잠겨 있어 보낸 내용 그대로다.
+		const here = editing && editing.id === id;
+		if (here) $notice.empty();
+		if (failed) return here ? showProblems(failed, mine) : reportSave(id, mine, failed);
+		if (theirs.length) return here ? showConflict(saved, theirs) : reportSave(id, mine, { message: "그사이 다른 곳에서 규칙을 고쳤습니다. 다시 저장하면 바뀐 값을 보여 줍니다." });
+		if (!here) { // 저장됐으니 되살릴 것이 없다.
+			drafts.delete(id);
+			accept(saved);
 			return;
 		}
-		$fields.prop("disabled", false);
-		$notice.empty();
-		if (failed) return showProblems(failed, mine);
-		if (theirs.length) return showConflict(saved, theirs);
 		if (id === NEW) {
 			editing = null;
 			drafts.delete(NEW);
@@ -417,6 +507,14 @@
 		$checkStatus.empty();
 		$result.empty(); // 고치기 전 규칙의 결과다.
 		say(saved.enabled ? "저장했습니다. 켜진 규칙이라 바로 적용됩니다." : "저장했습니다. 규칙은 꺼져 있습니다.");
+	}
+
+	// 폼을 떠난 뒤에 저장하지 못한 것을 알았다.
+	function reportSave(id, mine, error) {
+		const name = "'" + mine.name + "' " + (id === NEW ? "새 규칙" : "규칙");
+		MiniSIEM.report(problem(error, name + (error.unsure ? "이 저장됐는지 알 수 없음" : "을 저장하지 못함"),
+			(error.unsure && id === NEW ? "규칙 목록에 있는지 먼저 확인하세요. " : "") + "입력한 내용은 남아 있습니다.")
+			.append($("<a>").attr("href", format.link("rules", { id: id })).text("입력한 내용 열기")));
 	}
 
 	function showProblems(error, mine) {
@@ -440,7 +538,7 @@
 		}
 		const $box = format.errorBox(error);
 		// 응답을 받지 못했으면 만들어졌을 수 있다. 수정은 다시 저장해도 결과가 같지만 새 규칙은 하나 더 생긴다.
-		if (editing.id === NEW && !(error.status >= 400 && error.status < 500)) {
+		if (editing.id === NEW && error.unsure) {
 			$box.append($("<p>").text("규칙이 이미 만들어졌을 수 있습니다. 규칙 목록을 확인한 뒤 다시 저장하세요. 입력한 내용은 남아 있습니다."));
 		}
 		$("#rule-form-error").append($box);
@@ -471,32 +569,41 @@
 
 	async function evaluate(action) {
 		const { rule } = editing;
-		const { signal } = reading;
 		const run = action === "run";
+		if (!begin(rule.id, run ? "실행하는 중" : "미리 보는 중")) return;
+		const { signal } = reading;
 		$result.empty();
 		$checkStatus.text(run ? "실행하는 중…" : "미리 보는 중…").trigger("focus");
-		$("#rule-preview, #rule-run").prop("disabled", true);
-		let data, failed;
+		let data, failed, now = null;
 		try {
 			data = await api.request("POST", path(rule.id) + "/" + action, run ? {} : { signal: signal });
 		} catch (error) { failed = error; }
 		if (run) MiniSIEM.refresh();
-		if (signal.aborted) return;
-		drawForm();
+		// 실행이면 마지막 실행을, 둘 다 평가한 규칙이 화면의 것과 같은지 확인한다. 실행은 떠났어도 Rules의 다른 화면에 반영한다.
+		if (run ? !reading.signal.aborted : !signal.aborted && !failed) {
+			now = await api.request("GET", path(rule.id)).catch(function () { return null; });
+		}
+		end(rule.id);
+		if (now) accept(now);
+		if (signal.aborted) {
+			if (run && failed) MiniSIEM.report(problem(failed, "'" + rule.name + "' 규칙을 " + (failed.unsure ? "실행한 결과를 받지 못함" : "실행하지 못함")));
+			return;
+		}
 		if (failed) {
-			$checkStatus.text(run ? "실행하지 못했습니다." : "미리 보지 못했습니다.");
+			$checkStatus.text(!run ? "미리 보지 못했습니다." : failed.unsure ? "실행한 결과를 받지 못했습니다." : "실행하지 못했습니다.");
 			$result.append(format.errorBox(failed, function () { evaluate(action); }).attr("role", "alert"));
 		} else {
 			$checkStatus.text((run ? "실행 결과: " : "미리보기 결과: ") + (data.detections.length ? "임계치를 넘은 그룹 " +
 				format.count(data.detections.length) + "개" + (data.truncated ? " 이상" : "") : "임계치를 넘은 그룹이 없습니다."));
-			$result.append(result(rule, data, run));
+			// updated_at은 규칙을 고칠 때마다 바뀐다. 평가한 뒤에도 같으면 이 검색식으로 평가한 것이다.
+			const same = now && now.updated_at === rule.updated_at;
+			$result.append(same ? null : $("<p>").append($("<span>").addClass("state state-warning").text((now ?
+				"화면을 연 뒤 다른 곳에서 규칙이 바뀌었습니다. 지금 내용을 다시 읽었습니다." : "평가한 규칙이 화면의 규칙과 같은지 확인하지 못했습니다.") +
+				" 이 결과가 어느 검색식의 것인지 알 수 없어 검색 링크를 만들지 않았습니다.")), result(same ? rule : null, data, run));
 		}
-		if (!run) return;
-		api.request("GET", path(rule.id), { signal: signal }).then(function (now) {
-			if (!signal.aborted) accept(now);
-		}, function () { /* 실행 결과는 이미 보여 줬다. 마지막 실행 표시만 앞의 값으로 남는다. */ });
 	}
 
+	// rule은 평가한 규칙이다. 알 수 없으면 null이다.
 	function result(rule, data, run) {
 		const { detections } = data;
 		return [
@@ -506,10 +613,10 @@
 				.text("그룹이 너무 많아 건수가 많은 " + format.count(detections.length) + "개만 다뤘습니다. 나머지는 탐지에서 빠집니다. 조건을 더하거나 임계치를 올리세요.")) : null,
 			detections.length > MAX_RESULTS ? $("<p>").addClass("note").text("건수가 많은 앞 " + MAX_RESULTS + "개만 표시합니다.") : null,
 			$("<ul>").addClass("detections plain-list").append(detections.slice(0, MAX_RESULTS).map(function (found) {
-				const query = format.groupQuery(rule.query, found.group_key);
+				const query = rule && format.groupQuery(rule.query, found.group_key);
 				const name = format.clip(found.group_key || "전체");
 				return $("<li>").append(
-					query === null ? $("<span>").attr("title", "검색 조건으로 만들 수 없는 그룹").text(name) :
+					query === null ? $("<span>").attr("title", rule ? "검색 조건으로 만들 수 없는 그룹" : null).text(name) :
 						$("<a>").attr({ href: format.link("search", { q: query, from: data.from, to: data.to }), title: "이 구간에서 검색" }).text(name),
 					$("<span>").addClass("number").text(format.count(found.event_count) + "건"),
 					$("<small>").text(format.time(found.first_seen) + " ~ " + format.time(found.last_seen)));
@@ -528,25 +635,36 @@
 
 	async function remove() {
 		const { id, rule } = editing;
+		if (!begin(id, "삭제하는 중")) return;
 		const { signal } = reading;
 		$("#rule-delete-error").empty();
 		$("#rule-delete-cancel").trigger("focus");
 		$("#rule-delete-confirm").prop("disabled", true);
+		let failed;
 		try {
 			await api.request("DELETE", path(id));
 		} catch (error) {
-			if (error.status !== 404) { // 404면 다른 곳에서 이미 지웠다.
-				if (signal.aborted) return;
-				($dialog[0].open ? $("#rule-delete-error") : $error).append(format.errorBox({ ...error, title: "삭제하지 못함: " + error.title }));
-				$("#rule-delete-confirm").prop("disabled", false).trigger("focus");
-				return;
-			}
+			if (error.status !== 404) failed = error; // 404면 다른 곳에서 이미 지웠다.
+		}
+		end(id);
+		if (failed) {
+			const $box = failed.unsure ?
+				problem(failed, "'" + rule.name + "' 규칙이 삭제됐는지 알 수 없음", "다시 삭제하세요. 이미 지워졌으면 그대로 끝납니다.") :
+				problem(failed, "'" + rule.name + "' 규칙을 삭제하지 못함");
+			if (signal.aborted) return MiniSIEM.report($box);
+			($dialog[0].open ? $("#rule-delete-error") : $error).append($box);
+			$("#rule-delete-confirm").prop("disabled", false).trigger("focus");
+			return;
 		}
 		drafts.delete(id);
-		if (signal.aborted) return;
-		editing = null;
-		notice = "'" + rule.name + "' 규칙을 삭제했습니다. 이미 만든 Alert는 남아 있습니다.";
-		location.replace("#/rules");
+		if (reading.signal.aborted) return; // 다른 화면이다.
+		if (viewing === id) {
+			editing = null;
+			notice = "'" + rule.name + "' 규칙을 삭제했습니다. 이미 만든 Alert는 남아 있습니다.";
+			location.replace("#/rules");
+		} else if (viewing === null) {
+			readList();
+		}
 	}
 
 	MiniSIEM.views.rules = { open: open, update: update, close: close };

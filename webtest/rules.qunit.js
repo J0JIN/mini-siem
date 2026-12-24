@@ -6,16 +6,19 @@ QUnit.module("rules.js", function (hooks) {
 	hooks.afterEach(async function (assert) {
 		await visit("#/blank");
 		assert.equal(network.count(), 0, "확인하지 않은 요청이 없음");
+		assert.equal(reports(), "", "확인하지 않은 알림이 없음");
 	});
 
 	function ago(seconds) { return new Date(MiniSIEM.api.now() - seconds * 1000).toISOString(); }
 
 	function run(seconds, code) { return { started_at: ago(seconds + 1), finished_at: ago(seconds), success: !code, error_code: code || "" }; }
 
+	let UPDATED = ago(9000);
+	hooks.beforeEach(function () { UPDATED = ago(9000); }); // 앞의 시험이 서버 시각을 바꿨을 수 있다.
 	function rule(fields) {
 		return {
 			id: "r1", name: "규칙", description: "설명", enabled: false, query: "action=failure", window_seconds: 300, threshold: 5, group_by: "src_ip",
-			severity: 4, cooldown_seconds: 600, schedule_seconds: 15, created_at: ago(9000), updated_at: ago(9000), last_run: null, ...fields,
+			severity: 4, cooldown_seconds: 600, schedule_seconds: 15, created_at: UPDATED, updated_at: UPDATED, last_run: null, ...fields,
 		};
 	}
 
@@ -52,6 +55,14 @@ QUnit.module("rules.js", function (hooks) {
 	function text(selector) { return $(selector).text(); }
 	function type(name, value) { $("#rule-" + name).val(value).trigger("input"); }
 	function submit() { $("#rule-form").trigger("submit"); }
+	function toggleButton(id) { return $((id ? "#rules-list li[data-id=" + id + "]" : "#app-root section:not([hidden])") + " [role=switch]"); }
+
+	// 떠난 뒤에 온 실패의 알림. 읽고 닫는다.
+	function reports() {
+		const said = text("#app-reports");
+		$("#app-reports button").trigger("click");
+		return said;
+	}
 
 	// ---- 목록 ----
 
@@ -122,14 +133,116 @@ QUnit.module("rules.js", function (hooks) {
 		await put.reply(200, rule({ threshold: 1, enabled: true }));
 	});
 
-	QUnit.test("켜지 못하면 꺼진 채로 보인다", async function (assert) {
+	QUnit.test("다른 곳에서 이미 켰으면 요청을 보내지 않고 켜짐으로 보인다", async function (assert) {
 		await list(rule());
-		$("#rules-list [role=switch]").trigger("click");
+		toggleButton().trigger("click");
+		await take(GET).reply(200, rule({ enabled: true }));
+		assert.equal(network.count(), 0);
+		assert.equal(toggleButton().text(), "켜짐");
+	});
+
+	QUnit.test("켜면 켜진 규칙의 수도 바뀐다", async function (assert) {
+		await list(rule(), rule({ id: "r2", enabled: true }));
+		toggleButton("r1").trigger("click");
 		await take(GET).reply(200, rule());
-		await take(PUT).reply(503, DOWN);
-		assert.equal($("#rules-list [role=switch]").attr("aria-checked"), "false");
-		assert.equal(text("#rules-list [role=switch]"), "꺼짐");
+		await take(PUT).reply(200, rule({ enabled: true }));
+		assert.true(text("#rules-status").startsWith("규칙 2개 중 2개 켜짐 · "), text("#rules-status"));
+	});
+
+	QUnit.test.each("거부된 요청은 켜지 못했다고 알린다", {
+		"읽지 못함": [async function () { await take(GET).reply(503, DOWN); }],
+		"서버가 거부": [async function () { await take(GET).reply(200, rule()); await take(PUT).reply(400, DOWN); }],
+	}, async function (assert, [fail]) {
+		await list(rule());
+		toggleButton().trigger("click");
+		await fail();
+		assert.equal(toggleButton().text(), "꺼짐");
+		assert.equal(text("#rules-error strong"), "'규칙' 규칙을 켜거나 끄지 못함");
 		assert.true(text("#rules-error").includes(DOWN.message));
+	});
+
+	QUnit.test.each("켜는 요청의 결과를 모르면 다시 읽어 지금 상태를 보여 준다", {
+		"서버 오류": [503, DOWN],
+		"연결 끊김": [0, ""],
+	}, async function (assert, [status, reply]) {
+		await list(rule());
+		const fail = async function () {
+			toggleButton().trigger("click");
+			await take(GET).reply(200, rule());
+			await take(PUT).reply(status, reply);
+		};
+		await fail();
+		assert.equal(toggleButton().text(), "켜는 중…", "다시 읽을 때까지 풀지 않는다");
+		await take(GET).reply(200, rule());
+		assert.equal(toggleButton().text(), "꺼짐");
+		assert.equal(text("#rules-error strong"), "'규칙' 규칙을 켜라는 요청의 결과를 받지 못함");
+		assert.true(text("#rules-error").includes("지금은 꺼져 있습니다."));
+
+		await fail();
+		await take(GET).reply(200, rule({ enabled: true }));
+		assert.equal(toggleButton().text(), "켜짐");
+		assert.equal(text("#rules-notice"), "'규칙' 규칙을 켰습니다.");
+		assert.equal($("#rules-error").children().length, 0);
+	});
+
+	QUnit.test("다시 읽지도 못하면 켜짐이나 꺼짐으로 보이지 않고, 누르면 다시 확인한다", async function (assert) {
+		await list(rule());
+		toggleButton().trigger("click");
+		await take(GET).reply(200, rule());
+		await take(PUT).reply(0, "");
+		await take(GET).reply(0, "");
+		assert.equal(toggleButton().text(), "확인 못 함");
+		assert.true(toggleButton().attr("aria-label").includes("확인 못 함"));
+		assert.equal(text("#rules-list li > .state"), "켜졌는지 확인하지 못함");
+		assert.true(text("#rules-status").startsWith("규칙 1개 중 0개 켜짐, 1개 확인 못 함"));
+		assert.true(text("#rules-error").includes("켜졌는지 알 수 없습니다"));
+		toggleButton().trigger("click");
+		await take(GET).reply(200, rule({ enabled: true }));
+		assert.equal(network.count(), 0);
+		assert.equal(toggleButton().text(), "켜짐");
+	});
+
+	QUnit.test("늦게 온 켜기의 응답은 다른 곳의 focus를 빼앗지 않는다", async function (assert) {
+		await list(rule());
+		toggleButton().trigger("focus").trigger("click");
+		await take(GET).reply(200, rule());
+		$("#rules-refresh").trigger("focus");
+		await take(PUT).reply(200, rule({ enabled: true }));
+		assert.equal(document.activeElement.id, "rules-refresh");
+		toggleButton().trigger("click");
+		await take(GET).reply(200, rule({ enabled: true }));
+		$("#rules-list a").trigger("focus");
+		await take(PUT).reply(200, rule());
+		assert.equal(document.activeElement, $("#rules-list a")[0], "같은 줄의 링크에 있었으면 링크로 돌아간다");
+
+		await openRule();
+		toggleButton().trigger("focus").trigger("click");
+		await take(GET).reply(200, rule());
+		$("#rule-name").trigger("focus");
+		await take(PUT).reply(200, rule({ enabled: true }));
+		assert.equal(document.activeElement.id, "rule-name");
+		toggleButton().trigger("focus").trigger("click");
+		await take(GET).reply(200, rule({ enabled: true }));
+		await take(PUT).reply(200, rule());
+		assert.equal(document.activeElement, toggleButton()[0], "그 버튼에 있었으면 남는다");
+	});
+
+	QUnit.test("켜는 중에 새로 고쳐도 실패를 규칙 이름과 함께 알린다", async function (assert) {
+		await list(rule());
+		toggleButton().trigger("click");
+		const reading = take(GET);
+		$("#rules-refresh").trigger("click");
+		await take(LIST).reply(200, { items: [rule()] });
+		assert.equal(toggleButton().text(), "켜는 중…");
+		await reading.reply(503, DOWN);
+		assert.true(reports().includes("'규칙' 규칙을 켜거나 끄지 못함"));
+		assert.equal(toggleButton().text(), "꺼짐");
+
+		toggleButton().trigger("click");
+		const changed = take(GET);
+		await visit("#/blank");
+		await changed.reply(200, rule({ threshold: 1 }));
+		assert.true(reports().includes("'규칙' 규칙을 켜거나 끄지 않음"), "다른 곳에서 고쳐 켜지 않은 것도 알린다");
 	});
 
 	// ---- 새 규칙 ----
@@ -293,9 +406,140 @@ QUnit.module("rules.js", function (hooks) {
 		assert.false(put.aborted);
 		await put.reply(200, rule({ threshold: 7 }));
 		assert.equal(text("#rules-notice"), "", "떠난 화면의 알림은 보이지 않는다");
-		await reading.reply(200, { items: [rule({ threshold: 7 })] });
+		assert.true(reading.aborted);
+		await take(LIST).reply(200, { items: [rule({ threshold: 7 })] });
 		await openRule({ threshold: 9 });
 		assert.equal($("#rule-threshold").val(), "9");
+	});
+
+	QUnit.test("저장하는 중에 연 다른 규칙과 새 규칙의 폼은 잠기지 않는다", async function (assert) {
+		await openRule();
+		type("threshold", "7");
+		submit();
+		await take(GET).reply(200, rule());
+		const put = take(PUT);
+		await visit("#/rules?id=r2");
+		await take("GET /api/v1/rules/r2").reply(200, rule({ id: "r2" }));
+		assert.false($("#rule-form fieldset").prop("disabled"));
+		assert.false($("#rule-form [type=submit]").prop("disabled"));
+		await visit("#/rules?id=new");
+		assert.false($("#rule-form fieldset").prop("disabled"));
+		await put.reply(200, rule({ threshold: 7 }));
+		assert.equal($("#rule-threshold").val(), "5", "새 규칙의 폼은 그대로다");
+	});
+
+	QUnit.test.each("떠난 뒤에 저장하지 못한 것은 규칙 이름과 함께 알리고 입력은 남긴다", {
+		"다른 곳에서 고침": [200, rule({ threshold: 1 }), "규칙을 저장하지 못함", "다른 곳에서 규칙을 고쳤습니다"],
+		"다시 읽지 못함": [503, DOWN, "규칙을 저장하지 못함", DOWN.message],
+		"거부됨": [400, DOWN, "규칙을 저장하지 못함", DOWN.message],
+		"모름": [503, DOWN, "규칙이 저장됐는지 알 수 없음", DOWN.message, true],
+	}, async function (assert, [status, reply, title, message, sent]) {
+		await openRule();
+		type("threshold", "7");
+		submit();
+		if (sent) await take(GET).reply(200, rule());
+		const request = take(sent ? PUT : GET);
+		await visit("#/blank");
+		await request.reply(status, reply);
+		assert.true(text("#app-reports strong").startsWith("'규칙' " + title), text("#app-reports strong"));
+		assert.true(text("#app-reports").includes(message));
+		assert.equal($("#app-reports a").attr("href"), "#/rules?id=r1");
+		await visit("#/overview");
+		await takeSummary();
+		assert.notEqual(reports(), "", "화면을 옮겨도 남는다");
+		assert.equal(document.activeElement.id, "app-reports");
+		await openRule();
+		assert.equal($("#rule-threshold").val(), "7");
+		$("#rule-revert").trigger("click");
+	});
+
+	QUnit.test("저장하는 중에 떠났다가 돌아오면 잠겨 있고, 결과를 폼에 알린다", async function (assert) {
+		await openRule();
+		type("threshold", "7");
+		submit();
+		await take(GET).reply(200, rule());
+		const put = take(PUT);
+		await visit("#/blank");
+		await openRule();
+		assert.true($("#rule-form fieldset").prop("disabled"));
+		assert.equal($("#rule-threshold").val(), "7");
+		await put.reply(503, DOWN);
+		assert.false($("#rule-form fieldset").prop("disabled"));
+		assert.true(text("#rule-form-error").includes(DOWN.message));
+		submit();
+		await take(GET).reply(200, rule());
+		const again = take(PUT);
+		await visit("#/blank");
+		await openRule();
+		await again.reply(200, rule({ threshold: 7 }));
+		assert.true(text("#rules-notice").startsWith("저장했습니다."));
+		assert.true($("#rule-dirty").prop("hidden"));
+	});
+
+	QUnit.test("새 규칙을 저장하는 중에 떠났다가 와도 두 번 만들지 않는다", async function (assert) {
+		await visit("#/rules?id=new");
+		type("name", "a");
+		submit();
+		const post = take(POST);
+		await list(rule());
+		await visit("#/rules?id=new");
+		submit();
+		assert.equal(network.count(), 0);
+		await list(rule());
+		await post.reply(201, rule({ id: "r2", name: "a" }));
+		assert.equal($("#rules-list li").length, 2, "목록에 더한다");
+		await visit("#/rules?id=new");
+		assert.equal($("#rule-name").val(), "");
+		type("name", "b");
+		submit();
+		const failed = take(POST);
+		await visit("#/blank");
+		await failed.reply(0, "");
+		const said = reports();
+		assert.true(said.includes("'b' 새 규칙이 저장됐는지 알 수 없음") && said.includes("목록에 있는지 먼저 확인"), said);
+		await visit("#/rules?id=new");
+		$("#rule-revert").trigger("click");
+	});
+
+	QUnit.test("저장이 끝날 때 읽는 중이던 화면은 다시 읽는다", async function (assert) {
+		await openRule();
+		type("threshold", "7");
+		submit();
+		await take(GET).reply(200, rule());
+		let put = take(PUT);
+		await visit("#/rules");
+		const old = take(LIST);
+		await put.reply(200, rule({ threshold: 7 }));
+		assert.true(old.aborted);
+		await take(LIST).reply(200, { items: [rule({ threshold: 7 })] });
+
+		await openRule({ threshold: 7 });
+		type("threshold", "8");
+		submit();
+		await take(GET).reply(200, rule({ threshold: 7 }));
+		put = take(PUT);
+		await visit("#/blank");
+		await visit("#/rules?id=r1");
+		const stale = take(GET);
+		await put.reply(200, rule({ threshold: 8 }));
+		assert.true(stale.aborted);
+		await take(GET).reply(200, rule({ threshold: 8 }));
+		assert.equal($("#rule-threshold").val(), "8");
+		assert.equal($("#rule-loading").length, 0);
+	});
+
+	QUnit.test("저장이 끝날 때 다른 화면에 있으면 아무것도 읽지 않는다", async function (assert) {
+		await openRule();
+		type("threshold", "7");
+		submit();
+		await take(GET).reply(200, rule());
+		const put = take(PUT);
+		await visit("#/rules");
+		const reading = take(LIST);
+		await visit("#/blank");
+		assert.true(reading.aborted);
+		await put.reply(200, rule({ threshold: 7 }));
+		assert.equal(network.count(), 0);
 	});
 
 	QUnit.test("늦게 온 앞의 규칙은 다른 규칙의 폼을 덮지 않는다", async function (assert) {
@@ -315,6 +559,94 @@ QUnit.module("rules.js", function (hooks) {
 		assert.true($("#rule-body").prop("hidden"));
 	});
 
+	// ---- 겹친 변경 ----
+	// PUT은 전체 교체라, 같은 규칙을 바꾸는 요청이 겹치면 이미 성공으로 알린 수정이 되돌아간다.
+
+	QUnit.test("켜는 중에는 저장하지 않고, 끝난 뒤의 저장은 켜진 규칙에 더한다", async function (assert) {
+		await openRule();
+		toggleButton().trigger("click");
+		await take(GET).reply(200, rule());
+		const put = take(PUT);
+		type("threshold", "9");
+		submit();
+		assert.equal(network.count(), 0, "저장을 시작하지 않는다");
+		assert.true($("#rule-form [type=submit]").prop("disabled"));
+		assert.true($("#rule-delete").prop("disabled"));
+		assert.true(text("#rule-working").startsWith("켜는 중"), "이유를 알린다");
+		await put.reply(200, rule({ enabled: true }));
+		assert.equal(text("#rule-working"), "");
+		assert.equal($("#rule-threshold").val(), "9", "입력은 남는다");
+		submit();
+		await take(GET).reply(200, rule({ enabled: true }));
+		const save = take(PUT);
+		assert.deepEqual(save.body, body({ threshold: 9, enabled: true }));
+		await save.reply(200, rule({ threshold: 9, enabled: true }));
+	});
+
+	QUnit.test("저장하는 중에는 켜지 않고, 끝난 뒤에 켜면 저장한 내용으로 켠다", async function (assert) {
+		await openRule();
+		type("threshold", "9");
+		submit();
+		toggleButton().trigger("click");
+		await take(GET).reply(200, rule());
+		const put = take(PUT);
+		toggleButton().trigger("click");
+		assert.equal(network.count(), 0, "켜기를 시작하지 않는다");
+		assert.equal(text("#app-root [role=switch]"), "저장하는 중…");
+		assert.equal(toggleButton().attr("aria-disabled"), "true");
+		await put.reply(200, rule({ threshold: 9 }));
+		toggleButton().trigger("click");
+		await take(GET).reply(200, rule({ threshold: 9 }));
+		const on = take(PUT);
+		assert.deepEqual(on.body, body({ threshold: 9, enabled: true }));
+		await on.reply(200, rule({ threshold: 9, enabled: true }));
+	});
+
+	QUnit.test("저장하는 중에 목록으로 가도 그 규칙만 켤 수 없고, 끝나면 저장한 내용이 보인다", async function (assert) {
+		await openRule();
+		type("threshold", "9");
+		submit();
+		await take(GET).reply(200, rule());
+		const put = take(PUT);
+		await list(rule(), rule({ id: "r2" }));
+		toggleButton("r1").trigger("click");
+		assert.equal(network.count(), 0);
+		assert.equal(toggleButton("r1").text(), "저장하는 중…");
+		assert.true(text("#rules-notice").includes("저장하는 중"), "누르면 이유를 알린다");
+		toggleButton("r2").trigger("click");
+		await take("GET /api/v1/rules/r2").reply(200, rule({ id: "r2" }));
+		await take("PUT /api/v1/rules/r2").reply(200, rule({ id: "r2", enabled: true }));
+		await put.reply(200, rule({ threshold: 9 }));
+		assert.true($("#rules-list small").first().text().includes("9건 이상"));
+		assert.equal(toggleButton("r1").text(), "꺼짐");
+		toggleButton("r1").trigger("click");
+		await take(GET).reply(200, rule({ threshold: 9 }));
+		const on = take(PUT);
+		assert.deepEqual(on.body, body({ threshold: 9, enabled: true }));
+		await on.reply(200, rule({ threshold: 9, enabled: true }));
+	});
+
+	QUnit.test("목록에서 켜는 중에 다른 화면에 갔다가 편집으로 와도 저장하거나 지울 수 없다", async function (assert) {
+		await list(rule());
+		toggleButton().trigger("click");
+		await take(GET).reply(200, rule());
+		const put = take(PUT);
+		await visit("#/blank");
+		await openRule();
+		type("threshold", "9");
+		submit();
+		assert.equal(network.count(), 0);
+		assert.true($("#rule-delete").prop("disabled"));
+		await put.reply(200, rule({ enabled: true }));
+		assert.equal(toggleButton().attr("aria-checked"), "true", "돌아온 화면에도 반영한다");
+		assert.false($("#rule-delete").prop("disabled"));
+		submit();
+		await take(GET).reply(200, rule({ enabled: true }));
+		const save = take(PUT);
+		assert.deepEqual(save.body, body({ threshold: 9, enabled: true }));
+		await save.reply(200, rule({ threshold: 9, enabled: true }));
+	});
+
 	// ---- 미리보기와 실행 ----
 
 	function found(fields) {
@@ -328,6 +660,7 @@ QUnit.module("rules.js", function (hooks) {
 		assert.true($("#rule-run").prop("disabled"));
 		await take("POST /api/v1/rules/r1/preview").reply(200, { ...SPAN, truncated: false,
 			detections: [found(), found({ group_key: 'username="' + HTML + '"' }), found({ group_key: "username sha256:" + "0".repeat(64) })] });
+		await take(GET).reply(200, rule());
 		assert.equal(text("#rule-check-status"), "미리보기 결과: 임계치를 넘은 그룹 3개");
 		assert.true(text("#rule-result").includes("저장된 규칙으로 평가했습니다. Alert는 만들지 않았습니다."));
 		assert.equal($("#app-root img").length, 0);
@@ -352,6 +685,7 @@ QUnit.module("rules.js", function (hooks) {
 		await openRule();
 		$("#rule-preview").trigger("click");
 		await take("POST /api/v1/rules/r1/preview").reply(status, body);
+		if (status === 200) await take(GET).reply(200, rule());
 		assert.equal(text("#rule-check-status"), want);
 		assert.equal($("#rule-result .state-warning").length, warnings);
 		assert.equal($(".detections li").length, rows);
@@ -388,7 +722,85 @@ QUnit.module("rules.js", function (hooks) {
 		await takeSummary();
 	});
 
+	QUnit.test.each("평가한 검색식을 알 수 없으면 검색 링크를 만들지 않는다", {
+		"다른 곳에서 고침": [200, rule({ query: "action=blocked", updated_at: ago(1) }), "규칙이 바뀌었습니다"],
+		"다시 읽지 못함": [503, DOWN, "확인하지 못했습니다"],
+	}, async function (assert, [status, reply, want]) {
+		await openRule();
+		$("#rule-preview").trigger("click");
+		await take("POST /api/v1/rules/r1/preview").reply(200, { ...SPAN, truncated: false, detections: [found()] });
+		await take(GET).reply(status, reply);
+		assert.true(text("#rule-result .state-warning").includes(want));
+		assert.equal($(".detections li").length, 1);
+		assert.equal($(".detections a").length, 0);
+		if (status === 200) assert.equal($("#rule-query").val(), "action=blocked");
+	});
+
+	QUnit.test("미리 보거나 실행하는 중에는 입력할 수 있어도 저장과 다른 실행은 할 수 없다", async function (assert) {
+		await openRule();
+		$("#rule-preview").trigger("click");
+		const preview = take("POST /api/v1/rules/r1/preview");
+		type("threshold", "7");
+		submit();
+		toggleButton().trigger("click");
+		assert.equal(network.count(), 0);
+		await preview.reply(503, DOWN);
+		type("threshold", "5");
+		$("#rule-run").trigger("click");
+		const running = take("POST /api/v1/rules/r1/run");
+		type("threshold", "7");
+		type("threshold", "5");
+		assert.true($("#rule-preview").prop("disabled"));
+		assert.true($("#rule-run").prop("disabled"));
+		assert.true(text("#rule-working").startsWith("실행하는 중"));
+		await running.reply(200, { ...SPAN, detections: [], truncated: false });
+		await takeSummary();
+		assert.true($("#rule-run").prop("disabled"), "마지막 실행을 읽을 때까지");
+		await take(GET).reply(200, rule());
+		assert.false($("#rule-run").prop("disabled"));
+	});
+
+	QUnit.test("실행하는 중에 목록으로 가면 끝난 뒤 그 줄에 반영하고, 실패는 알린다", async function (assert) {
+		await openRule();
+		$("#rule-run").trigger("click");
+		let running = take("POST /api/v1/rules/r1/run");
+		await list(rule());
+		await running.reply(200, { ...SPAN, detections: [], truncated: false });
+		await takeSummary();
+		await take(GET).reply(200, rule({ last_run: run(1) }));
+		assert.true(text("#rules-list li > .state").includes("마지막 실행 성공"));
+
+		await openRule();
+		$("#rule-run").trigger("click");
+		running = take("POST /api/v1/rules/r1/run");
+		await visit("#/blank");
+		await running.reply(503, DOWN);
+		await takeSummary();
+		assert.true(reports().includes("'규칙' 규칙을 실행한 결과를 받지 못함"));
+	});
+
 	// ---- 삭제 ----
+
+	QUnit.test("삭제하는 중에 목록으로 가면 켤 수 없고, 끝나면 목록을 다시 읽는다", async function (assert) {
+		await openRule();
+		const start = function () {
+			$("#rule-delete").trigger("click");
+			$("#rule-delete-confirm").trigger("click");
+			return take("DELETE /api/v1/rules/r1");
+		};
+		let request = start();
+		await list(rule());
+		toggleButton().trigger("click");
+		assert.equal(network.count(), 0);
+		await request.reply(409, DOWN);
+		assert.true(reports().includes("'규칙' 규칙을 삭제하지 못함"));
+		await openRule();
+		request = start();
+		await list(rule());
+		await request.reply(204, "");
+		await take(LIST).reply(200, { items: [] });
+		assert.equal($("#rules-list li").length, 0);
+	});
 
 	QUnit.test("삭제는 확인을 거치고, 실패하면 남고, 이미 지워졌으면 끝낸다", async function (assert) {
 		await openRule({ name: HTML });
@@ -403,6 +815,7 @@ QUnit.module("rules.js", function (hooks) {
 		$("#rule-delete").trigger("click");
 		$("#rule-delete-confirm").trigger("click");
 		await take("DELETE /api/v1/rules/r1").reply(503, DOWN);
+		assert.equal(text("#rule-delete-error strong"), "'" + HTML + "' 규칙이 삭제됐는지 알 수 없음");
 		assert.true(text("#rule-delete-error").includes(DOWN.message));
 		$("#rule-delete-confirm").trigger("click");
 		const changed = hashChanged();

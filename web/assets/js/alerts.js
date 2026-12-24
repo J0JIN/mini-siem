@@ -86,6 +86,7 @@
 
 		$("#alerts-form").on("submit", function (event) { event.preventDefault(); submit(); });
 		$("#alerts-range").on("change", showCustom);
+		$(".alerts-custom input").on("input", clearInvalid);
 		// 주소를 바로 바꾸고 상세는 주소를 따라 닫는다. 늦게 오는 close 이벤트에서 바꾸면 그사이 누른 다른 링크를 되돌린다.
 		$("#alert-close").on("click", leaveDetail);
 		$drawer.on("click", function (event) { if (event.target === this) leaveDetail(); }) // 바깥을 누름
@@ -101,6 +102,8 @@
 	}
 
 	function leaveDetail() { MiniSIEM.go("alerts", filter.key); }
+
+	function clearInvalid() { $(".alerts-custom input").removeAttr("aria-invalid aria-describedby"); }
 
 	function showCustom() { $(".alerts-custom").toggle($("#alerts-range").val() === "custom"); }
 
@@ -121,23 +124,23 @@
 	// ---- 조건 ----
 
 	function showFilter(params, key) {
-		const query = {};
-		for (const name of ["status", "severity", "rule_id"]) if (params.has(name)) query[name] = params.get(name);
-		const range = Object.hasOwn(RANGES, params.get("range")) ? params.get("range") : "";
-		let from = params.get("from"), to = params.get("to");
+		// 모르는 이름과 값은 그대로 보내 서버가 거부하게 한다. 무시하면 전체 목록이 조건에 맞는 결과처럼 보인다.
+		const query = new URLSearchParams(key);
+		const range = query.get("range") || "";
+		let from = query.get("from"), to = query.get("to");
 		const custom = !range && (from || to);
-		if (range) {
+		if (Object.hasOwn(RANGES, range) && !from && !to) {
 			from = new Date(api.now() - RANGES[range]).toISOString();
-			to = null;
+			query.delete("range");
+			query.set("from", from);
 		}
-		if (from) query.from = from;
-		if (to) query.to = to;
 		filter = { key: key, query: query, from: from, to: to };
 
-		addRule(query.rule_id, "목록에 없는 규칙 " + String(query.rule_id).slice(0, 8));
-		$("#alerts-status-filter").val(query.status || "");
-		$("#alerts-severity").val(query.severity || "");
-		$("#alerts-rule").val(query.rule_id || "");
+		const rule = query.get("rule_id");
+		if (!ruleOption(rule).length) addRule(rule, "목록에 없는 규칙 " + String(rule).slice(0, 8));
+		$("#alerts-status-filter").val(query.get("status") || "");
+		$("#alerts-severity").val(query.get("severity") || "");
+		$("#alerts-rule").val(rule || "");
 		$("#alerts-range").val(custom ? "custom" : range);
 		shown = {};
 		for (const [name, value] of [["from", from], ["to", to]]) {
@@ -145,11 +148,14 @@
 			shown[name] = $("#alerts-" + name).val(custom && value ? format.time(value).replace(" ", "T") : "").val();
 		}
 		showCustom();
-		if (from) MiniSIEM.showRange(from, to || api.now());
+		clearInvalid();
+		const readable = [from, to].every(function (value) { return !value || !isNaN(new Date(value)); });
+		if (from && readable) MiniSIEM.showRange(from, to || api.now());
 		else $("#time-range").empty();
 	}
 
 	function submit() {
+		clearInvalid();
 		const params = {};
 		for (const [name, id] of [["status", "status-filter"], ["severity", "severity"], ["rule_id", "rule"]]) {
 			const value = $("#alerts-" + id).val();
@@ -161,7 +167,7 @@
 				const input = $("#alerts-" + name)[0];
 				if (input.validity.badInput || (input.value && isNaN(new Date(input.value)))) {
 					$error.empty().append(format.errorBox({ title: "기간을 읽을 수 없음", message: "날짜와 시각을 모두 입력하거나 모두 비우세요. 연도는 네 자리입니다." }));
-					input.focus();
+					$(input).attr({ "aria-invalid": "true", "aria-describedby": "alerts-error" }).trigger("focus");
 					return;
 				}
 				if (input.value) params[name] = input.value === shown[name] ? filter[name] : new Date(input.value).toISOString();
@@ -172,12 +178,13 @@
 		MiniSIEM.go("alerts", params);
 	}
 
+	function ruleOption(id) { return $("#alerts-rule").children().filter(function () { return this.value === id; }); }
+
 	// 고른 값을 건드리지 않고 규칙을 더하거나 이름만 바꾼다.
 	function addRule(id, name) {
 		if (!id) return;
-		const $select = $("#alerts-rule");
-		let $option = $select.children().filter(function () { return this.value === id; });
-		if (!$option.length) $option = $("<option>").val(id).appendTo($select);
+		let $option = ruleOption(id);
+		if (!$option.length) $option = $("<option>").val(id).appendTo("#alerts-rule");
 		$option.text(format.clip(name));
 	}
 
@@ -210,7 +217,9 @@
 		$status.text("불러오는 중…");
 		if (!cursor) $results.attr("aria-busy", "true").prop("inert", true); // 이전 목록은 흐리게 남기고 누를 수 없게 한다.
 
-		const params = new URLSearchParams({ ...filter.query, page_size: PAGE_SIZE, ...(cursor && { cursor: cursor }) });
+		const params = new URLSearchParams(filter.query);
+		params.append("page_size", PAGE_SIZE);
+		if (cursor) params.append("cursor", cursor);
 		api.request("GET", "/alerts?" + params, { signal: signal }).then(function (data) {
 			if (signal.aborted) return;
 			const rows = data.items.map(row);
@@ -221,7 +230,7 @@
 			$status.text((data.next_cursor ? "앞 " + format.count(count) + "건 표시 · 더 있음" : "Alert " + format.count(count) + "건") +
 				" · " + format.readAt());
 			if (!count) {
-				$more.append($("<p>").addClass("empty").text(Object.keys(filter.query).length ?
+				$more.append($("<p>").addClass("empty").text(filter.query.toString() ?
 					"조건에 맞는 Alert가 없습니다. 조건을 줄여 보세요." : "만들어진 Alert가 없습니다. 켜진 규칙이 이벤트를 탐지하면 여기에 나타납니다."));
 			}
 			if (data.next_cursor) $more.append(button("더 보기").on("click", function () { load(data.next_cursor); }));
@@ -232,6 +241,7 @@
 			if (!cursor) $list.empty();
 			settle();
 			$status.text(cursor ? "앞 " + format.count(count) + "건 표시 · 나머지를 읽지 못했습니다." : "목록을 읽지 못했습니다.");
+			if (error.status === 400) $("#time-range").empty(); // 이 기간으로 조회하지 못했다.
 			// 조건의 오류는 그대로 다시 보내도 결과가 같다.
 			const $box = format.errorBox(error, error.status === 400 ? null : function () { load(cursor); });
 			if (error.details.errors) {
@@ -314,16 +324,14 @@
 			$("#alert-notice").trigger("focus");
 		}, function (error) {
 			if (error.status === 409) MiniSIEM.refresh();
-			if (signal.aborted) { // 상세를 닫은 뒤라 목록에 알린다.
-				$error.empty().append(format.errorBox({ ...error, title: "상태를 바꾸지 못함: " + format.clip(alert.title) }));
-				return;
-			}
+			const failed = format.errorBox({ ...error, title: (error.unsure ? "상태가 바뀌었는지 알 수 없음: " : "상태를 바꾸지 못함: ") + format.clip(alert.title) });
+			if (signal.aborted) return MiniSIEM.report(failed); // 상세를 닫은 뒤다.
 			if (error.status === 409) {
 				openDetail(alert.id, "상태를 바꾸지 않았습니다. 다른 곳에서 먼저 바뀌어 지금 상태를 다시 읽었습니다.");
 				return;
 			}
 			drawState(alert, "");
-			const $box = format.errorBox(error).attr("role", "alert");
+			const $box = failed.attr("role", "alert");
 			$box.append(button("Alert 다시 읽기").on("click", function () { openDetail(alert.id); }));
 			$state.append($box);
 			$box.children("button").trigger("focus");

@@ -113,13 +113,21 @@ for (const [device, viewport] of Object.entries({ desktop: { width: 1280, height
 			await expect(found(page)).toHaveText(/^이벤트 6건/);
 			await page.goBack();
 
-			await page.reload(); // 상단의 건수를 지금 값으로 맞춘다.
-			await expect(page.locator("#open-alerts")).toHaveText(/^열린 Alert [\d,]+건$/);
-			const opened = Number((await page.locator("#open-alerts").innerText()).match(/([\d,]+)건/)[1].replaceAll(",", ""));
+			// 건수는 worker가 언제든 바꾸므로, 상태를 바꾼 뒤 상단이 새로 읽은 값을 보여 주는지만 본다.
+			let opened;
+			page.on("response", async (res) => {
+				if (res.request().method() === "PATCH") opened = undefined;
+				if (!res.url().includes("/dashboard/summary")) return;
+				const body = await res.json().catch(() => null); // 취소한 요청은 본문이 없다.
+				if (body) opened = body.alerts.open;
+			});
 			await drawer(page).getByRole("button", { name: "조사 중으로 변경" }).click();
 			await expect(page.locator("#alert-state b")).toHaveText("조사 중");
 			await expect(page.locator("#alert-notice")).toBeFocused();
-			await expect(page.locator("#open-alerts")).toHaveText(`열린 Alert ${(opened - 1).toLocaleString("ko-KR")}건`);
+			await expect(async () => {
+				expect(opened).toBeDefined();
+				expect(await page.locator("#open-alerts").innerText()).toBe(`열린 Alert ${opened.toLocaleString("ko-KR")}건`);
+			}).toPass({ timeout: 10_000 });
 			await drawer(page).getByRole("button", { name: "닫기", exact: true }).click();
 			await expect(drawer(page)).toBeHidden();
 			await expect(page.locator("#alerts-list li")).toContainText("조사 중");
@@ -210,6 +218,80 @@ test("다른 곳에서 고친 규칙과 먼저 바뀐 Alert를 덮지 않는다"
 	await expect(page.locator("#alert-notice")).toContainText("다른 곳에서 먼저 바뀌어");
 	await expect(page.locator("#alert-state b")).toHaveText("닫힘");
 	await expect(page.locator(`#alerts-list li[data-id="${alert.id}"]`)).toContainText("닫힘");
+});
+
+test("켜기와 저장이 겹쳐도 성공으로 알린 것은 모두 남는다", async ({ page, request }) => {
+	const id = await create(request);
+	const stored = async () => (await request.get("/api/v1/rules/" + id)).json();
+	// PUT을 붙잡아 두고 그사이 다른 작업을 누른다.
+	let release, held;
+	await page.route("**/api/v1/rules/" + id, async (route) => {
+		if (route.request().method() === "PUT") {
+			held();
+			await new Promise((resolve) => { release = resolve; });
+		}
+		await route.continue();
+	});
+	const hold = async (press) => {
+		const reached = new Promise((resolve) => { held = resolve; });
+		await press();
+		await reached;
+	};
+	const save = page.getByRole("button", { name: "저장", exact: true });
+	const toggle = page.getByRole("switch");
+	await page.goto("/#/rules?id=" + id);
+
+	await hold(() => toggle.click());
+	await page.getByLabel("임계치").fill("9");
+	await expect(save).toBeDisabled();
+	await expect(page.locator("#rule-working")).toContainText("켜는 중");
+	release();
+	await expect(notice(page)).toContainText("켰습니다");
+	await hold(() => save.click());
+
+	// 저장하는 중에 다른 화면을 거쳐 목록으로 간다.
+	await page.getByRole("link", { name: "Search", exact: true }).click();
+	await page.getByRole("link", { name: "Rules", exact: true }).click();
+	const row = page.locator(`#rules-list li[data-id="${id}"]`);
+	await expect(row.getByRole("switch")).toHaveText("저장하는 중…");
+	await row.getByRole("switch").click({ force: true });
+	await expect(notice(page)).toContainText("저장하는 중");
+	release();
+	await expect(row).toContainText("9건 이상");
+	expect(await stored()).toMatchObject({ enabled: true, threshold: 9 });
+});
+
+test("좁은 화면에서 끊을 곳이 없는 긴 값의 오류도 옆으로 넘치지 않는다", async ({ page, request }) => {
+	await page.setViewportSize({ width: 375, height: 812 });
+	const id = await create(request);
+	await page.goto("/#/rules?id=" + id);
+	await page.getByLabel("임계치").fill("4");
+	await request.put("/api/v1/rules/" + id, { data: spec({ description: "d".repeat(300) }) });
+	await page.getByRole("button", { name: "저장", exact: true }).click();
+	await expect(page.locator("#rule-form-error li")).toContainText("dddd");
+	await expectNoSideScroll(page);
+
+	// 폼을 떠난 뒤에 끊긴 저장과, 끊긴 켜기
+	let cut;
+	await page.route("**/api/v1/rules/" + id, async (route) => {
+		if (route.request().method() !== "PUT") return route.continue();
+		if (!cut) await new Promise((resolve) => { cut = resolve; });
+		await route.abort();
+	});
+	await page.getByRole("button", { name: "덮어쓰기" }).click();
+	await expect.poll(() => !!cut).toBe(true);
+	await page.getByRole("link", { name: "규칙 목록으로" }).click();
+	const row = page.locator(`#rules-list li[data-id="${id}"]`);
+	await expect(row).toBeVisible();
+	cut();
+	await expect(page.locator("#app-reports")).toContainText("저장됐는지 알 수 없음");
+	await expectNoSideScroll(page);
+	await page.getByRole("button", { name: "알림 닫기" }).click();
+	await expect(page.locator("#app-reports")).toBeEmpty();
+	await row.getByRole("switch").click();
+	await expect(page.locator("#rules-error")).toContainText("결과를 받지 못함");
+	await expect(row.getByRole("switch")).toHaveText("꺼짐");
+	await expectNoSideScroll(page);
 });
 
 test("목록을 이어 읽고, 조건은 새로고침과 뒤로 가기에서 남는다", async ({ page, request }) => {

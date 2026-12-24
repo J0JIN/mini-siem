@@ -19,7 +19,7 @@ window.MiniSIEM = { views: {} };
 		503: "서버가 처리하지 못함",
 	};
 
-	// 화면이 받는 오류는 title, message, status, code, details, requestId를 항상 갖는다. body는 응답의 원래 JSON이다.
+	// 화면이 받는 오류는 title, message, status, code, details, requestId, unsure를 항상 갖는다. body는 응답의 원래 JSON이다.
 	function toError(xhr, reason) {
 		const body = xhr.responseJSON || {};
 		const error = {
@@ -29,6 +29,7 @@ window.MiniSIEM = { views: {} };
 			message: body.message,
 			details: body.details || {},
 			requestId: body.request_id || "",
+			unsure: !(xhr.status >= 400 && xhr.status < 500), // 바꾸는 요청이었다면 반영됐을 수 있다.
 			body: body,
 		};
 		if (reason === "timeout") {

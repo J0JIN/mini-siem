@@ -187,6 +187,51 @@ QUnit.module("alerts.js", function (hooks) {
 		await take("GET /api/v1/alerts").reply(200, { items: [], next_cursor: null });
 	});
 
+	QUnit.test("규칙 목록에 있는 이름은 다시 조회해도 남는다", async function (assert) {
+		await (await start("#/alerts?rule_id=" + RULE)).reply(200, { items: [], next_cursor: null });
+		await visit("#/alerts?status=open&rule_id=" + RULE);
+		assert.equal($("#alerts-rule :selected").text(), HTML);
+		await take("GET /api/v1/alerts").reply(200, { items: [], next_cursor: null });
+	});
+
+	QUnit.test.each("모르는 조건은 무시하지 않고 서버에 보낸다", {
+		"모르는 기간": ["range=1y", { range: "1y" }],
+		"모르는 이름": ["state=open", { state: "open" }],
+		"기간을 두 가지로 지정": ["range=1h&from=2026-12-24T00:00:00Z", { range: "1h", from: "2026-12-24T00:00:00Z" }],
+		"읽을 수 없는 시각": ["from=abc", { from: "abc" }],
+		"읽을 수 없는 끝": ["from=2026-12-24T00:00:00Z&to=abc", { from: "2026-12-24T00:00:00Z", to: "abc" }],
+	}, async function (assert, [query, want]) {
+		const request = await start("#/alerts?" + query);
+		assert.deepEqual(request.params, { ...want, page_size: "50" });
+		assert.false($("#time-range").text().includes("abc"));
+		await request.reply(400, { code: "invalid_filter", message: "m", details: { errors: [] }, request_id: "r" });
+		assert.equal($("#time-range").text(), "", "거부된 기간은 상단에 남지 않는다");
+	});
+
+	QUnit.test("되풀이한 조건도 그대로 보낸다", async function (assert) {
+		await visit("#/alerts?status=open&status=closed");
+		await take("GET /api/v1/rules").reply(200, { items: [] });
+		const request = network.take();
+		assert.equal(request.name, "GET /api/v1/alerts?status=open&status=closed&page_size=50");
+		await request.reply(200, { items: [], next_cursor: null });
+	});
+
+	QUnit.test("읽을 수 없는 날짜는 그 입력에 표시하고, 고치면 지운다", async function (assert) {
+		await (await start("#/alerts")).reply(200, { items: [], next_cursor: null });
+		$("#alerts-range").val("custom").trigger("change");
+		const $to = $("#alerts-to");
+		Object.defineProperty($to[0], "validity", { value: { badInput: true } }); // 일부만 입력한 상태. 스크립트로는 만들 수 없다.
+		$("#alerts-form").trigger("submit");
+		assert.equal(network.count(), 0);
+		assert.equal($to.attr("aria-invalid"), "true");
+		assert.true($("#" + $to.attr("aria-describedby")).text().includes("기간을 읽을 수 없음"));
+		assert.equal(document.activeElement, $to[0]);
+		assert.equal($("#alerts-from").attr("aria-invalid"), undefined);
+		$to.trigger("input");
+		assert.equal($to.attr("aria-invalid"), undefined);
+		assert.equal($to.attr("aria-describedby"), undefined);
+	});
+
 	// ---- 상세 ----
 
 	QUnit.test("상세를 열고 닫아도 목록은 다시 읽지 않고 조건은 남는다", async function (assert) {
@@ -214,6 +259,8 @@ QUnit.module("alerts.js", function (hooks) {
 		const first = take("GET /api/v1/alerts/a1");
 		dismiss();
 		location.hash = "#/alerts?id=a2";
+		// close 이벤트가 주소 변경보다 먼저 올 수도 있다. 대화상자를 바로 닫았으면 여기서 주소가 되돌아간다.
+		drawer().dispatchEvent(new Event("close"));
 		// 늦게 오는 close 이벤트까지 지나가게 한다.
 		for (let i = 0; i < 3; i++) await new Promise(function (resolve) { requestAnimationFrame(function () { setTimeout(resolve); }); });
 		assert.true(first.aborted);
@@ -352,6 +399,7 @@ QUnit.module("alerts.js", function (hooks) {
 		button("닫힘으로 변경").trigger("click");
 		await take("PATCH /api/v1/alerts/a1/status").reply(503, DOWN);
 		assert.equal($("#alert-state b").text(), "열림");
+		assert.true($("#alert-state .error-box strong").text().startsWith("상태가 바뀌었는지 알 수 없음"));
 		assert.true($("#alert-state .error-box").text().includes(DOWN.message));
 		button("Alert 다시 읽기").trigger("click");
 		await take("GET /api/v1/alerts/a1").reply(200, detail({ status: "closed" }));
@@ -376,6 +424,7 @@ QUnit.module("alerts.js", function (hooks) {
 		const failed = take("PATCH /api/v1/alerts/a2/status");
 		await visit("#/alerts");
 		await failed.reply(503, DOWN);
-		assert.true($("#alerts-error strong").text().startsWith("상태를 바꾸지 못함"));
+		assert.equal($("#app-reports strong").text(), "상태가 바뀌었는지 알 수 없음: Alert 1");
+		$("#app-reports button").trigger("click");
 	});
 });
