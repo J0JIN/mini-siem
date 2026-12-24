@@ -11,7 +11,9 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2"
 
 	"minisiem/internal/platform/config"
-	schema "minisiem/migrations/clickhouse"
+	"minisiem/internal/platform/database"
+	chschema "minisiem/migrations/clickhouse"
+	pgschema "minisiem/migrations/postgres"
 )
 
 const (
@@ -25,15 +27,22 @@ func main() {
 		slog.Error("config load failed", "error", err)
 		os.Exit(1)
 	}
-	applied, err := run(cfg.ClickHouseDSN)
+	applied, err := runClickHouse(cfg.ClickHouseDSN)
 	if err != nil {
 		slog.Error("clickhouse migration failed", "applied", applied, "error", err)
 		os.Exit(1)
 	}
 	slog.Info("clickhouse migration done", "applied", applied)
+
+	applied, err = runPostgres(cfg.PostgresDSN)
+	if err != nil {
+		slog.Error("postgres migration failed", "error", err)
+		os.Exit(1)
+	}
+	slog.Info("postgres migration done", "applied", applied)
 }
 
-func run(dsn string) ([]string, error) {
+func runClickHouse(dsn string) ([]string, error) {
 	opts, err := clickhouse.ParseDSN(dsn)
 	if err != nil {
 		// 파싱 오류에는 DSN 일부가 들어갈 수 있어 원인을 남기지 않는다.
@@ -49,5 +58,16 @@ func run(dsn string) ([]string, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), migrateTimeout)
 	defer cancel()
-	return schema.Migrate(ctx, conn)
+	return chschema.Migrate(ctx, conn)
+}
+
+func runPostgres(dsn string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), migrateTimeout)
+	defer cancel()
+	pool, err := database.OpenPostgres(ctx, dsn)
+	if err != nil {
+		return nil, err
+	}
+	defer pool.Close()
+	return pgschema.Migrate(ctx, pool)
 }

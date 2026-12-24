@@ -1,0 +1,198 @@
+package metastore
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+// Alert의 상태다.
+const (
+	StatusOpen          = "open"
+	StatusInvestigating = "investigating"
+	StatusClosed        = "closed"
+)
+
+// previousStatuses는 각 상태로 바꿀 수 있는 현재 상태다.
+var previousStatuses = map[string][]string{
+	StatusOpen:          {},
+	StatusInvestigating: {StatusOpen, StatusClosed},
+	StatusClosed:        {StatusOpen, StatusInvestigating},
+}
+
+const (
+	maxEvidence  = 100
+	maxAlertPage = 1000
+)
+
+// Detection은 평가에서 임계치를 넘은 그룹 하나다.
+//
+// GroupKey, Title, Summary에 로그의 값을 넣을 때는 호출하는 쪽이 NUL과 길이를 처리해야 한다.
+// 하나라도 저장할 수 없으면 CompleteRule이 그 실행의 결과 전체를 거부한다.
+type Detection struct {
+	GroupKey         string // 그룹을 나누지 않으면 비워 둔다.
+	Title            string
+	Summary          string
+	FirstSeen        time.Time
+	LastSeen         time.Time
+	EventCount       int64
+	EvidenceEventIDs []string // 최근 이벤트의 UUID
+}
+
+func (d Detection) validate(v *validator) {
+	v.text("group_key", d.GroupKey, 0, 2048)
+	v.text("title", d.Title, 1, 4096)
+	v.text("summary", d.Summary, 0, 4096)
+	v.check(!d.FirstSeen.After(d.LastSeen), "last_seen", "must not be before first_seen")
+	v.check(d.EventCount > 0, "event_count", "must be positive")
+	v.check(len(d.EvidenceEventIDs) <= maxEvidence, "evidence_event_ids", "exceeds %d items", maxEvidence)
+	for _, id := range d.EvidenceEventIDs {
+		if !parseID(id).Valid {
+			v.check(false, "evidence_event_ids", "each id must be a UUID")
+			break
+		}
+	}
+}
+
+// recordDetections는 억제 구간 안의 Alert가 있으면 갱신하고, 없으면 새로 만든다. 구간은 Alert를 만든 시각부터
+// 규칙의 현재 cooldown이 지나기 전까지다. 구간 안의 Alert가 closed면 아무것도 하지 않는다.
+//
+// 동시에 실행돼 같은 구간을 새로 만들려 하면 고유 제약에 걸린 쪽이 먼저 만든 Alert를 갱신한다.
+func (s *Store) recordDetections(ctx context.Context, tx pgx.Tx, rule Rule, detections []Detection) error {
+	batch := &pgx.Batch{}
+	for _, d := range detections {
+		evidence := make([]pgtype.UUID, len(d.EvidenceEventIDs))
+		for i, id := range d.EvidenceEventIDs {
+			evidence[i] = parseID(id)
+		}
+		batch.Queue(`
+			INSERT INTO alerts (rule_id, rule_name, severity, group_key, episode, title, summary,
+				first_seen, last_seen, event_count, evidence_event_ids, created_at, updated_at)
+			VALUES (@rule_id, @rule_name, @severity, @group_key,
+				coalesce((
+					SELECT CASE WHEN created_at + @cooldown * interval '1 second' > `+s.clock+` THEN episode ELSE episode + 1 END
+					FROM alerts WHERE rule_id = @rule_id AND group_key = @group_key
+					ORDER BY episode DESC LIMIT 1), 1),
+				@title, @summary, @first_seen, @last_seen, @event_count, @evidence, `+s.clock+`, `+s.clock+`)
+			ON CONFLICT (rule_id, group_key, episode) DO UPDATE SET
+				-- 규칙을 고친 뒤에는 이전보다 이른 이벤트만 잡힐 수 있다.
+				last_seen = greatest(alerts.last_seen, excluded.last_seen),
+				event_count = excluded.event_count,
+				evidence_event_ids = excluded.evidence_event_ids,
+				updated_at = excluded.updated_at
+			WHERE alerts.status <> 'closed'`,
+			pgx.NamedArgs{
+				"rule_id": parseID(rule.ID), "rule_name": rule.Name, "severity": rule.Severity, "cooldown": rule.CooldownSeconds,
+				"group_key": d.GroupKey, "title": d.Title, "summary": d.Summary, "first_seen": d.FirstSeen, "last_seen": d.LastSeen,
+				"event_count": d.EventCount, "evidence": evidence,
+			})
+	}
+	return tx.SendBatch(ctx, batch).Close()
+}
+
+// Alert는 저장된 Alert다.
+type Alert struct {
+	ID               string
+	RuleID           string // 규칙이 지워졌을 수 있다.
+	RuleName         string // Alert를 만들 때의 이름
+	Severity         int16
+	Status           string
+	GroupKey         string
+	Title            string
+	Summary          string
+	FirstSeen        time.Time
+	LastSeen         time.Time
+	EventCount       int64
+	EvidenceEventIDs []string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+const alertColumns = `id, rule_id, rule_name, severity, status, group_key, title, summary,
+	first_seen, last_seen, event_count, evidence_event_ids, created_at, updated_at`
+
+// AlertFilter에서 값이 없는 조건은 적용하지 않는다.
+type AlertFilter struct {
+	Status   string
+	Severity int16
+	RuleID   string
+	Before   *AlertCursor // 이 Alert보다 오래된 것만 읽는다.
+	Limit    int          // 1~1,000
+}
+
+// AlertCursor는 목록에서의 위치다. 앞 페이지의 마지막 Alert에서 만든다.
+type AlertCursor struct {
+	CreatedAt time.Time
+	ID        string
+}
+
+// ListAlerts는 만든 시각의 최신순으로 Alert를 반환한다. last_seen은 읽는 동안에도 바뀌어 정렬에 쓰지 않는다.
+func (s *Store) ListAlerts(ctx context.Context, f AlertFilter) ([]Alert, error) {
+	var v validator
+	_, known := previousStatuses[f.Status]
+	v.check(f.Status == "" || known, "status", "is not a valid status")
+	v.check(f.Severity >= 0 && f.Severity <= 5, "severity", "must be between 1 and 5")
+	v.check(f.RuleID == "" || parseID(f.RuleID).Valid, "rule_id", "must be a UUID")
+	v.check(f.Limit >= 1 && f.Limit <= maxAlertPage, "limit", "must be between 1 and %d", maxAlertPage)
+	var beforeTime *time.Time
+	var beforeID pgtype.UUID
+	if f.Before != nil {
+		beforeTime, beforeID = &f.Before.CreatedAt, parseID(f.Before.ID)
+		v.check(beforeID.Valid, "cursor", "is invalid")
+	}
+	if err := v.err(); err != nil {
+		return nil, err
+	}
+
+	rows, _ := s.pool.Query(ctx, "SELECT "+alertColumns+` FROM alerts
+		WHERE ($1::text = '' OR status = $1) AND ($2::smallint = 0 OR severity = $2) AND ($3::uuid IS NULL OR rule_id = $3)
+			AND ($4::timestamptz IS NULL OR (created_at, id) < ($4, $5::uuid))
+		ORDER BY created_at DESC, id DESC LIMIT $6`,
+		f.Status, f.Severity, parseID(f.RuleID), beforeTime, beforeID, f.Limit)
+	alerts, err := pgx.CollectRows(rows, pgx.RowToStructByName[Alert])
+	if err != nil {
+		return nil, fmt.Errorf("list alerts: %w", safeError(ctx, err))
+	}
+	return alerts, nil
+}
+
+// GetAlert은 Alert가 없으면 ErrNotFound를 반환한다.
+func (s *Store) GetAlert(ctx context.Context, id string) (Alert, error) {
+	rows, _ := s.pool.Query(ctx, "SELECT "+alertColumns+" FROM alerts WHERE id = $1", parseID(id))
+	alert, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Alert])
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = ErrNotFound
+	}
+	if err != nil {
+		return Alert{}, fmt.Errorf("get alert: %w", safeError(ctx, err))
+	}
+	return alert, nil
+}
+
+// SetAlertStatus는 Alert의 상태를 바꾼다. Alert가 없으면 ErrNotFound, 허용하지 않는 전이면 ErrTransition을 반환한다.
+func (s *Store) SetAlertStatus(ctx context.Context, id, status string) (Alert, error) {
+	previous, known := previousStatuses[status]
+	var v validator
+	v.check(known, "status", "is not a valid status")
+	if err := v.err(); err != nil {
+		return Alert{}, err
+	}
+	// 현재 상태를 UPDATE의 조건으로 확인해야 동시에 바꿔도 한쪽만 성공한다.
+	rows, _ := s.pool.Query(ctx, "UPDATE alerts SET status = $2, updated_at = "+s.clock+`
+		WHERE id = $1 AND status = ANY($3) RETURNING `+alertColumns, parseID(id), status, previous)
+	alert, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Alert])
+	if errors.Is(err, pgx.ErrNoRows) {
+		if _, err := s.GetAlert(ctx, id); err != nil {
+			return Alert{}, err
+		}
+		err = ErrTransition
+	}
+	if err != nil {
+		return Alert{}, fmt.Errorf("set alert status: %w", safeError(ctx, err))
+	}
+	return alert, nil
+}

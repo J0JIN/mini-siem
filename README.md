@@ -115,6 +115,8 @@ docker compose -p <이전 이름> up -d --build --wait --remove-orphans
 | `clickhouse:516` | ClickHouse 계정 또는 비밀번호 불일치. `up`을 다시 실행해 같은 값으로 컨테이너를 만든다 |
 | `connect`, `timeout` | DB가 꺼져 있거나 응답하지 않음, 또는 DSN의 주소나 포트가 틀림. `docker compose ps -a`와 DSN을 확인한다. ClickHouse 연결 풀의 자리가 모두 사용 중일 때도 `timeout`이다 |
 
+`migrate`가 실패하면 API와 worker가 시작하지 않는다. `docker compose logs migrate`에서 어느 DB의 어느 단계인지 본다. PostgreSQL 오류의 분류는 위 표와 같다.
+
 ### API 직접 실행
 
 `go run`은 `.env`를 읽지 않으므로 환경 변수를 직접 지정한다. 아래는 Compose DB에 기본 비밀번호로 접속하는 예다. PowerShell에서는 `$env:이름 = "값"`으로 지정한다.
@@ -127,6 +129,8 @@ go run ./cmd/api
 ```
 
 기본 주소는 `127.0.0.1:8080`이고 `HTTP_ADDR`로 바꾼다.
+
+같은 환경 변수로 `go run ./cmd/migrate`를 실행하면 두 DB의 스키마를 만들고, `go test ./...`를 실행하면 DB 테스트까지 돈다. 테스트는 `minisiem_test_`로 시작하는 임시 database를 만들고 지우므로 database를 만들 권한이 필요하다. 변수가 없으면 그 DB의 테스트를 건너뛴다.
 
 ## 이벤트 수집
 
