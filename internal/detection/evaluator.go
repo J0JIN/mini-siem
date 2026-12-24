@@ -21,8 +21,12 @@ const (
 	// MaxGroups는 한 번의 평가에서 다루는 그룹 수다.
 	MaxGroups = 1000
 
-	// 평가는 실행 간격마다 window 전체를 다시 읽는다. 간격은 window보다 길 수 없으므로 같은 상한이 걸린다.
+	// 평가는 실행 간격마다 window 전체를 다시 읽는다.
 	maxWindow = 24 * time.Hour
+	// 실행 간격은 schedule에 평가와 대기 시간을 더한 만큼이다. 그 여유를 scheduleSlack으로 잡는다.
+	// window가 간격의 두 배면 실행이 한 번 실패해도 놓치는 이벤트가 없고, window의 절반 안에 몰린 이벤트는 한 구간에 함께 들어간다.
+	scheduleSlack = 30 * time.Second
+	maxSchedule   = maxWindow/2 - scheduleSlack
 	// 이보다 오래 억제하면 Alert의 근거 이벤트가 먼저 지워진다.
 	maxCooldown = event.Retention
 
@@ -78,13 +82,19 @@ func Validate(spec metastore.RuleSpec) []Problem {
 		max   time.Duration
 	}{
 		{"window_seconds", spec.WindowSeconds, maxWindow}, {"cooldown_seconds", spec.CooldownSeconds, maxCooldown},
+		{"schedule_seconds", spec.ScheduleSeconds, maxSchedule},
 	} {
 		if limit := int32(f.max / time.Second); f.value > limit {
 			add(Problem{Field: f.name, Message: fmt.Sprintf("must be at most %d", limit)})
 		}
 	}
-	if spec.ScheduleSeconds > spec.WindowSeconds {
-		add(Problem{Field: "schedule_seconds", Message: "must not exceed window_seconds, or events between runs are missed"})
+	window := time.Duration(spec.WindowSeconds) * time.Second
+	if window < 2*(time.Duration(spec.ScheduleSeconds)*time.Second+scheduleSlack) {
+		add(Problem{Field: "window_seconds", Message: fmt.Sprintf(
+			"must be at least 2 * (schedule_seconds + %d), or events between runs can be missed", scheduleSlack/time.Second)})
+	}
+	if spec.CooldownSeconds < spec.WindowSeconds {
+		add(Problem{Field: "cooldown_seconds", Message: "must not be less than window_seconds, or the same events raise alerts again"})
 	}
 	return problems
 }

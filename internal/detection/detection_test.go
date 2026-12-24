@@ -33,7 +33,11 @@ func TestValidate(t *testing.T) {
 		{func(*metastore.RuleSpec) {}, ""},
 		{func(r *metastore.RuleSpec) { r.GroupBy = "" }, ""},
 		{func(r *metastore.RuleSpec) { r.GroupBy = "attributes.http.status" }, ""},
-		{func(r *metastore.RuleSpec) { r.ScheduleSeconds = r.WindowSeconds }, ""},
+		{func(r *metastore.RuleSpec) { r.WindowSeconds, r.ScheduleSeconds = 90, 15 }, ""},
+		{func(r *metastore.RuleSpec) { r.CooldownSeconds = r.WindowSeconds }, ""},
+		{func(r *metastore.RuleSpec) {
+			r.WindowSeconds, r.ScheduleSeconds, r.CooldownSeconds = 86400, 43170, 86400
+		}, ""},
 		{func(r *metastore.RuleSpec) { r.WindowSeconds, r.CooldownSeconds = 86400, 30*86400 }, ""},
 		{func(r *metastore.RuleSpec) { r.Name = "" }, "name"},
 		{func(r *metastore.RuleSpec) { r.Query = "" }, "query"},
@@ -42,8 +46,9 @@ func TestValidate(t *testing.T) {
 		{func(r *metastore.RuleSpec) { r.Query = "secret-value=1" }, "query"},
 		{func(r *metastore.RuleSpec) { r.GroupBy = "message" }, "group_by"},
 		{func(r *metastore.RuleSpec) { r.GroupBy = "secret-value" }, "group_by"},
-		{func(r *metastore.RuleSpec) { r.ScheduleSeconds = r.WindowSeconds + 1 }, "schedule_seconds"},
-		{func(r *metastore.RuleSpec) { r.WindowSeconds = 86401 }, "window_seconds"},
+		{func(r *metastore.RuleSpec) { r.WindowSeconds = 89 }, "window_seconds"},
+		{func(r *metastore.RuleSpec) { r.CooldownSeconds = r.WindowSeconds - 1 }, "cooldown_seconds"},
+		{func(r *metastore.RuleSpec) { r.WindowSeconds, r.CooldownSeconds = 86401, 86401 }, "window_seconds"},
 		{func(r *metastore.RuleSpec) { r.CooldownSeconds = 30*86400 + 1 }, "cooldown_seconds"},
 		{func(r *metastore.RuleSpec) { r.Threshold = 0 }, "threshold"},
 		{func(r *metastore.RuleSpec) { r.Severity = 6 }, "severity"},
@@ -55,6 +60,16 @@ func TestValidate(t *testing.T) {
 			strings.Contains(fmt.Sprint(problems), "secret-value") {
 			t.Errorf("%+v: %+v, want %q", s, problems, tt.field)
 		}
+	}
+	// 가장 큰 값에서도 계산이 넘치지 않는다.
+	huge := spec()
+	huge.WindowSeconds, huge.ScheduleSeconds, huge.CooldownSeconds = 1<<31-1, 1<<31-1, 1<<31-1
+	if got := Validate(huge); len(got) != 3 {
+		t.Errorf("가장 큰 값 = %+v", got)
+	}
+	huge.WindowSeconds, huge.CooldownSeconds = 300, 600
+	if got := Validate(huge); len(got) != 2 || got[0].Field != "schedule_seconds" || got[1].Field != "window_seconds" {
+		t.Errorf("가장 긴 간격 = %+v", got)
 	}
 	bad := spec()
 	bad.Query, bad.GroupBy, bad.Severity = "host=a (", "tags", 0
@@ -159,6 +174,7 @@ func TestExecute(t *testing.T) {
 		{"취소", wait, "", true, nil, []metastore.Result{{ErrorCode: "canceled"}}, true, context.Canceled},
 		{"해석할 수 없는 규칙", found, "secret-value=1", false, nil, []metastore.Result{{ErrorCode: "invalid_rule"}}, true, ErrInvalidRule},
 		{"기록 거부", found, "", false, refused, []metastore.Result{good, {ErrorCode: "record_failed"}}, false, refused},
+		{"기록 시간 초과", found, "", false, context.DeadlineExceeded, []metastore.Result{good, {ErrorCode: "record_failed"}}, false, context.DeadlineExceeded},
 		{"lease를 잃음", found, "", false, metastore.ErrLeaseLost, []metastore.Result{good}, false, metastore.ErrLeaseLost},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -170,11 +186,18 @@ func TestExecute(t *testing.T) {
 				}
 				var got []metastore.Result
 				rules := fakeRules(func(ctx context.Context, result metastore.Result) error {
-					if deadline, ok := ctx.Deadline(); ctx.Err() != nil || !ok || time.Until(deadline) != completeTimeout {
+					want := completeTimeout
+					if len(got) == 1 {
+						want = failureTimeout
+					}
+					if deadline, ok := ctx.Deadline(); ctx.Err() != nil || !ok || time.Until(deadline) != want {
 						t.Errorf("기록의 ctx: %v, %v", ctx.Err(), deadline)
 					}
 					got = append(got, result)
 					if len(got) == 1 {
+						if tt.refuse == context.DeadlineExceeded {
+							<-ctx.Done()
+						}
 						return tt.refuse
 					}
 					return nil
@@ -186,7 +209,7 @@ func TestExecute(t *testing.T) {
 				var logs bytes.Buffer
 				start := time.Now()
 				_, err := Execute(ctx, slog.New(slog.NewTextHandler(&logs, nil)), tt.events, rules, claim)
-				if elapsed := time.Since(start); elapsed > EvaluateTimeout {
+				if elapsed := time.Since(start); elapsed > EvaluateTimeout+completeTimeout {
 					t.Errorf("%s 걸렸다", elapsed)
 				}
 				for i := range got { // 시각은 다른 테스트에서 확인한다.
@@ -207,7 +230,7 @@ func TestExecute(t *testing.T) {
 			})
 		})
 	}
-	if Lease <= EvaluateTimeout+completeTimeout {
+	if Lease <= EvaluateTimeout+completeTimeout+failureTimeout {
 		t.Error("lease가 평가와 기록보다 짧다")
 	}
 }

@@ -290,14 +290,16 @@ curl -X POST http://127.0.0.1:8080/api/v1/rules/<id>/preview
 | `name`, `description` | 1~200바이트, 4,096바이트까지. `description`은 생략할 수 있다 |
 | `enabled` | 필수 |
 | `query` | 검색식의 조건만 쓴다. `\|` 뒤의 명령은 거부한다. 조건이 하나 이상 있어야 한다 |
-| `window_seconds` | 1~86,400(1일). `schedule_seconds`보다 짧을 수 없다 |
+| `window_seconds` | 86,400(1일)까지. `2 × (schedule_seconds + 30)` 이상이어야 한다. 짧으면 실행 사이의 이벤트를 놓친다 |
 | `threshold` | 1 이상 |
 | `group_by` | `stats count by`에 쓸 수 있는 필드. 비우면 전체를 한 그룹으로 센다 |
 | `severity` | 만들 Alert의 심각도, 1~5 |
-| `cooldown_seconds` | 1~2,592,000(30일). Alert를 만든 뒤 이 시간 동안은 같은 그룹의 Alert를 새로 만들지 않고 갱신한다 |
-| `schedule_seconds` | 실행 간격 |
+| `cooldown_seconds` | 2,592,000(30일)까지. `window_seconds` 이상이어야 한다. 짧으면 새 이벤트가 없어도 같은 이벤트로 Alert가 되풀이된다. Alert를 만든 뒤 이 시간 동안은 같은 그룹의 Alert를 새로 만들지 않고 갱신한다 |
+| `schedule_seconds` | 실행 간격. 1~43,170 |
 
 - 평가 구간은 `from`을 포함하고 `to`를 포함하지 않는다. `to`는 PostgreSQL의 현재 시각이다.
+- 발생한 뒤 `window_seconds`보다 늦게 도착한 이벤트는 저장되고 검색되지만 탐지되지 않는다.
+- 실패하거나 취소된 실행은 예정된 실행을 미루지 않는다. 예정이 이미 지났거나 가까우면 최대 60초 뒤로 잡는다.
 - `group_by`의 값이 없는 이벤트는 세지 않는다. 건수가 많은 그룹부터 1,000개까지 다루고, 더 있으면 `truncated`가 `true`다.
 - `group_key`는 그룹의 이벤트를 다시 찾는 검색 조건이다(`src_ip=10.0.0.8`, `username="kim"`). NUL이 있거나 아주 긴 값은 `username sha256:...`처럼 전체 값의 해시로 바꾸며, 이 형식은 검색할 수 없다.
 - `evidence_event_ids`는 최근 이벤트의 `id` 최대 100개다. 두 번 저장된 이벤트는 `event_count`에는 두 번, 여기에는 한 번 들어간다.

@@ -236,7 +236,7 @@ func (r Result) validate() error {
 }
 
 // CompleteRule은 한 트랜잭션에서 Alert와 실행 이력을 기록하고, 다음 실행을 지금부터 schedule_seconds 뒤로 잡고,
-// lease를 해제한다. lease를 잃었으면 아무것도 바꾸지 않고 ErrLeaseLost를 반환한다.
+// lease를 해제한다. 실패한 실행은 남은 예정을 미루지 않도록 최대 60초 뒤에 다시 실행한다. lease를 잃었으면 아무것도 바꾸지 않고 ErrLeaseLost를 반환한다.
 //
 // 그 밖의 오류에서도 기록된 것은 없고 lease가 남아 있어 다시 호출할 수 있다. 다만 commit 응답을 받기 전에 연결이
 // 끊기면 이미 기록됐을 수 있으며, 이때 다시 호출하면 ErrLeaseLost가 나온다.
@@ -251,10 +251,11 @@ func (s *Store) CompleteRule(ctx context.Context, claim Claim, result Result) er
 			return err
 		}
 		rows, _ := tx.Query(ctx, `
-			UPDATE rules SET next_run_at = `+s.clock+` + schedule_seconds * interval '1 second',
+			UPDATE rules SET next_run_at = CASE WHEN $3 = '' THEN `+s.clock+` + schedule_seconds * interval '1 second'
+					ELSE greatest(next_run_at, `+s.clock+` + least(schedule_seconds, 60) * interval '1 second') END,
 				lease_token = NULL, lease_expires_at = NULL
 			WHERE id = $1 AND lease_token = $2 AND lease_expires_at > `+s.clock+`
-			RETURNING `+ruleColumns, parseID(claim.ID), claim.LeaseToken)
+			RETURNING `+ruleColumns, parseID(claim.ID), claim.LeaseToken, result.ErrorCode)
 		rule, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByNameLax[Rule])
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrLeaseLost

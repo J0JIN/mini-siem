@@ -114,7 +114,7 @@ func TestRuleRequests(t *testing.T) {
 		{"정수 범위", "POST", "", ruleBody(fields{"window_seconds": 1 << 40}), 400, invalid("window_seconds")},
 		{"enabled 없음", "PUT", "/" + testID, ruleBody(fields{"enabled": nil}), 400, invalid("enabled")},
 		{"threshold 없음", "POST", "", ruleBody(fields{"threshold": nil}), 400, invalid("threshold")},
-		{"window가 간격보다 짧음", "PUT", "/" + testID, ruleBody(fields{"window_seconds": 14}), 400, invalid("schedule_seconds")},
+		{"window가 간격보다 짧음", "PUT", "/" + testID, ruleBody(fields{"window_seconds": 89}), 400, invalid("window_seconds")},
 		{"검색식의 명령", "POST", "", ruleBody(fields{"query": "host=a | stats count"}), 400,
 			invalid(`query","message":"commands after | are not allowed here; write only conditions","position":10}]`)},
 		{"검색식 문법", "POST", "", ruleBody(fields{"query": "host=secret-value ("}), 400, `"position":19`},
@@ -182,13 +182,20 @@ func TestRunTimeBudget(t *testing.T) {
 		release := make(chan struct{})
 		var runs []metastore.Result
 		handler := New(slog.New(slog.DiscardHandler), nil, nil, nil, searchFunc(func(context.Context) error { <-release; return nil }),
-			stubRules{func(context.Context, string) error { time.Sleep(ruleStoreTimeout - time.Millisecond); return nil }, &runs})
+			stubRules{func(ctx context.Context, name string) error {
+				if name == "complete" {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				time.Sleep(ruleStoreTimeout - time.Millisecond)
+				return nil
+			}, &runs})
 		start := time.Now()
 		rec := callRules(handler, "POST", "/"+testID+"/run", "")
-		if elapsed := time.Since(start); rec.Code != 503 || !strings.Contains(rec.Body.String(), "evaluation_timeout") || elapsed > requestTimeout {
+		if elapsed := time.Since(start); rec.Code != 503 || !strings.Contains(rec.Body.String(), "rule_store_failed") || elapsed > responseLimit-500*time.Millisecond {
 			t.Errorf("%d %s (%s)", rec.Code, rec.Body, elapsed)
 		}
-		if want := []metastore.Result{{ErrorCode: "timeout"}}; !reflect.DeepEqual(runs, want) {
+		if want := []metastore.Result{{ErrorCode: "timeout"}, {ErrorCode: "record_failed"}}; !reflect.DeepEqual(runs, want) {
 			t.Errorf("기록 = %+v", runs)
 		}
 
@@ -619,6 +626,61 @@ func TestRuleRunFailures(t *testing.T) {
 	if logs := env.logs.String(); strings.Contains(logs, "secret") || strings.Contains(logs, "127.0.0.1") || !strings.Contains(logs, "rule evaluation failed") {
 		t.Errorf("로그 = %s", logs)
 	}
+}
+
+// 결과를 기록하는 데 제한 시간을 다 써도 실패를 기록해 lease를 푼다.
+func TestRuleRecordTimeout(t *testing.T) {
+	env := openRulesAPI(t)
+	id := env.create(t, nil)
+	env.ingest(t, slices.Repeat([]fields{{"src_ip": "10.0.0.8"}}, 5)...)
+	tx, err := env.pool.Begin(env.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(env.ctx)
+	if _, err := tx.Exec(env.ctx, "LOCK TABLE alerts IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	if got := call[errorBody](t, env, "POST", "/"+id+"/run", "", 503); got.Code != "rule_store_failed" {
+		t.Errorf("%+v", got)
+	}
+	if run := call[ruleResponse](t, env, "GET", "/"+id, "", 200).LastRun; run == nil || run.ErrorCode != "record_failed" {
+		t.Errorf("last_run = %+v", run)
+	}
+	if err := tx.Rollback(env.ctx); err != nil {
+		t.Fatal(err)
+	}
+	call[any](t, env, "POST", "/"+id+"/run", "", 200)
+	if got := env.alerts(t); len(got) != 1 {
+		t.Errorf("alerts = %+v", got)
+	}
+}
+
+// cancelingRules는 규칙을 맡기 직전에 요청을 취소한다.
+type cancelingRules struct {
+	*metastore.Store
+	cancel context.CancelFunc
+}
+
+func (s cancelingRules) ClaimRuleByID(ctx context.Context, id string, lease time.Duration) (metastore.Claim, error) {
+	s.cancel()
+	return s.Store.ClaimRuleByID(ctx, id, lease)
+}
+
+// 규칙을 맡는 중에 요청이 취소돼도 끝까지 맡아 취소로 기록한다. 중간에 멈추면 lease만 남을 수 있다.
+func TestRuleCanceledWhileClaiming(t *testing.T) {
+	env := openRulesAPI(t)
+	id := env.create(t, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	handler := New(slog.New(slog.DiscardHandler), nil, nil, nil, env.events, cancelingRules{env.rules, cancel})
+	if rec := do(handler, newRequest("rules/"+id+"/run", "", nil).WithContext(ctx)); rec.Code != statusClientClosed {
+		t.Errorf("%d %s", rec.Code, rec.Body)
+	}
+	if run := call[ruleResponse](t, env, "GET", "/"+id, "", 200).LastRun; run == nil || run.ErrorCode != "canceled" {
+		t.Errorf("last_run = %+v", run)
+	}
+	call[any](t, env, "POST", "/"+id+"/run", "", 200)
 }
 
 func TestRulePostgresDown(t *testing.T) {

@@ -464,6 +464,31 @@ func TestCompleteRule(t *testing.T) {
 	}
 }
 
+// 실패한 실행은 남은 예정을 거의 그대로 두고, 예정이 지났으면 쉬었다가 다시 실행한다.
+func TestFailedRunKeepsSchedule(t *testing.T) {
+	s, ctx := openStore(t)
+	hourly := spec("hourly")
+	hourly.ScheduleSeconds = 3600
+	rule := must[Rule](t)(s.at(0).CreateRule(ctx, hourly))
+	complete := func(at time.Duration, claim Claim, code string) {
+		t.Helper()
+		if err := s.at(at).CompleteRule(ctx, claim, Result{ErrorCode: code}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	complete(0, mustClaim(t, ctx, s.at(0)), "")
+	const due = time.Hour
+	// 수동 실행이 예정 100초 전에 실패하면 예정은 그대로다.
+	complete(due-100*time.Second, must[Claim](t)(s.at(due-100*time.Second).ClaimRuleByID(ctx, rule.ID, lease)), "canceled")
+	expectNoClaim(t, ctx, s.at(due-time.Microsecond))
+	// worker의 실행이 실패하면 60초를 쉰다.
+	complete(due, mustClaim(t, ctx, s.at(due)), "timeout")
+	expectNoClaim(t, ctx, s.at(due+time.Minute-time.Microsecond))
+	complete(due+time.Minute, mustClaim(t, ctx, s.at(due+time.Minute)), "")
+	expectNoClaim(t, ctx, s.at(2*due+time.Minute-time.Microsecond))
+	mustClaim(t, ctx, s.at(2*due+time.Minute))
+}
+
 // 마지막 단계에서 실패해도 앞의 변경이 남지 않고, 같은 lease로 다시 완료할 수 있다.
 func TestCompleteRuleIsAtomic(t *testing.T) {
 	s, ctx := openStore(t)

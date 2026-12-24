@@ -16,7 +16,9 @@ const (
 	EvaluateTimeout = 6500 * time.Millisecond
 	// completeTimeout은 결과를 기록하는 제한 시간이다. 평가의 제한 시간이나 취소와 관계없이 따로 센다.
 	completeTimeout = 2 * time.Second
-	// Lease는 claim, 평가, 기록에 제한 시간을 모두 써도 걸리는 약 11초의 두 배쯤이다.
+	// failureTimeout은 결과를 기록하지 못했을 때 실패만 남기는 제한 시간이다. 앞의 기록이 시간을 다 썼어도 따로 센다.
+	failureTimeout = 500 * time.Millisecond
+	// Lease는 claim, 평가, 기록에 제한 시간을 모두 써도 걸리는 약 11.5초의 두 배쯤이다.
 	// 기록하지 못하고 끝나면 규칙은 이만큼만 멈춘다.
 	Lease = 20 * time.Second
 )
@@ -47,13 +49,16 @@ func Execute(ctx context.Context, logger *slog.Logger, events EventStore, rules 
 		logger.Warn("rule matched too many groups", "max_groups", MaxGroups)
 	}
 
-	ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), completeTimeout)
-	defer cancel()
-	err := rules.CompleteRule(ctx, claim, result)
+	complete := func(timeout time.Duration, result metastore.Result) error {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+		defer cancel()
+		return rules.CompleteRule(ctx, claim, result)
+	}
+	err := complete(completeTimeout, result)
 	if err != nil && !errors.Is(err, metastore.ErrLeaseLost) {
 		// 저장할 수 없는 결과라도 실패로 남겨야 lease가 풀리고 다음 실행이 잡힌다.
 		// 앞의 호출이 실제로는 기록됐다면 lease가 없어 아무것도 바뀌지 않는다.
-		_ = rules.CompleteRule(ctx, claim, metastore.Result{ErrorCode: "record_failed"})
+		_ = complete(failureTimeout, metastore.Result{ErrorCode: "record_failed"})
 	}
 	if err != nil {
 		// metastore의 오류에는 필드 이름과 이유만 있고 입력값, SQL, 주소가 없다.
