@@ -28,6 +28,16 @@ window.network = (function () {
 	};
 })();
 
+// 주기적인 갱신은 시험이 tick을 부를 때만 일어난다.
+window.timers = new Map();
+window.setInterval = function (run, ms) {
+	const id = Math.max(0, ...timers.keys()) + 1;
+	timers.set(id, { run: run, ms: ms });
+	return id;
+};
+window.clearInterval = function (id) { timers.delete(id); };
+window.tick = function () { for (const timer of [...timers.values()]) timer.run(); };
+
 // 다음 주소 변경을 화면이 처리할 때까지 기다린다. app.js가 먼저 등록하므로 화면이 바뀐 뒤에 끝난다.
 window.hashChanged = function () {
 	return new Promise(function (resolve) { window.addEventListener("hashchange", resolve, { once: true }); });

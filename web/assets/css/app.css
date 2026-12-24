@@ -11,6 +11,7 @@
 	--on-accent: #ffffff;
 	--bar: #2a78d6;
 	--error: #b3121d;
+	--ok: #1a6e37;
 	--severity-2: #1f5fbf;
 	--severity-3: #805300;
 	--severity-4: #ad4300;
@@ -31,6 +32,7 @@
 		--on-accent: #10151b;
 		--bar: #3987e5;
 		--error: #ff8b8b;
+		--ok: #6cc788;
 		--severity-2: #8ab8f5;
 		--severity-3: #e0b34d;
 		--severity-4: #f59a5c;
@@ -86,8 +88,44 @@ body {
 }
 
 .status {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.25rem 1.25rem;
 	margin-left: auto;
 	color: var(--muted);
+}
+
+/* 상태는 글자로 쓰고, 색과 모양이 함께 바뀐다. 정상은 원, 주의는 삼각형, 모름은 빈 원이다. */
+.state::before {
+	content: "";
+	display: inline-block;
+	width: 0.6em;
+	height: 0.6em;
+	margin-right: 0.35em;
+	border: 1.5px solid currentColor;
+	border-radius: 50%;
+}
+
+.state-ok {
+	color: var(--ok);
+}
+
+.state-ok::before {
+	background: currentColor;
+}
+
+.state-warning {
+	color: var(--severity-4);
+	font-weight: 600;
+}
+
+.state-warning::before {
+	width: 0.75em;
+	height: 0.7em;
+	border: 0;
+	border-radius: 0;
+	background: currentColor;
+	clip-path: polygon(50% 0, 100% 100%, 0 100%);
 }
 
 #app-nav {
@@ -277,14 +315,198 @@ th {
 	overflow-wrap: anywhere;
 }
 
-button.value {
+:is(a, button).value {
+	color: inherit;
 	text-decoration: underline dotted var(--control);
 	text-underline-offset: 0.2em;
 }
 
-button.value:hover {
+:is(a, button).value:hover {
 	background: none;
 	text-decoration: underline;
+}
+
+/* ---- 시간별 막대 ---- */
+
+.histogram {
+	margin-bottom: 0.75rem;
+	padding: 0.4rem 0.6rem;
+	border: 1px solid var(--border);
+	background: var(--surface);
+}
+
+.histogram-readout,
+.histogram-axis {
+	margin: 0;
+	color: var(--muted);
+	font-size: 0.75rem;
+	font-variant-numeric: tabular-nums;
+}
+
+.histogram-axis {
+	display: flex;
+	justify-content: space-between;
+	gap: 1rem;
+}
+
+.histogram-bars {
+	display: flex;
+	height: 4.5rem;
+	margin: 0.25rem 0;
+	border-bottom: 1px solid var(--control);
+}
+
+.histogram-bars > div {
+	flex: 1 1 0;
+	min-width: 0;
+	display: flex;
+	align-items: end;
+	padding-right: 1px;
+}
+
+.histogram-bars > div > div {
+	width: 100%;
+	border-radius: 2px 2px 0 0;
+	background: var(--bar);
+}
+
+.histogram-bars.pickable {
+	cursor: pointer;
+}
+
+.histogram-bars > .selected {
+	background: var(--border);
+}
+
+.histogram-bars.pickable > .selected > div {
+	background: var(--text);
+}
+
+@media (forced-colors: active) {
+	.histogram-bars > div > div,
+	.share,
+	.state-ok::before,
+	.state-warning::before,
+	.severity::before {
+		forced-color-adjust: none;
+		background: CanvasText;
+	}
+}
+
+/* ---- Overview ---- */
+
+.overview-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.25rem 1rem;
+	color: var(--muted);
+}
+
+.overview-bar select {
+	margin-left: 0.25rem;
+	color: var(--text);
+}
+
+/* overview.js가 읽던 자리를 맞춘다. */
+#app-root:has(> #overview-events) > * {
+	overflow-anchor: none;
+}
+
+#overview-status {
+	margin: 0;
+	font-variant-numeric: tabular-nums;
+}
+
+#app-root > section[aria-labelledby] {
+	margin-top: 0.75rem;
+}
+
+#overview-events[aria-busy] {
+	opacity: 0.5;
+}
+
+.overview-body h3 {
+	color: var(--muted);
+	font-weight: 600;
+}
+
+.overview-body ul {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.overview-body .empty {
+	padding: 0.25rem 0;
+}
+
+.overview-body .figures {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.15rem 1.25rem;
+	margin: 0.25rem 0 0.5rem;
+	font-variant-numeric: tabular-nums;
+}
+
+.figures a {
+	color: inherit;
+	text-decoration: underline dotted var(--control);
+	text-underline-offset: 0.2em;
+}
+
+.figures a:hover {
+	text-decoration: underline;
+}
+
+.recent-alerts {
+	border: 1px solid var(--border);
+	background: var(--surface);
+}
+
+.recent-alerts:empty {
+	display: none;
+}
+
+.recent-alerts li {
+	display: grid;
+	grid-template-columns: 9.5rem 4rem minmax(0, 1fr) 4rem 8rem;
+	gap: 0 0.75rem;
+	padding: 0.2rem 0.6rem;
+}
+
+.recent-alerts li + li {
+	border-top: 1px solid var(--border);
+}
+
+.recent-alerts a {
+	overflow-wrap: anywhere;
+}
+
+.recent-time {
+	color: var(--muted);
+	font-variant-numeric: tabular-nums;
+}
+
+.overview-top {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+	gap: 0.75rem 1.5rem;
+}
+
+.overview-top li {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	gap: 0 0.5rem;
+	padding: 0.1rem 0;
+}
+
+.share {
+	grid-column: 1 / -1;
+	min-width: 2px;
+	height: 3px;
+	border-radius: 0 2px 2px 0;
+	background: var(--bar);
 }
 
 /* ---- Search ---- */
@@ -367,60 +589,6 @@ button.value:hover {
 
 #search-results[aria-busy] {
 	opacity: 0.5;
-}
-
-.histogram {
-	margin-bottom: 0.75rem;
-	padding: 0.4rem 0.6rem;
-	border: 1px solid var(--border);
-	background: var(--surface);
-}
-
-.histogram-readout,
-.histogram-axis {
-	margin: 0;
-	color: var(--muted);
-	font-size: 0.75rem;
-	font-variant-numeric: tabular-nums;
-}
-
-.histogram-axis {
-	display: flex;
-	justify-content: space-between;
-	gap: 1rem;
-}
-
-.histogram-bars {
-	display: flex;
-	height: 4.5rem;
-	margin: 0.25rem 0;
-	border-bottom: 1px solid var(--control);
-}
-
-.histogram-bars > div {
-	flex: 1 1 0;
-	min-width: 0;
-	display: flex;
-	align-items: end;
-	padding-right: 1px;
-}
-
-.histogram-bars > div > div {
-	width: 100%;
-	border-radius: 2px 2px 0 0;
-	background: var(--bar);
-}
-
-.histogram-bars > .selected {
-	background: var(--border);
-}
-
-@media (forced-colors: active) {
-	.histogram-bars > div > div,
-	.severity::before {
-		forced-color-adjust: none;
-		background: CanvasText;
-	}
 }
 
 .search-columns-layout {
@@ -609,6 +777,24 @@ button.value:hover {
 
 	#app-root {
 		padding: 0.5rem 0.75rem;
+	}
+
+	.status {
+		margin-left: 0;
+	}
+
+	.recent-alerts li {
+		grid-template-columns: minmax(0, 1fr) auto auto;
+	}
+
+	.recent-alerts a {
+		grid-column: 1 / -1;
+		order: -1;
+	}
+
+	.recent-alerts .number {
+		grid-column: 1 / -1;
+		text-align: left;
 	}
 
 	.search-columns-layout {

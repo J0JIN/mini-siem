@@ -151,7 +151,12 @@ jobs:
           npm ci
           npx playwright install --with-deps --only-shell chromium
           npx playwright test
-          # 테스트가 넣은 이벤트를 지운다. 뒤의 단계는 빈 DB에서 저장된 건수를 센다.
+          # 테스트가 넣은 이벤트와 Alert를 지운다. 뒤의 단계는 빈 DB에서 저장된 건수를 센다.
+          # 규칙은 테스트가 지운다. 기본 규칙이 만든 Alert가 있으면 테스트의 이벤트가 잘못된 것이므로 함께 지우지 않는다.
+          docker compose exec -T postgres psql -U minisiem -d minisiem -v ON_ERROR_STOP=1 -c "DELETE FROM alerts WHERE rule_name LIKE 'e2e %'"
+          rows=$(docker compose exec -T postgres psql -U minisiem -d minisiem -Atc 'SELECT (SELECT count(*) FROM alerts), (SELECT count(*) FROM rules)')
+          echo "남은 alerts|rules=$rows"
+          [ "$rows" = '0|4' ]
           for table in events events_per_minute; do
             docker compose exec -T clickhouse sh -c \
               'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" -d minisiem -q "TRUNCATE TABLE $1"' sh "$table"
