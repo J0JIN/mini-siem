@@ -381,6 +381,14 @@ jobs:
           awk '/^```/ { on = /^```sh$/; next } on' docs/PERFORMANCE.md > "$RUNNER_TEMP/perf.sh"
           [ "$(grep -c '^MODE=' "$RUNNER_TEMP/perf.sh")" -eq 4 ]
           bash -ex "$RUNNER_TEMP/perf.sh"
+          # 판정을 켜면 실패해야 한다. 이벤트가 적어 결과 없는 검색이 많고 수집도 없어 시간과 관계없이 목표에 못 미친다.
+          sed '/^generator -count/,$d' "$RUNNER_TEMP/perf.sh" > "$RUNNER_TEMP/functions.sh"
+          . "$RUNNER_TEMP/functions.sh"
+          code=0
+          TARGETS=on DURATION=3 MODE=mixed k6 > judged.txt 2>&1 || code=$?
+          cat judged.txt
+          [ "$code" -eq 99 ]
+          grep -q "✗ 'value>=5000'" judged.txt
       - name: DB 중단과 복구 확인
         run: |
           # 원하는 HTTP 코드와 ClickHouse, PostgreSQL 상태가 될 때까지 최대 30초 기다린다.
