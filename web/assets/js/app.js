@@ -5,11 +5,13 @@
 // 요약을 보여 주는 화면은 아래 둘도 갖는다. 상단과 화면이 요청 하나를 함께 쓴다.
 //   span()          요약할 최근 구간의 길이(ms). update 뒤에 읽는다.
 //   show(summary)   요약을 읽을 때마다. summary는 아래 merge의 결과다.
+//   wait(at)        오래된 값을 다시 읽기 시작할 때. at은 보이는 값의 시각이다.
 (function () {
 	const { views, api, format } = MiniSIEM;
 
 	// 요청 하나가 검색의 동시 실행 자리 하나를 쓴다.
 	const REFRESH_MS = 30 * 1000;
+	const OLD_MS = 3 * REFRESH_MS; // 절전이나 탭 숨김으로 갱신이 멈췄던 값이다. 느린 응답은 여기에 들지 않는다.
 	const HEADER_SPAN = 15 * 60 * 1000;
 	// 기본 탐지 규칙이 보는 구간과 같다. 이보다 오래 수집이 없으면 탐지할 이벤트도 없다.
 	const INGEST_LIMIT = 5 * 60 * 1000;
@@ -65,10 +67,20 @@
 		return !!error && (error.code === "search_timeout" || error.code === "search_memory_limit");
 	}
 
+	// 오래된 값을 지금의 상태로 보이지 않게 한다. 갱신에 실패한 값은 이미 언제의 값인지 적혀 있다.
+	function hideOld() {
+		const old = function (part) { return part && part.data && !part.error && api.now() - part.at > OLD_MS; };
+		if (old(header.events)) showIngest("unknown", "확인 중");
+		if (old(header.alerts)) $("#open-alerts").text("열린 Alert 확인 중");
+		if (span && old(shown.events)) views[active].wait(shown.events.at);
+	}
+
 	async function refresh() {
-		if (document.hidden || loading) return;
+		if (document.hidden) return;
+		hideOld();
+		if (loading) return;
 		clearInterval(timer); // 간격은 마지막 요청부터 잰다.
-		timer = setInterval(poll, REFRESH_MS);
+		timer = setInterval(refresh, REFRESH_MS);
 		const { signal } = loading = new AbortController();
 		const read = function (ms) { return api.summary(ms, signal).catch(function (error) { return { error: error }; }); };
 		try {
@@ -87,17 +99,18 @@
 		}
 	}
 
-	function poll() {
-		if (document.hidden) return;
-		checkHealth();
-		refresh();
+	function pollHealth() {
+		if (!document.hidden) checkHealth();
 	}
 
+	// 진행 중인 요청을 취소하고 바로 다시 읽는다.
 	function reload() {
 		if (loading) loading.abort();
 		loading = null;
 		refresh();
 	}
+
+	function showIngest(state, text) { $("#ingest-status").attr("class", "state state-" + state).text(text); }
 
 	function showHeader() {
 		const { events, alerts } = header;
@@ -114,7 +127,7 @@
 				text = "갱신 못 함 · " + format.range(events.at) + "에 " + text;
 			}
 		}
-		$("#ingest-status").attr("class", "state state-" + state).text(text);
+		showIngest(state, text);
 
 		text = alerts.data ? format.count(alerts.data.open) + "건" : "확인 못 함";
 		if (alerts.data && alerts.error) text += " (갱신 못 함 · " + format.range(alerts.at) + "의 값)";
@@ -167,12 +180,16 @@
 	}
 
 	MiniSIEM.checkHealth = checkHealth;
-	MiniSIEM.refresh = refresh;
+	MiniSIEM.refresh = reload;
 
 	$(function () {
 		checkHealth();
 		$(window).on("hashchange", route);
-		$(document).on("visibilitychange", poll);
+		$(document).on("visibilitychange", function () {
+			pollHealth();
+			refresh();
+		});
+		setInterval(pollHealth, REFRESH_MS); // 요약의 주기는 화면을 옮길 때마다 다시 재므로 따로 둔다.
 		route();
 	});
 })();

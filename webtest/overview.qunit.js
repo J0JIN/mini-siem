@@ -13,7 +13,7 @@ QUnit.module("overview.js", function (hooks) {
 		hidden = false;
 		await visit("#/rules");
 		assert.equal(network.count(), 0, "확인하지 않은 요청이 없음");
-		assert.equal(timers.size, 1, "주기는 하나뿐이다");
+		assert.equal(timers.size, 2, "주기는 상태 확인과 요약 하나씩이다");
 	});
 
 	function setHidden(value) {
@@ -332,6 +332,109 @@ QUnit.module("overview.js", function (hooks) {
 		await reply(await next(), { alerts: alerts({ recent: [alert(3), alert(2, { title: HTML })] }) });
 		assert.equal(document.activeElement, recent);
 		assert.true($(".recent-alerts li").last().text().includes("열림"));
+	});
+
+	function selectText(node) {
+		const range = document.createRange();
+		range.selectNodeContents(node);
+		getSelection().removeAllRanges();
+		getSelection().addRange(range);
+	}
+
+	QUnit.test("갱신해도 목록에서 선택한 글자가 풀리지 않는다", async function (assert) {
+		await open();
+		const row = field("src_ip").find("li").last()[0];
+		const changed = { from: "2026-12-23T03:01:00Z", events: events({ src_ip: [{ value: "10.0.0.9", count: 7 }], username: [{ value: "kim", count: 9 }] }) };
+		selectText(row.querySelector("a"));
+		await reply(await next());
+		assert.equal(getSelection().toString(), "10.0.0.8");
+
+		// 값이 달라졌으면 선택한 글자가 있는 목록만 그대로 둔다.
+		await reply(await next(), changed);
+		assert.equal(getSelection().toString(), "10.0.0.8");
+		assert.equal(field("src_ip").find("li").last()[0], row);
+		assert.deepEqual(texts(field("username").find("li")), ["kim9"]);
+		getSelection().collapse(row); // 눌러서 커서만 있는 것은 선택이 아니다.
+		await reply(await next(), changed);
+		assert.deepEqual(texts(field("src_ip").find("li")), ["10.0.0.97"]);
+
+		// 구간을 바꾸면 이전 구간의 값이 남지 않는다.
+		selectText(field("src_ip").find("a")[0]);
+		await visit("#/overview?range=1h");
+		await reply(takeSummary());
+		assert.deepEqual(texts(field("src_ip").find("li")), ["(값 없음)1,000", "10.0.0.8234"]);
+	});
+
+	QUnit.test("값이 같으면 줄을 바꾸지 않는다", async function (assert) {
+		await open();
+		const rows = $("#app-root li").get();
+		await reply(await next());
+		assert.deepEqual($("#app-root li").get().map(function (row, i) { return row === rows[i]; }), rows.map(function () { return true; }));
+	});
+
+	QUnit.test("상단의 요청이 진행 중이어도 다시 시도하면 바로 다시 읽는다", async function (assert) {
+		await visit("#/overview?range=30d");
+		await reply(takeSummary(), { events: down("search_timeout") });
+		const header = takeSummary();
+		$("#overview-events .error-box button").trigger("click");
+		assert.true(header.aborted);
+		assert.equal(network.count(), 1);
+		const again = takeSummary();
+		assert.equal(spanOf(again), 720 * HOUR);
+		await reply(again);
+		assert.true(text("#overview-status").endsWith("기준 · 30초마다 갱신"));
+	});
+
+	QUnit.test("화면을 옮겨도 상태 확인의 주기는 다시 재지 않는다", async function (assert) {
+		await visit("#/rules");
+		const before = new Map(timers);
+		await open();
+		const kept = [...before].filter(function ([id, timer]) { return timers.get(id) === timer; });
+		assert.equal(kept.length, 1);
+		kept[0][1].run();
+		const health = network.take();
+		assert.equal(health.name, "GET /api/v1/health");
+		await health.reply(200, { status: "ok" });
+	});
+
+	QUnit.test("오래 멈췄다가 돌아오면 새 값이 올 때까지 이전 값을 지금의 상태로 보이지 않는다", async function (assert) {
+		await open();
+		const now = Date.now;
+		const pass = function (ms) { Date.now = function () { return now() + ms; }; };
+		try {
+			pass(45 * 1000);
+			const usual = await next();
+			assert.true(text("#ingest-status").startsWith("정상"), "평소의 갱신에는 바뀌지 않는다");
+			assert.true(text("#overview-status").endsWith("기준 · 30초마다 갱신"));
+			await reply(usual);
+
+			setHidden(true);
+			pass(10 * 60 * 1000);
+			setHidden(false);
+			assert.equal(text("#ingest-status"), "확인 중");
+			assert.true($("#ingest-status").hasClass("state-unknown"));
+			assert.equal(text("#open-alerts"), "열린 Alert 확인 중");
+			assert.equal(text("#overview-status"), "다시 읽는 중… 아래는 " + time(Date.parse(DATE)) + "의 값입니다.");
+			await network.take().reply(200, { status: "ok" });
+			await takeSummary().reply(0, "");
+			assert.true(text("#ingest-status").startsWith("갱신 못 함 · " + time(Date.parse(DATE)) + "에 정상"), text("#ingest-status"));
+			assert.true(text("#open-alerts").includes("갱신 못 함"));
+
+			// 실패를 이미 알린 값은 갱신할 때마다 깜빡이지 않는다.
+			const request = await next();
+			assert.true(text("#ingest-status").startsWith("갱신 못 함"));
+			await reply(request, {}, "Thu, 24 Dec 2026 03:09:30 GMT");
+			assert.true(text("#ingest-status").startsWith("멈춤"));
+		} finally {
+			Date.now = now;
+		}
+	});
+
+	QUnit.test("200이어도 둘 다 실패했으면 일부가 아니라 전체의 실패다", async function (assert) {
+		await open({ events: down("search_failed"), alerts: down("alert_store_failed") });
+		assert.equal(text("#overview-status"), "갱신하지 못했습니다. 30초마다 다시 읽습니다.");
+		await reply(await next(), { events: down("search_failed") });
+		assert.equal(text("#overview-status"), "일부를 갱신하지 못했습니다. 30초마다 다시 읽습니다.");
 	});
 
 	QUnit.test("갱신해도 읽던 막대가 남고, 화면 낭독기에는 옮길 때만 알린다", async function (assert) {

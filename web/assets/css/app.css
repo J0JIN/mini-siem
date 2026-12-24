@@ -382,17 +382,6 @@ th {
 	background: var(--text);
 }
 
-@media (forced-colors: active) {
-	.histogram-bars > div > div,
-	.share,
-	.state-ok::before,
-	.state-warning::before,
-	.severity::before {
-		forced-color-adjust: none;
-		background: CanvasText;
-	}
-}
-
 /* ---- Overview ---- */
 
 .overview-bar {
@@ -744,6 +733,22 @@ th {
 	background: var(--bg);
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
+}
+
+/* 위의 배경색을 덮도록 뒤에 둔다. */
+@media (forced-colors: active) {
+	.histogram-bars > div > div,
+	.share,
+	.state-ok::before,
+	.state-warning::before,
+	.severity::before {
+		forced-color-adjust: none;
+		background: CanvasText;
+	}
+
+	.histogram-bars.pickable > .selected > div {
+		background: Highlight;
+	}
 }
 
 @media (max-width: 720px) {

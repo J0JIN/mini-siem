@@ -90,6 +90,8 @@ window.MiniSIEM = { views: {} };
 
 		health: function () { return request("GET", "/health", { timeout: 5000 }); },
 
+		now: function () { return Date.now() + skew; }, // 서버의 시각
+
 		summary: summary,
 
 		search: function (body, signal) { return request("POST", "/events/search", { body: body, signal: signal }); },

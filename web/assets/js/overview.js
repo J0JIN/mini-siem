@@ -72,9 +72,13 @@
 		span = SPANS[range];
 		$("#overview-range").val(range);
 		$status.text("불러오는 중…");
+		// 목록에 선택한 글자가 남아 있으면 fill이 이전 구간의 값을 그대로 둔다.
+		if (selectedIn($events[0])) getSelection().removeAllRanges();
 		// 다른 구간의 값이므로 새 값이 올 때까지 흐리게 두고 누를 수 없게 한다.
 		$events.attr("aria-busy", "true").prop("inert", true);
 	}
+
+	function wait(at) { $status.text("다시 읽는 중… 아래는 " + format.range(at) + "의 값입니다."); }
 
 	function show(summary) {
 		const place = readingPlace();
@@ -97,8 +101,8 @@
 
 	function draw({ events, alerts, error }) {
 		$events.removeAttr("aria-busy").prop("inert", false);
-		$status.text(error || events.error || alerts.error ? (error ? "" : "일부를 ") + "갱신하지 못했습니다. 30초마다 다시 읽습니다." :
-			format.range(events.at) + " 기준 · 30초마다 갱신");
+		$status.text(!events.error && !alerts.error ? format.range(events.at) + " 기준 · 30초마다 갱신" :
+			(events.error && alerts.error ? "" : "일부를 ") + "갱신하지 못했습니다. 30초마다 다시 읽습니다.");
 		showProblem($("#overview-error"), error);
 		showPart($alerts, alerts, error, "Alert를 읽지 못함", drawAlerts);
 		showPart($events, events, error, "이벤트를 읽지 못함", drawEvents);
@@ -138,7 +142,10 @@
 
 	// 줄은 data-key로 구분하고, 줄마다 누를 수 있는 것은 많아야 하나다.
 	// focus가 있는 줄은 옮기거나 새로 만들지 않고 그 자리에서 고친다. DOM에서 빠지면 focus를 잃는다.
+	// 선택한 글자가 있는 목록은 선택을 푼 다음의 갱신에서 바꾼다. 그동안 값과 링크는 앞의 구간 그대로다.
 	function fill(list, rows) {
+		if (selectedIn(list)) return;
+		if (list.children.length === rows.length && rows.every(function (row, i) { return row.isEqualNode(list.children[i]); })) return;
 		const old = Array.from(list.children).find(function (row) { return row.contains(document.activeElement); });
 		if (!old) return list.replaceChildren(...rows);
 		const link = document.activeElement;
@@ -149,11 +156,16 @@
 			return surround(list, [...rows, old], old, rows.length);
 		}
 		const next = rows[i].querySelector("a");
-		link.href = next.href;
+		link.setAttribute("href", next.getAttribute("href"));
 		const cells = Array.from(rows[i].children);
 		surround(old, cells, link, cells.indexOf(next));
 		link.replaceChildren(...next.childNodes);
 		surround(list, rows, old, i);
+	}
+
+	function selectedIn(el) {
+		const selection = getSelection();
+		return !selection.isCollapsed && selection.containsNode(el, true);
 	}
 
 	// parent의 자식을 children으로 바꾸되 i번째 자리에는 이미 있는 kept를 움직이지 않고 둔다.
@@ -227,5 +239,5 @@
 		});
 	}
 
-	MiniSIEM.views.overview = { open: open, update: update, close: close, span: function () { return span; }, show: show };
+	MiniSIEM.views.overview = { open: open, update: update, close: close, span: function () { return span; }, show: show, wait: wait };
 })();
