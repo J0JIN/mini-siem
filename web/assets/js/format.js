@@ -6,6 +6,7 @@
 	const FIELDS = ["id", "timestamp", "ingested_at", "source_type", "source", "host", "severity", "category", "action",
 		"message", "src_ip", "dst_ip", "username", "process_name", "event_code", "tags"];
 	const MAX_QUERY_BYTES = 4096;
+	const MAX_CONDITIONS = 50;
 	const MAX_PATH_DEPTH = 32;
 
 	function pad(n, width) { return String(n).padStart(width || 2, "0"); }
@@ -29,6 +30,12 @@
 	// 시각 하나만 주면 그 시각만 쓴다.
 	function range(...times) {
 		return times.map(function (at) { return time(at).replace(/\.000$/, ""); }).join(" ~ ");
+	}
+
+	// 값을 지금 읽었다는 표시. 시각은 서버의 것이다. "2026-12-24 14:33:07 기준 (UTC+09:00)"
+	function readAt() {
+		const now = MiniSIEM.api.now();
+		return time(now).slice(0, 19) + " 기준 (" + utcOffset(now) + ")";
 	}
 
 	function count(n) { return Number(n).toLocaleString("ko-KR"); }
@@ -56,6 +63,11 @@
 	function duration(ms) {
 		const [unit, name] = [[86400, "일"], [3600, "시간"], [60, "분"], [1, "초"]].find(function ([size]) { return ms >= size * 1000; }) || [1, "초"];
 		return Math.floor(ms / 1000 / unit) + name;
+	}
+
+	// 초를 나머지 없이 쓸 수 있는 가장 큰 단위로 바꾼다. "90초", "5분", "24시간"
+	function interval(seconds) {
+		return seconds % 3600 === 0 ? seconds / 3600 + "시간" : seconds % 60 === 0 ? seconds / 60 + "분" : seconds + "초";
 	}
 
 	// error는 MiniSIEM.api가 거부한 값이다. retry를 주면 다시 시도 버튼을 붙인다.
@@ -104,8 +116,7 @@
 			const selected = index < 0 ? null : start(index);
 			const max = Math.max(...data.buckets.map(function (b) { return b.count; }));
 			const seconds = data.interval_seconds;
-			const unit = seconds % 3600 === 0 ? seconds / 3600 + "시간" : seconds % 60 === 0 ? seconds / 60 + "분" : seconds + "초";
-			idle = "구간 " + unit + " · 최대 " + count(max) + "건" + (pick ? " · 막대를 누르거나 Enter로 검색" : "");
+			idle = "구간 " + interval(seconds) + " · 최대 " + count(max) + "건" + (pick ? " · 막대를 누르거나 Enter로 검색" : "");
 			buckets = data.buckets;
 			width = seconds * 1000;
 			$slots = buckets.map(function (b) {
@@ -215,8 +226,29 @@
 		return tooLong(result) ? null : result;
 	}
 
+	// 검색식 오류의 자리를 표시한 검색식. position은 1부터 세는 문자 수이고 식의 끝을 가리킬 수도 있다.
+	// start와 end는 입력란에서 그 글자를 고를 때 쓴다.
+	function markQuery(query, position) {
+		const chars = Array.from(query);
+		const before = chars.slice(0, position - 1).join("");
+		const at = chars[position - 1] || "";
+		const $el = $("<pre>").append(document.createTextNode(before), $("<mark>").text(at.trim() ? at : at + "\u00a0"),
+			document.createTextNode(chars.slice(position).join("")));
+		return { $el: $el, start: before.length, end: before.length + at.length };
+	}
+
+	// 값 대신 해시가 든 group_key다. 조건이 아니라 검색할 수 없다.
+	function hashedGroup(key) { return /^\S+ sha256:[0-9a-f]{64}$/.test(key); }
+
+	// 규칙의 검색식에 탐지한 그룹(group_key)을 더한다. 검색식의 한도를 넘거나 검색할 수 없는 그룹이면 null이다.
+	function groupQuery(query, key) {
+		if (key === "") return query;
+		if (hashedGroup(key) || splitQuery(query).terms.length >= MAX_CONDITIONS) return null;
+		return addCondition(query, key);
+	}
+
 	MiniSIEM.format = {
-		time, utcOffset, range, count, clip, duration, severity, alertStatus, valueText, errorBox, link, histogram,
-		prettyJSON, jsonMembers, condition, splitQuery, addCondition,
+		time, utcOffset, range, readAt, count, clip, duration, interval, severity, alertStatus, valueText, errorBox, link, histogram,
+		prettyJSON, jsonMembers, condition, splitQuery, addCondition, markQuery, hashedGroup, groupQuery,
 	};
 })();

@@ -1,0 +1,448 @@
+QUnit.module("alerts.js", function (hooks) {
+	const HTML = "<img src=x onerror=alert(1)>";
+	const RULE = "11111111-0000-4000-8000-000000000000";
+	const { format } = MiniSIEM;
+
+	hooks.afterEach(async function (assert) {
+		await visit("#/blank");
+		assert.equal(network.count(), 0, "확인하지 않은 요청이 없음");
+	});
+
+	function alert(i, fields) {
+		return {
+			id: "a" + i, rule_id: RULE, rule_name: "규칙 이름", severity: 4, status: "open", group_key: "src_ip=10.0.0.8", title: "Alert " + i, summary: "",
+			first_seen: "2026-12-24T01:00:00Z", last_seen: "2026-12-24T01:04:00.5Z", event_count: 7, evidence_event_ids: ["e1", "e2"],
+			created_at: "2026-12-24T01:05:00.123456Z", updated_at: "2026-12-24T01:05:00.123456Z", ...fields,
+		};
+	}
+
+	function event(id, fields) {
+		return { id: id, timestamp: "2026-12-24T01:04:00.5Z", source_type: "auth", source: "s", severity: 3, message: "m " + id, attributes: {}, ...fields };
+	}
+
+	function detail(fields, evidence) {
+		return alert(1, { evidence: { events: [event("e1", { message: HTML }), event("e2", { timestamp: "2026-12-24T00:59:00Z" })], missing_event_ids: [], error: null, ...evidence }, ...fields });
+	}
+
+	function rule(fields) {
+		return { id: RULE, name: "규칙 이름", query: "action=failure", updated_at: "2026-12-24T01:00:00Z", ...fields };
+	}
+
+	const DOWN = { code: "alert_store_failed", message: "서버의 문구 " + HTML, details: {}, request_id: "r-1" };
+
+	// ---- 요청 ----
+
+	function take(name) {
+		const request = network.take();
+		const [path, query] = request.name.split("?");
+		if (path !== name) throw new Error(name + "이 아님: " + request.name);
+		request.params = Object.fromEntries(new URLSearchParams(query));
+		return request;
+	}
+
+	// 화면에 들어가면 규칙 목록과 Alert 목록을 읽는다.
+	async function start(hash) {
+		await visit(hash);
+		await take("GET /api/v1/rules").reply(200, { items: [{ id: RULE, name: HTML }] });
+		return take("GET /api/v1/alerts");
+	}
+
+	async function openDetail(fields, evidence, ruleStatus, ruleBody) {
+		await (await start("#/alerts?id=a1")).reply(200, { items: [alert(1), alert(2)], next_cursor: null });
+		await take("GET /api/v1/alerts/a1").reply(200, detail(fields, evidence));
+		await take("GET /api/v1/rules/" + RULE).reply(ruleStatus || 200, ruleBody || rule());
+	}
+
+	async function takeSummary() { // MiniSIEM.refresh가 보낸 상단의 요청
+		const request = take("GET /api/v1/dashboard/summary");
+		await request.reply(503, {});
+	}
+
+	function button(text) { return $("#app-root button").filter(function () { return $(this).text() === text; }); }
+	function texts($all) { return $all.map(function () { return $(this).text(); }).get(); }
+	function status() { return $("#alerts-status").text(); }
+	function drawer() { return $("#alert-drawer")[0]; }
+	function target(link) {
+		const [path, query] = $(link).attr("href").split("?");
+		return [path, Object.fromEntries(new URLSearchParams(query))];
+	}
+
+	// ---- 목록 ----
+
+	QUnit.test("불러오는 중, 성공, 더 보기", async function (assert) {
+		const request = await start("#/alerts");
+		assert.deepEqual(request.params, { page_size: "50" }, "조건이 없으면 보내지 않는다");
+		assert.equal(status(), "불러오는 중…");
+		assert.equal($("#alerts-results").attr("aria-busy"), "true");
+		await request.reply(200, { items: [alert(1, { title: HTML }), alert(2, { status: "closed" })], next_cursor: "c1" });
+		assert.true(/^앞 2건 표시 · 더 있음 · .+ 기준 \(UTC[+-]\d\d:\d\d\)$/.test(status()), status());
+		assert.deepEqual(texts($("#alerts-list a")), [HTML, "Alert 2"]);
+		assert.deepEqual(texts($("#alerts-list .alert-status")), ["열림", "닫힘"]);
+		assert.equal($("#app-root img").length, 0);
+
+		button("더 보기").trigger("focus").trigger("click");
+		assert.equal(document.activeElement, $("#alerts-status")[0]);
+		const next = take("GET /api/v1/alerts");
+		assert.deepEqual(next.params, { page_size: "50", cursor: "c1" });
+		await next.reply(200, { items: [alert(3)], next_cursor: null });
+		assert.true(/^Alert 3건 · /.test(status()), status());
+		assert.equal($(document.activeElement).text(), "Alert 3", "이어 읽은 첫 줄로 간다");
+		assert.equal(button("더 보기").length, 0);
+	});
+
+	QUnit.test("이어 읽기가 실패하면 읽은 것은 남고 같은 자리에서 다시 읽는다", async function (assert) {
+		await (await start("#/alerts")).reply(200, { items: [alert(1)], next_cursor: "c1" });
+		button("더 보기").trigger("click");
+		await take("GET /api/v1/alerts").reply(503, DOWN);
+		assert.equal($("#alerts-list li").length, 1);
+		assert.true(status().includes("나머지를 읽지 못했습니다"));
+		button("다시 시도").trigger("click");
+		const again = take("GET /api/v1/alerts");
+		assert.equal(again.params.cursor, "c1");
+		await again.reply(200, { items: [alert(2)], next_cursor: null });
+		assert.equal($("#alerts-list li").length, 2);
+		assert.equal($("#alerts-error").children().length, 0);
+	});
+
+	QUnit.test.each("0건은 조건이 있을 때와 없을 때를 나눠 알린다", {
+		"조건 없음": ["#/alerts", "만들어진 Alert가 없습니다"],
+		"조건 있음": ["#/alerts?status=open", "조건에 맞는 Alert가 없습니다"],
+	}, async function (assert, [hash, want]) {
+		await (await start(hash)).reply(200, { items: [], next_cursor: null });
+		assert.true(status().startsWith("Alert 0건"));
+		assert.true($("#alerts-more .empty").text().startsWith(want));
+	});
+
+	QUnit.test("실패는 0건으로 보이지 않는다", async function (assert) {
+		await (await start("#/alerts")).reply(503, DOWN);
+		assert.equal(status(), "목록을 읽지 못했습니다.");
+		assert.equal($("#alerts-error p").text(), DOWN.message);
+		assert.equal($(".empty").length, 0);
+		button("다시 시도").trigger("click");
+		await take("GET /api/v1/alerts").reply(200, { items: [alert(1)], next_cursor: null });
+		assert.equal($("#alerts-error").children().length, 0);
+	});
+
+	QUnit.test("조건이 잘못되면 서버의 이유를 보여 주고 다시 시도는 없다", async function (assert) {
+		await (await start("#/alerts?severity=9")).reply(400, { code: "invalid_filter", message: "m", details: { errors: [{ field: "severity", message: HTML }] }, request_id: "r" });
+		assert.equal($("#alerts-error li").text(), "severity: " + HTML);
+		assert.equal(button("다시 시도").length, 0);
+	});
+
+	QUnit.test("늦게 온 앞의 목록은 새 목록을 덮지 않는다", async function (assert) {
+		const first = await start("#/alerts?status=open");
+		await visit("#/alerts?status=closed");
+		const second = take("GET /api/v1/alerts");
+		assert.true(first.aborted);
+		await second.reply(200, { items: [alert(2)], next_cursor: null });
+		await first.reply(200, { items: [alert(1)], next_cursor: null });
+		assert.deepEqual(texts($("#alerts-list a")), ["Alert 2"]);
+	});
+
+	// ---- 조건 ----
+
+	QUnit.test("주소의 조건을 보내고 폼에 보여 준다", async function (assert) {
+		const request = await start("#/alerts?" + new URLSearchParams({ status: "open", severity: 4, rule_id: RULE, range: "24h" }));
+		const { from, ...rest } = request.params;
+		assert.deepEqual(rest, { status: "open", severity: "4", rule_id: RULE, page_size: "50" });
+		assert.true(Math.abs(MiniSIEM.api.now() - Date.parse(from) - 24 * 3600 * 1000) < 60 * 1000);
+		assert.deepEqual($("#alerts-form select").map(function () { return $(this).val(); }).get(), ["open", "4", RULE, "24h"]);
+		assert.equal($("#alerts-rule :selected").text(), HTML);
+		assert.notEqual($("#time-range").text(), "");
+		await request.reply(200, { items: [], next_cursor: null });
+	});
+
+	QUnit.test("전체를 고르면 조건을 뺀다", async function (assert) {
+		await (await start("#/alerts?status=open&severity=4&range=7d")).reply(200, { items: [], next_cursor: null });
+		$("#alerts-form select").val("");
+		const changed = hashChanged();
+		$("#alerts-form").trigger("submit");
+		await changed;
+		assert.equal(location.hash, "#/alerts?");
+		assert.deepEqual(take("GET /api/v1/alerts").params, { page_size: "50" });
+		assert.equal($("#time-range").text(), "");
+	});
+
+	QUnit.test("직접 지정한 시각은 고치지 않으면 그대로 다시 보낸다", async function (assert) {
+		const from = "2026-12-24T00:00:00.123456Z";
+		assert.equal((await start("#/alerts?from=" + from)).params.from, from);
+		assert.equal($("#alerts-range").val(), "custom");
+		$("#alerts-to").val("2026-12-25T00:00:00");
+		const changed = hashChanged();
+		$("#alerts-form").trigger("submit");
+		await changed;
+		assert.deepEqual(take("GET /api/v1/alerts").params, { from: from, to: new Date("2026-12-25T00:00:00").toISOString(), page_size: "50" });
+	});
+
+	QUnit.test("같은 조건으로 조회하면 다시 읽고, 읽지 못한 규칙 목록도 다시 읽는다", async function (assert) {
+		await visit("#/alerts?rule_id=" + RULE);
+		await take("GET /api/v1/rules").reply(503, DOWN);
+		await take("GET /api/v1/alerts").reply(200, { items: [], next_cursor: null });
+		assert.false($("#alerts-rule-note").prop("hidden"));
+		assert.equal($("#alerts-rule").val(), RULE, "목록에 없어도 조건은 남는다");
+		$("#alerts-form").trigger("submit");
+		await take("GET /api/v1/rules").reply(200, { items: [{ id: RULE, name: "이름" }] });
+		assert.true($("#alerts-rule-note").prop("hidden"));
+		assert.equal($("#alerts-rule :selected").text(), "이름");
+		await take("GET /api/v1/alerts").reply(200, { items: [], next_cursor: null });
+	});
+
+	QUnit.test("규칙 목록에 있는 이름은 다시 조회해도 남는다", async function (assert) {
+		await (await start("#/alerts?rule_id=" + RULE)).reply(200, { items: [], next_cursor: null });
+		await visit("#/alerts?status=open&rule_id=" + RULE);
+		assert.equal($("#alerts-rule :selected").text(), HTML);
+		await take("GET /api/v1/alerts").reply(200, { items: [], next_cursor: null });
+	});
+
+	// 서버는 대문자 id도 받고 소문자로 응답한다.
+	QUnit.test("대문자 주소의 규칙도 목록의 이름으로 보인다", async function (assert) {
+		const id = "abcdef11-0000-4000-8000-000000000000";
+		await visit("#/alerts?rule_id=" + id.toUpperCase());
+		await take("GET /api/v1/rules").reply(200, { items: [{ id: id, name: "이름" }] });
+		await take("GET /api/v1/alerts").reply(200, { items: [], next_cursor: null });
+		assert.equal($("#alerts-rule :selected").text(), "이름");
+		assert.equal($("#alerts-rule option").length, 2, "같은 규칙이 두 번 나오지 않는다");
+	});
+
+	QUnit.test("대문자 주소로 연 상세를 닫으면 그 줄로 focus가 간다", async function (assert) {
+		await (await start("#/alerts?id=A1")).reply(200, { items: [alert(1)], next_cursor: null });
+		await network.take().reply(404, DOWN);
+		document.activeElement.blur();
+		await visit("#/alerts");
+		assert.equal($(document.activeElement).text(), "Alert 1");
+	});
+
+	QUnit.test.each("모르는 조건은 무시하지 않고 서버에 보낸다", {
+		"모르는 기간": ["range=1y", { range: "1y" }],
+		"모르는 이름": ["state=open", { state: "open" }],
+		"기간을 두 가지로 지정": ["range=1h&from=2026-12-24T00:00:00Z", { range: "1h", from: "2026-12-24T00:00:00Z" }],
+		"읽을 수 없는 시각": ["from=abc", { from: "abc" }],
+		"읽을 수 없는 끝": ["from=2026-12-24T00:00:00Z&to=abc", { from: "2026-12-24T00:00:00Z", to: "abc" }],
+	}, async function (assert, [query, want]) {
+		const request = await start("#/alerts?" + query);
+		assert.deepEqual(request.params, { ...want, page_size: "50" });
+		assert.false($("#time-range").text().includes("abc"));
+		await request.reply(400, { code: "invalid_filter", message: "m", details: { errors: [] }, request_id: "r" });
+		assert.equal($("#time-range").text(), "", "거부된 기간은 상단에 남지 않는다");
+	});
+
+	QUnit.test("되풀이한 조건도 그대로 보낸다", async function (assert) {
+		await visit("#/alerts?status=open&status=closed");
+		await take("GET /api/v1/rules").reply(200, { items: [] });
+		const request = network.take();
+		assert.equal(request.name, "GET /api/v1/alerts?status=open&status=closed&page_size=50");
+		await request.reply(200, { items: [], next_cursor: null });
+	});
+
+	QUnit.test("읽을 수 없는 날짜는 그 입력에 표시하고, 고치면 지운다", async function (assert) {
+		await (await start("#/alerts")).reply(200, { items: [], next_cursor: null });
+		$("#alerts-range").val("custom").trigger("change");
+		const $to = $("#alerts-to");
+		Object.defineProperty($to[0], "validity", { value: { badInput: true } }); // 일부만 입력한 상태. 스크립트로는 만들 수 없다.
+		$("#alerts-form").trigger("submit");
+		assert.equal(network.count(), 0);
+		assert.equal($to.attr("aria-invalid"), "true");
+		assert.true($("#" + $to.attr("aria-describedby")).text().includes("기간을 읽을 수 없음"));
+		assert.equal(document.activeElement, $to[0]);
+		assert.equal($("#alerts-from").attr("aria-invalid"), undefined);
+		$to.trigger("input");
+		assert.equal($to.attr("aria-invalid"), undefined);
+		assert.equal($to.attr("aria-describedby"), undefined);
+	});
+
+	// ---- 상세 ----
+
+	QUnit.test("상세를 열고 닫아도 목록은 다시 읽지 않고 조건은 남는다", async function (assert) {
+		await (await start("#/alerts?status=open")).reply(200, { items: [alert(1)], next_cursor: null });
+		const link = $("#alerts-list a").trigger("focus")[0];
+		await visit(link.getAttribute("href"));
+		assert.equal(location.hash, "#/alerts?status=open&id=a1");
+		assert.true(drawer().open);
+		await take("GET /api/v1/alerts/a1").reply(200, detail());
+		await take("GET /api/v1/rules/" + RULE).reply(200, rule());
+		const changed = hashChanged();
+		$("#alert-close").trigger("click");
+		await changed;
+		assert.equal(location.hash, "#/alerts?status=open");
+		assert.false(drawer().open);
+		assert.equal(document.activeElement, link);
+	});
+
+	QUnit.test.each("상세를 닫자마자 다른 Alert를 열면 그 상세가 남는다", {
+		"닫기 버튼": function () { $("#alert-close").trigger("click"); },
+		"바깥": function () { $("#alert-drawer").trigger("click"); },
+		"Escape": function () { drawer().requestClose(); }, // 브라우저가 하는 것과 같이 cancel을 거쳐 닫는다.
+	}, async function (assert, dismiss) {
+		await (await start("#/alerts?id=a1")).reply(200, { items: [alert(1), alert(2)], next_cursor: null });
+		const first = take("GET /api/v1/alerts/a1");
+		dismiss();
+		location.hash = "#/alerts?id=a2";
+		// close 이벤트가 주소 변경보다 먼저 올 수도 있다. 대화상자를 바로 닫았으면 여기서 주소가 되돌아간다.
+		drawer().dispatchEvent(new Event("close"));
+		// 늦게 오는 close 이벤트까지 지나가게 한다.
+		for (let i = 0; i < 3; i++) await new Promise(function (resolve) { requestAnimationFrame(function () { setTimeout(resolve); }); });
+		assert.true(first.aborted);
+		assert.equal(location.hash, "#/alerts?id=a2");
+		assert.true(drawer().open);
+		while (network.count()) {
+			const request = network.take();
+			if (!request.aborted) await request.reply(503, DOWN);
+		}
+	});
+
+	QUnit.test("값과 근거를 글자 그대로 보여 주고 이벤트 하나로 가는 링크를 만든다", async function (assert) {
+		await openDetail({ title: HTML, summary: HTML, group_key: 'username="' + HTML + '"' });
+		assert.equal($("#alert-title").text(), HTML);
+		assert.equal($("#app-root img").length, 0);
+		assert.deepEqual(texts($(".evidence-message")), [HTML, "m e2"]);
+		assert.deepEqual(target($(".evidence a")[0]), ["#/search", { q: "id=e1", from: "2026-12-24T01:04:00.500Z", to: "2026-12-24T01:04:00.501Z" }]);
+	});
+
+	QUnit.test.each("근거를 읽지 못한 것, 지워진 것, 없는 것을 구분한다", {
+		"읽지 못함": [{ events: null, missing_event_ids: null, error: { code: "evidence_timeout", message: HTML } }, HTML, 2],
+		"일부가 지워짐": [{ events: [event("e1")], missing_event_ids: ["e2"] }, "근거 1건은 보관 기간(30일)이 지나 볼 수 없습니다.", 1],
+		"모두 지워짐": [{ events: [], missing_event_ids: ["e1", "e2"] }, "근거 2건은 보관 기간(30일)이 지나 볼 수 없습니다.", 0],
+		"없음": [{ events: [], missing_event_ids: [] }, "이 Alert에는 근거 이벤트가 없습니다.", 0],
+	}, async function (assert, [evidence, want, links]) {
+		await openDetail({}, evidence);
+		const $evidence = $("#alert-body h3:last").next();
+		assert.true($evidence.text().includes(want), $evidence.text());
+		assert.equal($evidence.find(".error-box").length, evidence.error ? 1 : 0);
+		assert.equal($evidence.find("li a").length, links);
+	});
+
+	QUnit.test("근거를 읽지 못하면 id로 하나씩 찾게 하고, 다시 시도하면 Alert를 다시 읽는다", async function (assert) {
+		await openDetail({}, { events: null, missing_event_ids: null, error: { code: "evidence_too_large", message: "m" } });
+		assert.deepEqual(target($("#alert-body li a")[1]), ["#/search", { q: "id=e2", from: "2026-12-23T01:04:00.501Z", to: "2026-12-24T01:04:00.501Z" }]);
+		assert.equal(target($("#alert-related a"))[1].from, "2026-12-23T01:04:00.501Z", "근거가 있을 수 있는 구간을 모두 넣는다");
+		button("다시 시도").trigger("click");
+		await take("GET /api/v1/alerts/a1").reply(200, detail());
+		await take("GET /api/v1/rules/" + RULE).reply(200, rule());
+		assert.equal($("#alert-body .error-box").length, 0);
+	});
+
+	QUnit.test("없는 Alert", async function (assert) {
+		await (await start("#/alerts?id=a1")).reply(200, { items: [], next_cursor: null });
+		await take("GET /api/v1/alerts/a1").reply(404, { code: "alert_not_found", message: "없음", details: {}, request_id: "r" });
+		assert.equal($("#alert-state p").text(), "없음");
+		assert.equal(button("다시 시도").length, 0);
+	});
+
+	QUnit.test("다른 Alert를 열면 늦게 온 앞의 상세를 버린다", async function (assert) {
+		await (await start("#/alerts?id=a1")).reply(200, { items: [], next_cursor: null });
+		const first = take("GET /api/v1/alerts/a1");
+		await visit("#/alerts?id=a2");
+		assert.true(first.aborted);
+		await take("GET /api/v1/alerts/a2").reply(200, detail({ id: "a2", title: "둘째" }));
+		await first.reply(200, detail());
+		assert.equal($("#alert-title").text(), "둘째");
+		await take("GET /api/v1/rules/" + RULE).reply(200, rule());
+	});
+
+	// ---- 관련 이벤트 ----
+
+	const LONG = Array(50).fill("a").join(" ");
+	const LATER = "2026-12-24T01:05:01Z";
+	QUnit.test.each("관련 검색은 근거를 포함하는 조건으로만 만든다", {
+		"그대로인 규칙": [{}, 200, {}, "action=failure src_ip=10.0.0.8", "규칙의 검색식과 그룹으로 찾습니다"],
+		"그룹 없는 규칙": [{ group_key: "" }, 200, {}, "action=failure", "규칙의 검색식으로 찾습니다"],
+		"바뀐 규칙": [{}, 200, { updated_at: LATER }, "src_ip=10.0.0.8", "규칙이 바뀌어 그룹만으로"],
+		"지워진 규칙": [{}, 404, {}, "src_ip=10.0.0.8", "규칙이 지워져 그룹만으로"],
+		"한도를 넘는 검색식": [{}, 200, { query: LONG }, "src_ip=10.0.0.8", "검색식이 너무 길어 그룹만으로"],
+		"해시로 바뀐 그룹": [{ group_key: "username sha256:" + "0".repeat(64) }, 200, {}, null, "해시로 저장됐습니다"],
+		"그룹이 없고 바뀐 규칙": [{ group_key: "" }, 200, { updated_at: LATER }, null, "검색을 만들 수 없습니다"],
+		"그룹이 없고 지워진 규칙": [{ group_key: "" }, 404, {}, null, "검색을 만들 수 없습니다"],
+	}, async function (assert, [fields, status, ruleFields, query, note]) {
+		await openDetail(fields, {}, status, status === 200 ? rule(ruleFields) : { code: "rule_not_found", message: "m", details: {}, request_id: "" });
+		const $links = $("#alert-related a");
+		assert.true($("#alert-related").text().includes(note), $("#alert-related").text());
+		if (query === null) return assert.equal($links.length, 0);
+		// 근거 중 하나가 first_seen보다 이르다.
+		assert.deepEqual(target($links), ["#/search", { q: query, from: "2026-12-24T00:59:00.000Z", to: "2026-12-24T01:04:00.501Z" }]);
+	});
+
+	QUnit.test("오래 갱신된 Alert의 구간은 검색의 최대 기간으로 자른다", async function (assert) {
+		await openDetail({ first_seen: "2026-11-20T00:00:00Z" });
+		assert.equal(target($("#alert-related a"))[1].from, "2026-11-24T01:04:00.501Z");
+	});
+
+	QUnit.test("규칙을 읽지 못하면 지워졌다고 하지 않고 다시 읽게 한다", async function (assert) {
+		await openDetail({}, {}, 503, DOWN);
+		assert.equal($("#alert-related a").length, 0);
+		assert.false($("#alert-body dl").text().includes("지워진"));
+		button("다시 시도").trigger("click");
+		await take("GET /api/v1/rules/" + RULE).reply(200, rule());
+		assert.equal($("#alert-related a").length, 1);
+	});
+
+	// ---- 상태 변경 ----
+
+	QUnit.test.each("지금 상태에서 바꿀 수 있는 것만 보인다", {
+		"열림": ["open", ["조사 중으로 변경", "닫힘으로 변경"]],
+		"조사 중": ["investigating", ["닫힘으로 변경"]],
+		"닫힘": ["closed", ["조사 중으로 변경"]],
+	}, async function (assert, [status, want]) {
+		await openDetail({ status: status });
+		assert.deepEqual(texts($("#alert-state .actions button")), want);
+	});
+
+	QUnit.test("상태를 바꾸면 상세, 목록, 상단이 함께 바뀐다", async function (assert) {
+		await openDetail();
+		button("조사 중으로 변경").trigger("click");
+		assert.true($("#alert-state .actions button").prop("disabled"), "두 번 보내지 않는다");
+		const request = take("PATCH /api/v1/alerts/a1/status");
+		assert.deepEqual(request.body, { status: "investigating" });
+		await request.reply(200, alert(1, { status: "investigating" }));
+		await takeSummary();
+		assert.equal($("#alert-state b").text(), "조사 중");
+		assert.deepEqual(texts($("#alerts-list .alert-status")), ["조사 중", "열림"]);
+		assert.equal(document.activeElement, $("#alert-notice")[0]);
+		assert.equal($(".evidence li").length, 2, "근거는 그대로다");
+	});
+
+	QUnit.test("409면 다시 읽어 지금 상태를 보여 준다", async function (assert) {
+		await openDetail();
+		button("조사 중으로 변경").trigger("click");
+		await take("PATCH /api/v1/alerts/a1/status").reply(409, { code: "invalid_transition", message: "m", details: {}, request_id: "r" });
+		await takeSummary();
+		await take("GET /api/v1/alerts/a1").reply(200, detail({ status: "closed" }));
+		await take("GET /api/v1/rules/" + RULE).reply(200, rule());
+		assert.equal($("#alert-state b").text(), "닫힘");
+		assert.true($("#alert-notice").text().startsWith("상태를 바꾸지 않았습니다."));
+		assert.equal($("#alerts-list .alert-status").first().text(), "닫힘");
+	});
+
+	QUnit.test("반영됐는지 모르는 실패는 다시 읽게 한다", async function (assert) {
+		await openDetail();
+		button("닫힘으로 변경").trigger("click");
+		await take("PATCH /api/v1/alerts/a1/status").reply(503, DOWN);
+		assert.equal($("#alert-state b").text(), "열림");
+		assert.true($("#alert-state .error-box strong").text().startsWith("상태가 바뀌었는지 알 수 없음"));
+		assert.true($("#alert-state .error-box").text().includes(DOWN.message));
+		button("Alert 다시 읽기").trigger("click");
+		await take("GET /api/v1/alerts/a1").reply(200, detail({ status: "closed" }));
+		await take("GET /api/v1/rules/" + RULE).reply(200, rule());
+		assert.equal($("#alert-state b").text(), "닫힘");
+	});
+
+	QUnit.test("바꾸는 중에 상세를 닫아도 요청은 취소하지 않고 결과를 목록에 알린다", async function (assert) {
+		await openDetail();
+		button("닫힘으로 변경").trigger("click");
+		const request = take("PATCH /api/v1/alerts/a1/status");
+		await visit("#/alerts");
+		assert.false(request.aborted);
+		await request.reply(200, alert(1, { status: "closed" }));
+		await takeSummary();
+		assert.equal($("#alerts-list .alert-status").first().text(), "닫힘");
+
+		await visit("#/alerts?id=a2");
+		await take("GET /api/v1/alerts/a2").reply(200, detail({ id: "a2" }));
+		await take("GET /api/v1/rules/" + RULE).reply(200, rule());
+		button("닫힘으로 변경").trigger("click");
+		const failed = take("PATCH /api/v1/alerts/a2/status");
+		await visit("#/alerts");
+		await failed.reply(503, DOWN);
+		assert.equal($("#app-reports strong").text(), "상태가 바뀌었는지 알 수 없음: Alert 1");
+		$("#app-reports button").trigger("click");
+	});
+});

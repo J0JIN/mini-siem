@@ -152,9 +152,25 @@ body {
 	font-weight: 600;
 }
 
+/* 보던 것을 밀지 않고, 아래로 내려가 있어도 보이게 띄운다. */
+#app-reports {
+	position: fixed;
+	z-index: 1;
+	right: 1rem;
+	bottom: 0.5rem;
+	max-width: min(32rem, calc(100vw - 2rem));
+	max-height: 50vh;
+	overflow-y: auto;
+}
+
 #app-root {
 	grid-area: main;
 	padding: 0.75rem 1rem;
+}
+
+/* 끝까지 내리면 알림에 가린 것이 없게 알림의 최대 높이만큼 비운다. */
+#app-reports:not(:empty) + #app-root {
+	padding-bottom: calc(50vh + 1rem);
 }
 
 /* ---- 공통 요소 ---- */
@@ -180,7 +196,7 @@ textarea {
 button,
 select,
 textarea,
-input[type="datetime-local"] {
+input:is([type="datetime-local"], [type="text"], [type="number"]) {
 	padding: 0.25rem 0.6rem;
 	border: 1px solid var(--control);
 	border-radius: 3px;
@@ -275,6 +291,7 @@ th {
 	border: 1px solid var(--border);
 	border-left: 3px solid var(--error);
 	background: var(--surface);
+	overflow-wrap: anywhere;
 }
 
 .error-box strong {
@@ -283,13 +300,11 @@ th {
 
 .error-box p {
 	margin: 0.15rem 0 0.4rem;
-	overflow-wrap: anywhere;
 }
 
 .error-box pre {
 	margin: 0 0 0.4rem;
 	white-space: pre-wrap;
-	overflow-wrap: anywhere;
 }
 
 .error-box mark {
@@ -301,7 +316,6 @@ th {
 	display: block;
 	margin-top: 0.4rem;
 	color: var(--muted);
-	overflow-wrap: anywhere;
 }
 
 /* 누르면 조건이 되는 값 */
@@ -420,7 +434,8 @@ th {
 	font-weight: 600;
 }
 
-.overview-body ul {
+.overview-body ul,
+.plain-list {
 	margin: 0;
 	padding: 0;
 	list-style: none;
@@ -500,24 +515,25 @@ th {
 
 /* ---- Search ---- */
 
-#search-form {
+.filters {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: end;
 	gap: 0.5rem;
 }
 
-#search-form label {
+.filters label {
 	display: grid;
 	gap: 0.15rem;
 	color: var(--muted);
 }
 
-#search-form :is(textarea, select, input) {
+.filters :is(textarea, select, input) {
+	max-width: 100%;
 	color: var(--text);
 }
 
-#search-form .search-query {
+.filters .search-query {
 	flex: 1 1 22rem;
 	min-width: 0;
 }
@@ -557,7 +573,8 @@ th {
 	margin: 0.5rem 0;
 }
 
-#search-status {
+#search-status,
+.list-status {
 	flex: 1 1 auto;
 	margin: 0;
 	font-weight: 600;
@@ -576,7 +593,9 @@ th {
 	padding: 0.35rem 0;
 }
 
-#search-results[aria-busy] {
+#search-results[aria-busy],
+#alerts-results[aria-busy],
+#rules-list[aria-busy] {
 	opacity: 0.5;
 }
 
@@ -651,7 +670,7 @@ th {
 	margin-top: 0.5rem;
 }
 
-#event-drawer {
+dialog.side {
 	width: min(40rem, 100vw);
 	max-width: none;
 	height: 100dvh;
@@ -664,7 +683,7 @@ th {
 	color: var(--text);
 }
 
-#event-drawer::backdrop {
+dialog::backdrop {
 	background: rgb(0 0 0 / 40%);
 }
 
@@ -735,6 +754,202 @@ th {
 	overflow-wrap: anywhere;
 }
 
+/* ---- Alerts ---- */
+
+.filters .filter-rule {
+	min-width: 0;
+}
+
+.filter-rule select {
+	width: 14rem;
+}
+
+#alerts-more {
+	margin-top: 0.5rem;
+}
+
+.actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem 0.75rem;
+	margin: 0.5rem 0;
+}
+
+.notice {
+	margin: 0.5rem 0;
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+
+.notice:empty {
+	margin: 0;
+}
+
+.drawer h2 {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.drawer header {
+	gap: 0.75rem;
+}
+
+.drawer header button {
+	flex: none;
+}
+
+.drawer p {
+	margin: 0.25rem 0;
+	overflow-wrap: anywhere;
+}
+
+.drawer dl span {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.drawer .evidence {
+	padding: 0;
+}
+
+.evidence li {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0 0.75rem;
+	padding: 0.3rem 0;
+	border-bottom: 1px solid var(--border);
+	font-variant-numeric: tabular-nums;
+}
+
+.evidence span {
+	min-width: 0;
+}
+
+.evidence-message {
+	flex-basis: 100%;
+}
+
+/* ---- Rules ---- */
+
+.rule-list,
+.detections {
+	border: 1px solid var(--border);
+	background: var(--surface);
+}
+
+:is(.rule-list, .detections):empty {
+	display: none;
+}
+
+.rule-list li {
+	display: grid;
+	grid-template-columns: 6rem 4rem minmax(0, 3fr) minmax(0, 2fr);
+	align-items: center;
+	gap: 0.15rem 0.75rem;
+	padding: 0.35rem 0.6rem;
+}
+
+:is(.rule-list, .detections) li + li {
+	border-top: 1px solid var(--border);
+}
+
+:is(.rule-list, .detections, #rule-state, #rule-title) {
+	overflow-wrap: anywhere;
+	font-variant-numeric: tabular-nums;
+}
+
+.rule-list small {
+	display: block;
+	color: var(--muted);
+}
+
+.toggle {
+	white-space: nowrap;
+}
+
+#rule-form fieldset {
+	min-width: 0;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+.rule-fields {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+	gap: 0.75rem 1rem;
+	max-width: 60rem;
+}
+
+.rule-fields .wide {
+	grid-column: 1 / -1;
+}
+
+.field {
+	min-width: 0;
+}
+
+.field > label {
+	display: block;
+	font-weight: 600;
+}
+
+.field > :is(input, select, textarea) {
+	width: 100%;
+}
+
+.field > textarea {
+	max-height: 15rem;
+	resize: vertical;
+	field-sizing: content;
+}
+
+.field > .code {
+	font-family: var(--mono);
+}
+
+.field > [aria-invalid] {
+	border-color: var(--error);
+}
+
+.field > small {
+	color: var(--muted);
+	overflow-wrap: anywhere;
+}
+
+#rule-check {
+	max-width: 60rem;
+	margin-top: 1rem;
+	padding-top: 0.75rem;
+	border-top: 1px solid var(--border);
+}
+
+.detections li {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	gap: 0 0.75rem;
+	padding: 0.3rem 0.6rem;
+}
+
+.detections small {
+	grid-column: 1 / -1;
+	color: var(--muted);
+}
+
+#rule-delete-dialog {
+	width: min(28rem, calc(100vw - 2rem));
+	border: 1px solid var(--border);
+	background: var(--surface);
+	color: var(--text);
+	overflow-wrap: anywhere;
+}
+
+button.danger {
+	border-color: var(--error);
+	color: var(--error);
+}
+
 /* 위의 배경색을 덮도록 뒤에 둔다. */
 @media (forced-colors: active) {
 	.histogram-bars > div > div,
@@ -800,6 +1015,14 @@ th {
 	.recent-alerts .number {
 		grid-column: 1 / -1;
 		text-align: left;
+	}
+
+	.rule-list li {
+		grid-template-columns: 6rem minmax(0, 1fr);
+	}
+
+	.rule-list :is(div, .state:last-child) {
+		grid-column: 1 / -1;
 	}
 
 	.search-columns-layout {

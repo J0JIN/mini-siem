@@ -1,0 +1,327 @@
+const { randomUUID } = require("node:crypto");
+const { test, expect } = require("@playwright/test");
+
+// 실제 API와 worker로 규칙에서 Alert까지 잇는다. 규칙의 이름은 "e2e "로 시작해야 CI가 그 Alert를 지운다. 규칙은 테스트가 지운다.
+// 기본 탐지 규칙(severity 5, 로그인 실패, 악성코드 차단)에 걸리는 값은 쓰지 않는다.
+const HTML = `<img src=x onerror="window.xss=1">`;
+
+let source, name, problems;
+test.beforeEach(async ({ page }) => {
+	source = "e2e-" + randomUUID();
+	name = "e2e " + source.slice(4) + " " + HTML + "n".repeat(80); // 끊을 곳이 없는 긴 이름
+	problems = [];
+	page.on("pageerror", (err) => problems.push(String(err)));
+});
+test.afterEach(async ({ page, request }) => {
+	const { items } = await (await request.get("/api/v1/rules")).json();
+	for (const rule of items.filter((item) => item.name.startsWith("e2e "))) await request.delete("/api/v1/rules/" + rule.id);
+	expect(problems).toEqual([]);
+	expect(await page.evaluate(() => window.xss)).toBeUndefined();
+});
+
+// fields는 모든 이벤트에 넣을 값이거나, 순서를 받아 그 값을 돌려주는 함수다.
+async function send(request, count, fields) {
+	const timestamp = new Date(Date.now() - 20 * 1000).toISOString();
+	const lines = Array.from({ length: count }, (_, i) => JSON.stringify({ timestamp, source_type: "application", source, severity: 2, message: `e2e ${i} ${HTML}`, ...(typeof fields === "function" ? fields(i) : fields) }));
+	const res = await request.post("/api/v1/events/bulk", { headers: { "Content-Type": "application/x-ndjson" }, data: lines.join("\n") });
+	expect(await res.json()).toMatchObject({ accepted: count, rejected: 0 });
+}
+
+function spec(fields) {
+	return { name, description: "", enabled: false, query: `source=${source}`, window_seconds: 600, threshold: 5, group_by: "username",
+		severity: 4, cooldown_seconds: 600, schedule_seconds: 60, ...fields };
+}
+
+async function create(request, fields) {
+	const res = await request.post("/api/v1/rules", { data: spec(fields) });
+	expect(res.status()).toBe(201);
+	return (await res.json()).id;
+}
+
+async function expectNoSideScroll(page) {
+	expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+	expect(await page.evaluate(() => [...document.querySelectorAll("dialog[open]")].filter((el) => el.scrollWidth > el.clientWidth).length)).toBe(0);
+}
+
+const notice = (page) => page.locator("#rules-notice");
+const drawer = (page) => page.locator("#alert-drawer");
+const found = (page) => page.locator("#search-status");
+
+// 규칙을 만들어 켠 뒤 worker가 만든 Alert를 상세까지 연다. act는 요소를 누르고, 마우스와 키보드가 다르다.
+async function fromRuleToAlert(page, act, fill) {
+	await act(page.getByRole("link", { name: "Rules", exact: true }));
+	await expect(page.locator("#rules-status")).toHaveText(/^규칙 \d+개 중 \d+개 켜짐/);
+	await act(page.getByRole("button", { name: "새 규칙" }));
+	await expect(page.locator("#rule-title")).toBeFocused();
+	await fill(page.getByLabel("이름"), name);
+	await fill(page.getByLabel("검색식"), `source=${source} |`);
+	await fill(page.getByLabel("그룹 필드"), "username");
+	await fill(page.getByLabel("실행 간격"), "5");
+	await act(page.getByRole("button", { name: "저장" }));
+	// 틀린 곳을 알려 주고 입력한 내용은 남는다.
+	await expect(page.locator("#rule-query-error")).toContainText("번째 글자");
+	await expect(page.getByLabel("검색식")).toBeFocused();
+	await expect(page.getByLabel("이름")).toHaveValue(name);
+	await expectNoSideScroll(page);
+	await fill(page.getByLabel("검색식"), `source=${source}`);
+	await act(page.getByRole("button", { name: "저장" }));
+	await expect(notice(page)).toContainText("꺼진 상태로 저장했습니다");
+	const toggle = page.getByRole("switch");
+	await expect(toggle).toHaveAttribute("aria-checked", "false");
+
+	await act(page.getByRole("button", { name: "미리보기" }));
+	await expect(page.locator("#rule-check-status")).toHaveText("미리보기 결과: 임계치를 넘은 그룹 1개");
+	await expect(page.locator(".detections li")).toContainText("6건");
+	await expectNoSideScroll(page);
+	await act(toggle);
+	await expect(toggle).toHaveAttribute("aria-checked", "true");
+	await expect(toggle).toBeFocused();
+
+	// worker가 실행할 때까지 다시 조회한다.
+	await act(page.locator("#rule-state").getByRole("link", { name: "이 규칙의 Alert" }));
+	const row = page.locator("#alerts-list li");
+	await expect(async () => {
+		await act(page.getByRole("button", { name: "조회" }));
+		await expect(row).toHaveCount(1, { timeout: 2000 });
+	}).toPass({ timeout: 40_000 });
+	await expect(row).toContainText(name);
+	await expect(row).toContainText("열림");
+	await expectNoSideScroll(page);
+	await act(row.getByRole("link"));
+	await expect(drawer(page).locator(".evidence li")).toHaveCount(6);
+}
+
+for (const [device, viewport] of Object.entries({ desktop: { width: 1280, height: 800 }, mobile: { width: 375, height: 812 } })) {
+	test.describe(device, () => {
+		test.use({ viewport });
+
+		test("규칙을 만들고, 미리 보고, 켜고, Alert의 근거를 검색하고, 상태를 바꾼다", async ({ page, request }) => {
+			test.setTimeout(90_000);
+			await send(request, 6, { username: `kim "k" \\ | ${HTML}` + "z".repeat(300) });
+			await send(request, 2, { username: "다른 사람" });
+			await page.goto("/");
+			await fromRuleToAlert(page, (locator) => locator.click(), (locator, value) => locator.fill(value));
+			const detail = page.url();
+			expect(detail).toMatch(/#\/alerts\?rule_id=[0-9a-f-]{36}&id=[0-9a-f-]{36}$/);
+			await expectNoSideScroll(page);
+
+			// 근거 하나, 그리고 관련 이벤트 전체
+			await drawer(page).locator(".evidence a").first().click();
+			await expect(found(page)).toHaveText(/^이벤트 1건/);
+			await page.goBack();
+			await drawer(page).locator("#alert-related a").click();
+			await expect(found(page)).toHaveText(/^이벤트 6건/);
+			await page.goBack();
+
+			// 건수는 worker가 언제든 바꾸므로, 상태를 바꾼 뒤 상단이 새로 읽은 값을 보여 주는지만 본다.
+			let opened;
+			page.on("response", async (res) => {
+				if (res.request().method() === "PATCH") opened = undefined;
+				if (!res.url().includes("/dashboard/summary")) return;
+				const body = await res.json().catch(() => null); // 취소한 요청은 본문이 없다.
+				if (body) opened = body.alerts.open;
+			});
+			await drawer(page).getByRole("button", { name: "조사 중으로 변경" }).click();
+			await expect(page.locator("#alert-state b")).toHaveText("조사 중");
+			await expect(page.locator("#alert-notice")).toBeFocused();
+			await expect(async () => {
+				expect(opened).toBeDefined();
+				expect(await page.locator("#open-alerts").innerText()).toBe(`열린 Alert ${opened.toLocaleString("ko-KR")}건`);
+			}).toPass({ timeout: 10_000 });
+			await drawer(page).getByRole("button", { name: "닫기", exact: true }).click();
+			await expect(drawer(page)).toBeHidden();
+			await expect(page.locator("#alerts-list li")).toContainText("조사 중");
+
+			// 규칙을 지워도 Alert는 남고, 그룹만으로 근거를 찾는다.
+			await page.goto(detail);
+			await drawer(page).getByRole("link", { name: "규칙 보기" }).click();
+			await page.getByRole("button", { name: "규칙 삭제" }).click();
+			await expectNoSideScroll(page);
+			await page.getByRole("dialog").getByRole("button", { name: "삭제" }).click();
+			await expect(notice(page)).toContainText("규칙을 삭제했습니다");
+			await expect(page.locator("#rules-list")).not.toContainText(name);
+			await page.goto(detail);
+			await expect(drawer(page)).toContainText("지워진 규칙");
+			await drawer(page).locator("#alert-related a").click();
+			await expect(found(page)).toHaveText(/^이벤트 [\d,]+건/);
+			await page.goBack();
+			await expect(page.locator("#app-root img")).toHaveCount(0);
+		});
+	});
+}
+
+test("키보드만으로 규칙을 만들고 켜고, Alert를 열어 상태를 바꾸고, 규칙을 지운다", async ({ page, request }) => {
+	test.setTimeout(90_000);
+	const tabTo = async (locator) => {
+		await expect(locator).toBeVisible();
+		for (let i = 0; i < 200; i++) {
+			if (await locator.evaluate((el) => el === document.activeElement)) break;
+			await page.keyboard.press("Tab");
+		}
+		await expect(locator).toBeFocused();
+		expect(await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle)).toBe("solid");
+	};
+	const act = async (locator) => { await tabTo(locator); await page.keyboard.press("Enter"); };
+	const fill = async (locator, value) => { await tabTo(locator); await page.keyboard.press("Control+A"); await page.keyboard.insertText(value); };
+	await send(request, 6, { username: "kim" });
+	await page.goto("/");
+	await fromRuleToAlert(page, act, fill);
+
+	await act(drawer(page).getByRole("button", { name: "닫힘으로 변경" }));
+	await expect(page.locator("#alert-state b")).toHaveText("닫힘");
+	await page.keyboard.press("Escape");
+	await expect(drawer(page)).toBeHidden();
+	await expect(page.locator("#alerts-list a")).toBeFocused();
+	await expect(page).toHaveURL(/#\/alerts\?rule_id=[0-9a-f-]{36}$/);
+	await page.locator("#alerts-status-filter").focus();
+	await page.keyboard.press("End"); // 닫힘
+	await act(page.getByRole("button", { name: "조회" }));
+	await expect(page).toHaveURL(/status=closed/);
+	await expect(page.locator("#alerts-list li")).toHaveCount(1);
+
+	await act(page.locator("#alerts-list a"));
+	await act(drawer(page).getByRole("link", { name: "규칙 보기" }));
+	await act(page.getByRole("button", { name: "규칙 삭제" }));
+	await expect(page.getByRole("button", { name: "취소", exact: true })).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(page.getByRole("dialog")).toBeHidden();
+	await expect(page.getByRole("button", { name: "규칙 삭제" })).toBeFocused();
+	await page.keyboard.press("Enter");
+	await act(page.getByRole("dialog").getByRole("button", { name: "삭제" }));
+	await expect(notice(page)).toContainText("규칙을 삭제했습니다");
+	await expect(notice(page)).toBeFocused();
+});
+
+test("다른 곳에서 고친 규칙과 먼저 바뀐 Alert를 덮지 않는다", async ({ page, request }) => {
+	await send(request, 5, { username: "kim" });
+	const id = await create(request);
+	await page.goto("/#/rules?id=" + id);
+	await page.getByLabel("임계치").fill("4");
+	await request.put("/api/v1/rules/" + id, { data: spec({ description: "다른 사람의 설명" }) });
+	await page.getByRole("button", { name: "저장" }).click();
+	await expect(page.locator("#rule-form-error")).toContainText("설명: 다른 사람의 설명");
+	expect(await (await request.get("/api/v1/rules/" + id)).json()).toMatchObject({ threshold: 5, description: "다른 사람의 설명" });
+	await page.getByRole("button", { name: "저장된 내용 불러오기" }).click();
+	await page.getByLabel("임계치").fill("4");
+	await page.getByRole("button", { name: "저장" }).click();
+	await expect(notice(page)).toContainText("저장했습니다");
+	expect(await (await request.get("/api/v1/rules/" + id)).json()).toMatchObject({ threshold: 4, description: "다른 사람의 설명", enabled: false });
+
+	await page.getByRole("button", { name: "지금 실행" }).click();
+	await expect(page.locator("#rule-check-status")).toHaveText("실행 결과: 임계치를 넘은 그룹 1개");
+	await expect(page.locator("#rule-state")).toContainText("마지막 실행 성공");
+	const { items: [alert] } = await (await request.get("/api/v1/alerts?rule_id=" + id)).json();
+	await page.goto("/#/alerts?id=" + alert.id);
+	await expect(page.locator("#alert-state b")).toHaveText("열림");
+	await request.patch(`/api/v1/alerts/${alert.id}/status`, { data: { status: "closed" } });
+	await drawer(page).getByRole("button", { name: "닫힘으로 변경" }).click();
+	await expect(page.locator("#alert-notice")).toContainText("다른 곳에서 먼저 바뀌어");
+	await expect(page.locator("#alert-state b")).toHaveText("닫힘");
+	await expect(page.locator(`#alerts-list li[data-id="${alert.id}"]`)).toContainText("닫힘");
+});
+
+test("켜기와 저장이 겹쳐도 성공으로 알린 것은 모두 남는다", async ({ page, request }) => {
+	const id = await create(request);
+	const stored = async () => (await request.get("/api/v1/rules/" + id)).json();
+	// PUT을 붙잡아 두고 그사이 다른 작업을 누른다.
+	let release, held;
+	await page.route("**/api/v1/rules/" + id, async (route) => {
+		if (route.request().method() === "PUT") {
+			held();
+			await new Promise((resolve) => { release = resolve; });
+		}
+		await route.continue();
+	});
+	const hold = async (press) => {
+		const reached = new Promise((resolve) => { held = resolve; });
+		await press();
+		await reached;
+	};
+	const save = page.getByRole("button", { name: "저장", exact: true });
+	const toggle = page.getByRole("switch");
+	await page.goto("/#/rules?id=" + id);
+
+	await hold(() => toggle.click());
+	await page.getByLabel("임계치").fill("9");
+	await expect(save).toBeDisabled();
+	await expect(page.locator("#rule-working")).toContainText("켜는 중");
+	release();
+	await expect(notice(page)).toContainText("켰습니다");
+	await hold(() => save.click());
+
+	// 저장하는 중에 다른 화면을 거쳐 목록으로 간다.
+	await page.getByRole("link", { name: "Search", exact: true }).click();
+	await page.getByRole("link", { name: "Rules", exact: true }).click();
+	const row = page.locator(`#rules-list li[data-id="${id}"]`);
+	await expect(row.getByRole("switch")).toHaveText("저장하는 중…");
+	await row.getByRole("switch").click({ force: true });
+	await expect(notice(page)).toContainText("저장하는 중");
+	release();
+	await expect(row).toContainText("9건 이상");
+	expect(await stored()).toMatchObject({ enabled: true, threshold: 9 });
+});
+
+test("좁은 화면에서 끊을 곳이 없는 긴 값의 오류도 옆으로 넘치지 않는다", async ({ page, request }) => {
+	await page.setViewportSize({ width: 375, height: 812 });
+	const id = await create(request);
+	await page.goto("/#/rules?id=" + id);
+	await page.getByLabel("임계치").fill("4");
+	await request.put("/api/v1/rules/" + id, { data: spec({ description: "d".repeat(300) }) });
+	await page.getByRole("button", { name: "저장", exact: true }).click();
+	await expect(page.locator("#rule-form-error li")).toContainText("dddd");
+	await expectNoSideScroll(page);
+
+	// 폼을 떠난 뒤에 끊긴 저장과, 끊긴 켜기
+	let cut;
+	await page.route("**/api/v1/rules/" + id, async (route) => {
+		if (route.request().method() !== "PUT") return route.continue();
+		if (!cut) await new Promise((resolve) => { cut = resolve; });
+		await route.abort();
+	});
+	await page.getByRole("button", { name: "덮어쓰기" }).click();
+	await expect.poll(() => !!cut).toBe(true);
+	await page.getByRole("link", { name: "규칙 목록으로" }).click();
+	const row = page.locator(`#rules-list li[data-id="${id}"]`);
+	await expect(row).toBeVisible();
+	cut();
+	await expect(page.locator("#app-reports")).toContainText("저장됐는지 알 수 없음");
+	await expectNoSideScroll(page);
+	// 알림이 떠 있어도 끝까지 내리면 마지막 줄이 가리지 않는다.
+	const [last, box] = await page.evaluate(() => {
+		scrollTo(0, document.documentElement.scrollHeight);
+		return ["#rules-list li:last-child", "#app-reports"].map((selector) => document.querySelector(selector).getBoundingClientRect().toJSON());
+	});
+	expect(last.bottom).toBeLessThanOrEqual(box.top);
+	await row.getByRole("switch").click();
+	await expect(page.locator("#rules-error")).toContainText("결과를 받지 못함");
+	await expect(row.getByRole("switch")).toHaveText("꺼짐");
+	await expectNoSideScroll(page);
+	await page.getByRole("button", { name: "알림 닫기" }).click();
+	await expect(page.locator("#app-reports")).toBeEmpty();
+});
+
+test("목록을 이어 읽고, 조건은 새로고침과 뒤로 가기에서 남는다", async ({ page, request }) => {
+	await send(request, 60, (i) => ({ username: "user" + i }));
+	const id = await create(request, { threshold: 1 });
+	expect((await (await request.post(`/api/v1/rules/${id}/run`)).json()).detections).toHaveLength(60);
+	await page.goto("/#/alerts");
+	await page.locator("#alerts-rule").selectOption(id);
+	await page.getByLabel("상태").selectOption("open");
+	await page.locator("#alerts-range").selectOption("1h");
+	await page.getByRole("button", { name: "조회" }).click();
+	await expect(page.locator("#alerts-status")).toHaveText(/^앞 50건 표시 · 더 있음/);
+	await page.getByRole("button", { name: "더 보기" }).click();
+	await expect(page.locator("#alerts-status")).toHaveText(/^Alert 60건/);
+	const ids = await page.locator("#alerts-list li").evaluateAll((rows) => rows.map((row) => row.dataset.id));
+	expect(new Set(ids).size).toBe(60);
+	await page.reload();
+	await expect(page.locator("#alerts-status")).toHaveText(/^앞 50건/);
+	await expect(page.getByLabel("상태")).toHaveValue("open");
+	await expect(page.locator("#alerts-rule")).toHaveValue(id);
+	await page.getByLabel("상태").selectOption("closed");
+	await page.getByRole("button", { name: "조회" }).click();
+	await expect(page.locator("#alerts-status")).toHaveText(/^Alert 0건/);
+	await page.goBack();
+	await expect(page.getByLabel("상태")).toHaveValue("open");
+	await expect(page.locator("#alerts-status")).toHaveText(/^앞 50건/);
+});

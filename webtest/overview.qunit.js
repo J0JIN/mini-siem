@@ -11,7 +11,7 @@ QUnit.module("overview.js", function (hooks) {
 	hooks.after(function () { delete document.hidden; });
 	hooks.afterEach(async function (assert) {
 		hidden = false;
-		await visit("#/rules");
+		await visit("#/blank");
 		assert.equal(network.count(), 0, "확인하지 않은 요청이 없음");
 		assert.equal(timers.size, 2, "주기는 상태 확인과 요약 하나씩이다");
 	});
@@ -293,7 +293,7 @@ QUnit.module("overview.js", function (hooks) {
 		assert.equal(figures("events")[1], "구간 전체 1건");
 
 		const leaving = await next();
-		await visit("#/rules");
+		await visit("#/blank");
 		assert.true(leaving.aborted);
 		const header = takeSummary();
 		assert.equal(spanOf(header), HOUR / 4, "상단이 쓸 짧은 구간");
@@ -386,7 +386,7 @@ QUnit.module("overview.js", function (hooks) {
 	});
 
 	QUnit.test("화면을 옮겨도 상태 확인의 주기는 다시 재지 않는다", async function (assert) {
-		await visit("#/rules");
+		await visit("#/blank");
 		const before = new Map(timers);
 		await open();
 		const kept = [...before].filter(function ([id, timer]) { return timers.get(id) === timer; });
@@ -470,7 +470,7 @@ QUnit.module("overview.js", function (hooks) {
 		"초 아래를 버린 Date보다 늦음": ["2026-12-24T02:59:30.9Z", "정상 · 마지막 0초 전 (기준 5분)", "state-ok"],
 		"이벤트 없음": [null, "저장된 이벤트 없음", "state-warning"],
 	}, async function (assert, [at, want, state]) {
-		await visit("#/rules");
+		await visit("#/blank");
 		const request = await next();
 		assert.equal(spanOf(request), HOUR / 4, "상단은 짧은 구간을 읽는다");
 		await reply(request, { events: events({ last_ingested_at: at }) });
@@ -480,7 +480,7 @@ QUnit.module("overview.js", function (hooks) {
 	});
 
 	QUnit.test("브라우저의 시계가 크게 틀렸으면 서버의 시각으로 다시 읽는다", async function (assert) {
-		await visit("#/rules");
+		await visit("#/blank");
 		const next25 = "Fri, 25 Dec 2026 12:00:10 GMT";
 		await reply(await next(), {}, next25);
 		const again = takeSummary();

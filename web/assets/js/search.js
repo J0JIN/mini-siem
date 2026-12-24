@@ -20,7 +20,7 @@
 
 	// 고정된 틀이다. 값은 넣지 않고, 아래에서 모두 텍스트로 채운다.
 	const TEMPLATE = `
-		<form id="search-form" novalidate>
+		<form id="search-form" class="filters" novalidate>
 			<label class="search-query">검색식
 				<textarea id="search-q" rows="1" spellcheck="false" autocapitalize="off" aria-describedby="search-error"
 					placeholder='source_type=auth severity>=3 "failed password"'></textarea>
@@ -60,7 +60,7 @@
 			<label>페이지 크기 <select id="search-size"></select></label>
 		</div>
 		<div id="search-results"></div>
-		<dialog id="event-drawer" aria-labelledby="event-title">
+		<dialog id="event-drawer" class="side" aria-labelledby="event-title">
 			<div class="drawer">
 				<header><h2 id="event-title">이벤트 상세</h2><button type="button" id="event-close">닫기</button></header>
 				<div id="event-body"></div>
@@ -236,16 +236,12 @@
 		// 검색식과 요청의 오류는 그대로 다시 보내도 결과가 같다.
 		const $box = format.errorBox(error, error.status === 400 ? null : retry);
 		if (error.code === "invalid_query") {
-			// 위치는 1부터 세는 문자 수다. 식의 끝을 가리킬 수도 있다.
-			const chars = Array.from(search.query);
-			const before = chars.slice(0, error.details.position - 1).join("");
-			const at = chars[error.details.position - 1] || "";
+			const marked = format.markQuery(search.query, error.details.position);
 			$box.children("strong").text("검색식 오류");
 			$box.children("p").text(error.details.position + "번째 글자: " + error.details.reason);
-			$box.children("p").after($("<pre>").append(document.createTextNode(before), $("<mark>").text(at.trim() ? at : at + "\u00a0"),
-				document.createTextNode(chars.slice(error.details.position).join(""))));
+			$box.children("p").after(marked.$el);
 			const input = $("#search-q").attr("aria-invalid", "true")[0];
-			if (input.value === search.query) input.setSelectionRange(before.length, before.length + at.length);
+			if (input.value === search.query) input.setSelectionRange(marked.start, marked.end);
 		}
 		$error.empty().append($box);
 	}

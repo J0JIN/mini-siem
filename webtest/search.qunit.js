@@ -4,7 +4,7 @@ QUnit.module("search.js", function (hooks) {
 
 	hooks.beforeEach(function () { localStorage.clear(); });
 	hooks.afterEach(async function (assert) {
-		await visit("#/rules");
+		await visit("#/blank");
 		assert.equal(network.count(), 0, "확인하지 않은 요청이 없음");
 	});
 
@@ -100,12 +100,12 @@ QUnit.module("search.js", function (hooks) {
 
 	QUnit.test("화면을 떠나면 검색과 상세 조회를 취소한다", async function (assert) {
 		const searching = await start("");
-		await visit("#/rules");
+		await visit("#/blank");
 		assert.true(searching.aborted);
 		await (await start("")).reply(200, result([event(1)]));
 		$("#search-table .time").trigger("click");
 		const reading = network.take();
-		await visit("#/rules");
+		await visit("#/blank");
 		assert.true(reading.aborted);
 	});
 
@@ -137,7 +137,7 @@ QUnit.module("search.js", function (hooks) {
 		assert.equal($("#search-table .cell-username").length, 0);
 		assert.equal($("#search-table .cell-id").text(), event(1).id);
 
-		await visit("#/rules");
+		await visit("#/blank");
 		const again = await start("");
 		assert.equal(again.body.page_size, 50);
 		assert.false($("#search-columns input[value=username]").prop("checked"));
@@ -182,7 +182,7 @@ QUnit.module("search.js", function (hooks) {
 		for (const saved of ["{", "null", '{"columns":[1,"x"],"size":7}']) {
 			localStorage.setItem("minisiem.search", saved);
 			assert.equal((await start("")).body.page_size, 100, saved);
-			await visit("#/rules");
+			await visit("#/blank");
 		}
 	});
 
