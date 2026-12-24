@@ -109,6 +109,13 @@ jobs:
           expected=$(ls migrations/postgres/*.sql | wc -l)
           echo "postgres applied=$applied expected=$expected"
           [ "$applied" -eq "$expected" ]
+      - name: 배포 실행 파일의 Go 버전 출력
+        run: |
+          # go.mod보다 낮은 Go로는 빌드되지 않는다. 실제로 쓰인 버전을 로그에 남긴다.
+          for name in api worker migrate; do
+            docker cp "$(docker compose ps -aq "$name"):/$name" "$RUNNER_TEMP/$name"
+            (cd "$RUNNER_TEMP" && go version "$name")
+          done
       - name: 게시 포트가 루프백뿐인지 확인
         run: |
           ports=$(docker compose ps -q | xargs docker inspect \
