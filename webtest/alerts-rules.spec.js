@@ -286,12 +286,18 @@ test("좁은 화면에서 끊을 곳이 없는 긴 값의 오류도 옆으로 �
 	cut();
 	await expect(page.locator("#app-reports")).toContainText("저장됐는지 알 수 없음");
 	await expectNoSideScroll(page);
-	await page.getByRole("button", { name: "알림 닫기" }).click();
-	await expect(page.locator("#app-reports")).toBeEmpty();
+	// 알림이 떠 있어도 끝까지 내리면 마지막 줄이 가리지 않는다.
+	const [last, box] = await page.evaluate(() => {
+		scrollTo(0, document.documentElement.scrollHeight);
+		return ["#rules-list li:last-child", "#app-reports"].map((selector) => document.querySelector(selector).getBoundingClientRect().toJSON());
+	});
+	expect(last.bottom).toBeLessThanOrEqual(box.top);
 	await row.getByRole("switch").click();
 	await expect(page.locator("#rules-error")).toContainText("결과를 받지 못함");
 	await expect(row.getByRole("switch")).toHaveText("꺼짐");
 	await expectNoSideScroll(page);
+	await page.getByRole("button", { name: "알림 닫기" }).click();
+	await expect(page.locator("#app-reports")).toBeEmpty();
 });
 
 test("목록을 이어 읽고, 조건은 새로고침과 뒤로 가기에서 남는다", async ({ page, request }) => {

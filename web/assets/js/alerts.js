@@ -108,7 +108,7 @@
 	function showCustom() { $(".alerts-custom").toggle($("#alerts-range").val() === "custom"); }
 
 	function update(params) {
-		const id = params.get("id") || null;
+		const id = (params.get("id") || "").toLowerCase() || null; // 서버는 대문자도 받고 소문자로 응답한다.
 		const rest = new URLSearchParams(params);
 		rest.delete("id");
 		const key = rest.toString();
@@ -136,11 +136,11 @@
 		}
 		filter = { key: key, query: query, from: from, to: to };
 
-		const rule = query.get("rule_id");
-		if (!ruleOption(rule).length) addRule(rule, "목록에 없는 규칙 " + String(rule).slice(0, 8));
+		const rule = (query.get("rule_id") || "").toLowerCase();
+		if (!ruleOption(rule).length) addRule(rule, "목록에 없는 규칙 " + rule.slice(0, 8));
 		$("#alerts-status-filter").val(query.get("status") || "");
 		$("#alerts-severity").val(query.get("severity") || "");
-		$("#alerts-rule").val(rule || "");
+		$("#alerts-rule").val(rule);
 		$("#alerts-range").val(custom ? "custom" : range);
 		shown = {};
 		for (const [name, value] of [["from", from], ["to", to]]) {

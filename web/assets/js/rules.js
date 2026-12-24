@@ -144,7 +144,7 @@
 	}
 
 	function update(params) {
-		const id = params.get("id") || null;
+		const id = (params.get("id") || "").toLowerCase() || null; // 서버는 대문자도 받고 소문자로 응답한다.
 		const previous = editing && editing.id;
 		// 눌렀던 것이 사라지면 focus를 새 화면의 처음으로 옮긴다.
 		const inside = $("#app-root")[0].contains(document.activeElement);

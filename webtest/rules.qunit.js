@@ -602,6 +602,29 @@ QUnit.module("rules.js", function (hooks) {
 		await on.reply(200, rule({ threshold: 9, enabled: true }));
 	});
 
+	// 서버는 대문자 id도 받고 소문자로 응답한다.
+	QUnit.test("대문자 주소로 열어도 저장과 켜기가 겹치지 않고, 켠 결과가 보인다", async function (assert) {
+		const next = function (name) {
+			const request = network.take();
+			if (request.name.toLowerCase() !== name.toLowerCase()) throw new Error(name + "이 아님: " + request.name);
+			return request;
+		};
+		await visit("#/rules?id=R1");
+		await next(GET).reply(200, rule());
+		type("threshold", "9");
+		submit();
+		await next(GET).reply(200, rule());
+		const put = next(PUT);
+		toggleButton().trigger("click");
+		assert.equal(network.count(), 0, "켜기를 시작하지 않는다");
+		while (network.count()) await network.take().reply(503, DOWN);
+		await put.reply(200, rule({ threshold: 9 }));
+		toggleButton().trigger("click");
+		await next(GET).reply(200, rule({ threshold: 9 }));
+		await next(PUT).reply(200, rule({ threshold: 9, enabled: true }));
+		assert.equal(toggleButton().text(), "켜짐");
+	});
+
 	QUnit.test("저장하는 중에 목록으로 가도 그 규칙만 켤 수 없고, 끝나면 저장한 내용이 보인다", async function (assert) {
 		await openRule();
 		type("threshold", "9");

@@ -194,6 +194,24 @@ QUnit.module("alerts.js", function (hooks) {
 		await take("GET /api/v1/alerts").reply(200, { items: [], next_cursor: null });
 	});
 
+	// 서버는 대문자 id도 받고 소문자로 응답한다.
+	QUnit.test("대문자 주소의 규칙도 목록의 이름으로 보인다", async function (assert) {
+		const id = "abcdef11-0000-4000-8000-000000000000";
+		await visit("#/alerts?rule_id=" + id.toUpperCase());
+		await take("GET /api/v1/rules").reply(200, { items: [{ id: id, name: "이름" }] });
+		await take("GET /api/v1/alerts").reply(200, { items: [], next_cursor: null });
+		assert.equal($("#alerts-rule :selected").text(), "이름");
+		assert.equal($("#alerts-rule option").length, 2, "같은 규칙이 두 번 나오지 않는다");
+	});
+
+	QUnit.test("대문자 주소로 연 상세를 닫으면 그 줄로 focus가 간다", async function (assert) {
+		await (await start("#/alerts?id=A1")).reply(200, { items: [alert(1)], next_cursor: null });
+		await network.take().reply(404, DOWN);
+		document.activeElement.blur();
+		await visit("#/alerts");
+		assert.equal($(document.activeElement).text(), "Alert 1");
+	});
+
 	QUnit.test.each("모르는 조건은 무시하지 않고 서버에 보낸다", {
 		"모르는 기간": ["range=1y", { range: "1y" }],
 		"모르는 이름": ["state=open", { state: "open" }],
