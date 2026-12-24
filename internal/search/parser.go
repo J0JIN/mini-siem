@@ -84,14 +84,31 @@ var (
 )
 
 // Parse는 검색식을 검증된 AST로 바꾼다. 오류는 항상 *SyntaxError다.
-func Parse(input string) (Query, error) {
+func Parse(input string) (Query, error) { return parseChecked(input, false) }
+
+// ParseFilter는 Parse와 같지만 | 뒤의 명령을 거부한다.
+func ParseFilter(input string) ([]Condition, error) {
+	q, err := parseChecked(input, true)
+	return q.Filter, err
+}
+
+// ParseGroupField는 stats count by에 쓸 수 있는 필드만 받는다. 오류에는 입력값이 없다.
+func ParseGroupField(input string) (Field, error) {
+	f, err := parseField(word{Value: input})
+	if err == nil && !f.kind().groupable() {
+		err = errors.New("events cannot be grouped by this field")
+	}
+	return f, err
+}
+
+func parseChecked(input string, filterOnly bool) (Query, error) {
 	if len(input) > MaxQueryBytes {
 		return Query{}, &SyntaxError{1, fmt.Sprintf("the query exceeds %d bytes", MaxQueryBytes)}
 	}
 	if !utf8.ValidString(input) {
 		return Query{}, &SyntaxError{1, "the query is not valid UTF-8"}
 	}
-	q, err := parse(input)
+	q, err := parse(input, filterOnly)
 	if err != nil {
 		// 라이브러리의 오류 문구는 내부 문법을 드러내므로 위치와 토큰만 쓴다.
 		var at *offsetError
@@ -148,7 +165,7 @@ func describeIllegal(tok word) error {
 	return errorAt(tok, "this character is only allowed inside double quotes")
 }
 
-func parse(input string) (Query, error) {
+func parse(input string, filterOnly bool) (Query, error) {
 	tokens, err := parser.Lexer().Lex("", strings.NewReader(input))
 	if err != nil {
 		return Query{}, err
@@ -171,6 +188,9 @@ func parse(input string) (Query, error) {
 		return Query{}, err
 	}
 
+	if filterOnly && len(raw.Commands) > 0 {
+		return Query{}, errorAt(word(raw.Commands[0].Name), "commands after | are not allowed here; write only conditions")
+	}
 	var q Query
 	if q.Filter, err = parseTerms(raw.Terms); err != nil {
 		return Query{}, err

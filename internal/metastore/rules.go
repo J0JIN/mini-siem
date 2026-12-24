@@ -32,12 +32,25 @@ type Rule struct {
 	RuleSpec
 	CreatedAt time.Time
 	UpdatedAt time.Time
+	LastRun   *Run // 끝난 실행이 없으면 nil이다. Claim에서는 읽지 않는다.
 }
+
+// Run은 끝난 실행 하나다. ErrorCode가 비어 있으면 성공이다.
+type Run struct {
+	StartedAt  time.Time `json:"started_at"`
+	FinishedAt time.Time `json:"finished_at"`
+	ErrorCode  string    `json:"error_code"`
+}
+
+// lastRunColumn은 규칙마다 (rule_id, id) 인덱스의 마지막 항목 하나만 읽는다.
+const lastRunColumn = `, (SELECT to_jsonb(run) FROM (SELECT started_at, finished_at, error_code FROM rule_runs
+	WHERE rule_id = rules.id ORDER BY id DESC LIMIT 1) run) AS last_run`
 
 const ruleColumns = `id, name, description, enabled, query, window_seconds, threshold, group_by, severity,
 	cooldown_seconds, schedule_seconds, created_at, updated_at`
 
-func (r RuleSpec) validate() error {
+// Validate는 저장할 수 있는 값인지 확인한다. 오류는 event.ValidationError다.
+func (r RuleSpec) Validate() error {
 	var v validator
 	v.text("name", r.Name, 1, 200)
 	v.check(r.Name == "" || strings.TrimSpace(r.Name) != "", "name", "must not be blank")
@@ -67,7 +80,7 @@ func (r RuleSpec) args() pgx.NamedArgs {
 
 // CreateRule은 규칙을 저장한다. 활성화된 규칙은 바로 실행 대상이 된다.
 func (s *Store) CreateRule(ctx context.Context, spec RuleSpec) (Rule, error) {
-	if err := spec.validate(); err != nil {
+	if err := spec.Validate(); err != nil {
 		return Rule{}, err
 	}
 	return s.rule(ctx, "create rule", `
@@ -75,18 +88,31 @@ func (s *Store) CreateRule(ctx context.Context, spec RuleSpec) (Rule, error) {
 			cooldown_seconds, schedule_seconds, next_run_at, created_at, updated_at)
 		VALUES (@name, @description, @enabled, @query, @window, @threshold, @group_by, @severity,
 			@cooldown, @schedule, `+s.clock+`, `+s.clock+`, `+s.clock+`)
-		RETURNING `+ruleColumns, spec.args())
+		RETURNING `+ruleColumns+lastRunColumn, spec.args())
 }
 
 // GetRule은 규칙이 없으면 ErrNotFound를 반환한다.
 func (s *Store) GetRule(ctx context.Context, id string) (Rule, error) {
-	return s.rule(ctx, "get rule", "SELECT "+ruleColumns+" FROM rules WHERE id = $1", parseID(id))
+	return s.rule(ctx, "get rule", "SELECT "+ruleColumns+lastRunColumn+" FROM rules WHERE id = $1", parseID(id))
+}
+
+// GetRuleNow는 규칙과 지금의 DB 시각을 함께 읽는다. 규칙을 맡지 않고 평가할 때 쓴다.
+func (s *Store) GetRuleNow(ctx context.Context, id string) (Rule, time.Time, error) {
+	rows, _ := s.pool.Query(ctx, "SELECT "+ruleColumns+", "+s.clock+" AS started_at FROM rules WHERE id = $1", parseID(id))
+	claim, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByNameLax[Claim])
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = ErrNotFound
+	}
+	if err != nil {
+		return Rule{}, time.Time{}, fmt.Errorf("get rule: %w", safeError(ctx, err))
+	}
+	return claim.Rule, claim.StartedAt, nil
 }
 
 // ListRules는 모든 규칙을 만든 순서로 반환한다.
 func (s *Store) ListRules(ctx context.Context) ([]Rule, error) {
 	// 규칙은 사람이 직접 만들어 수가 적으므로 나누어 읽지 않는다.
-	rows, _ := s.pool.Query(ctx, "SELECT "+ruleColumns+" FROM rules ORDER BY created_at, id")
+	rows, _ := s.pool.Query(ctx, "SELECT "+ruleColumns+lastRunColumn+" FROM rules ORDER BY created_at, id")
 	rules, err := pgx.CollectRows(rows, pgx.RowToStructByName[Rule])
 	if err != nil {
 		return nil, fmt.Errorf("list rules: %w", safeError(ctx, err))
@@ -97,7 +123,7 @@ func (s *Store) ListRules(ctx context.Context) ([]Rule, error) {
 // UpdateRule은 규칙의 내용을 모두 바꾸고 바로 실행 대상으로 만든다. 규칙이 없으면 ErrNotFound를 반환한다.
 // 실행 중이던 평가는 이전 내용으로 계산한 것이므로 lease를 없애 그 결과를 버린다.
 func (s *Store) UpdateRule(ctx context.Context, id string, spec RuleSpec) (Rule, error) {
-	if err := spec.validate(); err != nil {
+	if err := spec.Validate(); err != nil {
 		return Rule{}, err
 	}
 	args := spec.args()
@@ -107,7 +133,7 @@ func (s *Store) UpdateRule(ctx context.Context, id string, spec RuleSpec) (Rule,
 			window_seconds = @window, threshold = @threshold, group_by = @group_by, severity = @severity,
 			cooldown_seconds = @cooldown, schedule_seconds = @schedule,
 			next_run_at = `+s.clock+`, updated_at = `+s.clock+`, lease_token = NULL, lease_expires_at = NULL
-		WHERE id = @id RETURNING `+ruleColumns, args)
+		WHERE id = @id RETURNING `+ruleColumns+lastRunColumn, args)
 }
 
 // DeleteRule은 규칙과 실행 이력을 지운다. Alert는 남는다. 규칙이 없으면 ErrNotFound를 반환한다.
@@ -144,6 +170,27 @@ type Claim struct {
 // ClaimRule은 실행할 때가 됐고 아무도 맡지 않은 활성 규칙 중 가장 오래 기다린 것을 lease 동안 맡는다.
 // 맡을 규칙이 없으면 ok가 false다. lease는 연장할 수 없으므로 평가의 제한 시간보다 길어야 한다.
 func (s *Store) ClaimRule(ctx context.Context, lease time.Duration) (claim Claim, ok bool, err error) {
+	return s.claim(ctx, lease, "enabled AND next_run_at <= "+s.clock)
+}
+
+// ClaimRuleByID는 실행할 때나 활성화 여부와 관계없이 규칙 하나를 맡는다. 나머지는 ClaimRule과 같다.
+// 규칙이 없으면 ErrNotFound, 이미 실행 중이거나 다른 트랜잭션이 바꾸는 중이면 ErrRuleBusy를 반환한다.
+func (s *Store) ClaimRuleByID(ctx context.Context, id string, lease time.Duration) (Claim, error) {
+	claim, ok, err := s.claim(ctx, lease, "id = $2", parseID(id))
+	if err != nil {
+		return Claim{}, err
+	}
+	if !ok {
+		if _, err := s.GetRule(ctx, id); err != nil {
+			return Claim{}, err
+		}
+		return Claim{}, ErrRuleBusy
+	}
+	return claim, nil
+}
+
+// claim은 condition에 맞고 아무도 맡지 않은 규칙 중 가장 오래 기다린 것을 맡는다. condition의 인자는 $2부터다.
+func (s *Store) claim(ctx context.Context, lease time.Duration, condition string, args ...any) (claim Claim, ok bool, err error) {
 	if lease <= 0 {
 		return Claim{}, false, errors.New("claim rule: lease must be positive")
 	}
@@ -151,11 +198,11 @@ func (s *Store) ClaimRule(ctx context.Context, lease time.Duration) (claim Claim
 		UPDATE rules SET lease_token = gen_random_uuid(), lease_expires_at = `+s.clock+` + $1::interval
 		WHERE id = (
 			SELECT id FROM rules
-			WHERE enabled AND next_run_at <= `+s.clock+` AND (lease_expires_at IS NULL OR lease_expires_at <= `+s.clock+`)
+			WHERE `+condition+` AND (lease_expires_at IS NULL OR lease_expires_at <= `+s.clock+`)
 			ORDER BY next_run_at, id LIMIT 1
 			FOR UPDATE SKIP LOCKED)
-		RETURNING `+ruleColumns+`, `+s.clock+` AS started_at, lease_token`, lease)
-	claim, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Claim])
+		RETURNING `+ruleColumns+`, `+s.clock+` AS started_at, lease_token`, append([]any{lease}, args...)...)
+	claim, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByNameLax[Claim])
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Claim{}, false, nil
 	}
@@ -208,7 +255,7 @@ func (s *Store) CompleteRule(ctx context.Context, claim Claim, result Result) er
 				lease_token = NULL, lease_expires_at = NULL
 			WHERE id = $1 AND lease_token = $2 AND lease_expires_at > `+s.clock+`
 			RETURNING `+ruleColumns, parseID(claim.ID), claim.LeaseToken)
-		rule, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Rule])
+		rule, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByNameLax[Rule])
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrLeaseLost
 		}

@@ -135,6 +135,33 @@ func CompileFilter(filter []Condition, scope Scope) (Statement, error) {
 	return Statement{where, c.params}, nil
 }
 
+// CompileGroup은 by의 값마다 묶을 때 쓰는 CompileFilter다. by의 값이 없는 이벤트는 조건에서 뺀다.
+// column은 묶을 값의 식이며 where와 같은 Params를 쓴다.
+func CompileGroup(filter []Condition, by Field, scope Scope) (where Statement, column string, err error) {
+	c := compiler{params: map[string]string{}}
+	sql, err := c.where(filter, scope)
+	if err != nil {
+		return Statement{}, "", err
+	}
+	kind := by.kind()
+	if !kind.groupable() {
+		return Statement{}, "", errInvalidQuery
+	}
+	if kind != kindSeverity { // severity는 항상 값이 있다.
+		present := Condition{Field: by, Op: OpNotEqual, Value: ""}
+		if kind == kindIP {
+			present.Value = netip.Addr{}
+		}
+		part, err := c.condition(present)
+		if err != nil {
+			return Statement{}, "", err
+		}
+		sql += " AND " + part
+	}
+	column = c.column(by)
+	return Statement{sql, c.params}, column, nil
+}
+
 // ErrTimeRange는 Scope의 기간이 비었거나 저장할 수 없는 시각이라는 뜻이다.
 var ErrTimeRange = errors.New("search: time range must be non-empty and between 1900 and 2299")
 

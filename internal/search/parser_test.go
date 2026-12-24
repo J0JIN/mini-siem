@@ -188,3 +188,34 @@ func TestParseLimitsAreInclusive(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestParseFilter(t *testing.T) {
+	const query = `host="a|b" severity>=3`
+	filter, err := ParseFilter(query)
+	if want := mustParse(t, query).Filter; err != nil || !reflect.DeepEqual(filter, want) {
+		t.Errorf("ParseFilter = %+v, %v, want %+v", filter, err, want)
+	}
+	for query, position := range map[string]int{
+		"host=a | limit 5": 10, "| stats count": 3, "host=a |": 9, `한글 | sort host asc`: 6, "host=(": 6,
+	} {
+		var syntax *SyntaxError
+		if _, err := ParseFilter(query); !errors.As(err, &syntax) || syntax.Position != position {
+			t.Errorf("%q: %v, want position %d", query, err, position)
+		}
+	}
+}
+
+func TestParseGroupField(t *testing.T) {
+	for input, want := range map[string]Field{
+		"src_ip": {Name: "src_ip"}, "severity": {Name: "severity"}, "attributes.http.status": {Name: "attributes", Path: "http.status"},
+	} {
+		if got, err := ParseGroupField(input); err != nil || got != want {
+			t.Errorf("%s = %+v, %v", input, got, err)
+		}
+	}
+	for _, input := range []string{"", "message", "tags", "id", "timestamp", "tenant_id", "raw", "attributes", "attributes.", "host ", "host asc", `"host"`, "attributes.a`b", "secret-value"} {
+		if _, err := ParseGroupField(input); err == nil || strings.Contains(err.Error(), "secret-value") {
+			t.Errorf("%q: err = %v", input, err)
+		}
+	}
+}

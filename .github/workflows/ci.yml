@@ -201,6 +201,25 @@ jobs:
           jq -e --arg id "$id" '.total == 1 and (.items | map(.id)) == [$id] and .next_cursor == null
             and ([.histogram.buckets[].count] | add) == 1 and .facets.severity == [{value: 4, count: 1}]' search.json
           curl -fsS --max-time 15 "$url/$id" | jq -e --arg id "$id" '.id == $id and .raw.source == "smoke"'
+      - name: 기본 규칙 Preview와 수동 실행 확인
+        run: |
+          url=http://127.0.0.1:8080/api/v1
+          for _ in $(seq 5); do
+            printf '{"timestamp":"%s","source_type":"auth","source":"smoke","severity":3,"category":"authentication","action":"failure","message":"m","src_ip":"192.0.2.77"}\n' \
+              "$(date -u -d '-10 seconds' +%FT%TZ)"
+          done | curl -fsS --max-time 15 -H 'Content-Type: application/x-ndjson' --data-binary @- "$url/events/bulk"
+          rule=$(curl -fsS --max-time 15 "$url/rules" | jq -er '.items | if length == 4 then .[0].id else error("기본 규칙이 4개가 아님") end')
+          for action in preview run run; do
+            curl -fsS --max-time 15 -X POST "$url/rules/$rule/$action" | tee rule.json
+            jq -e '.truncated == false and (.detections | length) == 1 and .detections[0].group_key == "src_ip=192.0.2.77"
+              and .detections[0].event_count == 5 and (.detections[0].evidence_event_ids | length) == 5' rule.json
+          done
+          curl -fsS --max-time 15 "$url/rules/$rule" | jq -e '.last_run.success'
+          # Preview는 실행으로 세지 않고, 두 번 실행해도 Alert는 하나다.
+          rows=$(docker compose exec -T postgres psql -U minisiem -d minisiem -Atc \
+            'SELECT (SELECT count(*) FROM alerts), (SELECT count(*) FROM rule_runs)')
+          echo "alerts|runs=$rows"
+          [ "$rows" = '1|2' ]
       - name: 재실행 확인
         run: |
           started() { docker inspect -f '{{.State.StartedAt}}' "$(docker compose ps -aq migrate)"; }

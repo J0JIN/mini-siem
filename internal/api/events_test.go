@@ -37,7 +37,7 @@ func (insertFunc) WithoutDuplicates(_ context.Context, events []event.Event) ([]
 func saveAll(_ context.Context, events []event.Event) (int, error) { return len(events), nil }
 
 func newAPI(store EventStore) http.Handler {
-	return New(slog.New(slog.DiscardHandler), nil, nil, store, nil)
+	return New(slog.New(slog.DiscardHandler), nil, nil, store, nil, nil)
 }
 
 func eventJSON(fields string) string {
@@ -371,7 +371,7 @@ func TestIngestStorePanic(t *testing.T) {
 	var logs bytes.Buffer
 	handler := New(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, insertFunc(func(context.Context, []event.Event) (int, error) {
 		panic("secret-value")
-	}), nil)
+	}), nil, nil)
 	for range maxStoring + 1 {
 		rec := do(handler, newRequest("events", "application/json", strings.NewReader(eventJSON(""))))
 		if body := rec.Body.String(); rec.Code != 503 || !strings.Contains(body, `"code":"storage_failed"`) ||

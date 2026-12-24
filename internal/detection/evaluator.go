@@ -1,0 +1,162 @@
+// Package detection은 탐지 규칙을 검증하고 평가한다. Preview, 수동 실행, worker가 같은 평가를 쓴다.
+package detection
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"minisiem/internal/event"
+	"minisiem/internal/eventstore"
+	"minisiem/internal/metastore"
+	"minisiem/internal/search"
+)
+
+const (
+	// MaxGroups는 한 번의 평가에서 다루는 그룹 수다.
+	MaxGroups = 1000
+
+	// 평가는 실행 간격마다 window 전체를 다시 읽는다. 간격은 window보다 길 수 없으므로 같은 상한이 걸린다.
+	maxWindow = 24 * time.Hour
+	// 이보다 오래 억제하면 Alert의 근거 이벤트가 먼저 지워진다.
+	maxCooldown = event.Retention
+
+	maxGroupKeyBytes = 2048 // metastore의 상한과 같다.
+	maxPreviewBytes  = 200
+)
+
+// ErrInvalidRule은 저장된 규칙을 해석할 수 없다는 뜻이다. API를 거치지 않고 바뀐 규칙에서만 나온다.
+var ErrInvalidRule = errors.New("invalid_rule")
+
+// EventStore는 평가가 쓰는 이벤트 저장소다. 계약은 eventstore.Store를 따른다.
+type EventStore interface {
+	MatchGroups(ctx context.Context, filter []search.Condition, by *search.Field, scope search.Scope, threshold, limit int) ([]eventstore.MatchedGroup, error)
+}
+
+// Problem은 규칙의 필드 하나에서 발견한 오류다. 입력값은 담지 않는다.
+type Problem struct {
+	Field    string `json:"field"`
+	Message  string `json:"message"`
+	Position int    `json:"position,omitempty"` // query의 문법 오류에서만, 1부터 세는 문자 위치
+}
+
+// Validate는 규칙을 저장하고 평가할 수 있는지 확인한다. 문제가 없으면 빈 값이다.
+func Validate(spec metastore.RuleSpec) []Problem {
+	var problems []Problem
+	bad := map[string]bool{}
+	add := func(p Problem) {
+		if !bad[p.Field] { // 필드마다 먼저 발견한 것 하나만 알린다.
+			bad[p.Field] = true
+			problems = append(problems, p)
+		}
+	}
+	var invalid event.ValidationError
+	if errors.As(spec.Validate(), &invalid) {
+		for _, e := range invalid {
+			add(Problem{Field: e.Field, Message: e.Message})
+		}
+	}
+	var syntax *search.SyntaxError
+	if filter, err := search.ParseFilter(spec.Query); errors.As(err, &syntax) {
+		add(Problem{"query", syntax.Message, syntax.Position})
+	} else if len(filter) == 0 {
+		add(Problem{Field: "query", Message: "must have at least one condition"})
+	}
+	if spec.GroupBy != "" {
+		if _, err := search.ParseGroupField(spec.GroupBy); err != nil {
+			add(Problem{Field: "group_by", Message: err.Error()})
+		}
+	}
+	for _, f := range []struct {
+		name  string
+		value int32
+		max   time.Duration
+	}{
+		{"window_seconds", spec.WindowSeconds, maxWindow}, {"cooldown_seconds", spec.CooldownSeconds, maxCooldown},
+	} {
+		if limit := int32(f.max / time.Second); f.value > limit {
+			add(Problem{Field: f.name, Message: fmt.Sprintf("must be at most %d", limit)})
+		}
+	}
+	if spec.ScheduleSeconds > spec.WindowSeconds {
+		add(Problem{Field: "schedule_seconds", Message: "must not exceed window_seconds, or events between runs are missed"})
+	}
+	return problems
+}
+
+// Evaluation은 [From, To)의 이벤트로 규칙을 평가한 결과다.
+type Evaluation struct {
+	From, To   time.Time
+	Detections []metastore.Detection // 건수가 많은 순
+	Truncated  bool                  // 임계치를 넘은 그룹이 MaxGroups보다 많아 나머지를 뺐다.
+}
+
+// Evaluate는 at에서 끝나는 window의 이벤트로 규칙을 평가한다. 아무것도 저장하지 않는다.
+func Evaluate(ctx context.Context, events EventStore, rule metastore.Rule, at time.Time) (Evaluation, error) {
+	at = at.UTC().Truncate(time.Millisecond) // 이벤트를 저장하는 정밀도
+	res := Evaluation{From: at.Add(-time.Duration(rule.WindowSeconds) * time.Second), To: at}
+	filter, err := search.ParseFilter(rule.Query)
+	if err != nil {
+		return res, ErrInvalidRule
+	}
+	var by *search.Field
+	if rule.GroupBy != "" {
+		field, err := search.ParseGroupField(rule.GroupBy)
+		if err != nil {
+			return res, ErrInvalidRule
+		}
+		by = &field
+	}
+	scope := search.Scope{TenantID: event.DefaultTenant, From: res.From, To: res.To}
+	groups, err := events.MatchGroups(ctx, filter, by, scope, int(rule.Threshold), MaxGroups+1)
+	if err != nil {
+		return res, err
+	}
+	if len(groups) > MaxGroups {
+		groups, res.Truncated = groups[:MaxGroups], true
+	}
+	for _, g := range groups {
+		key, label := describeGroup(rule.GroupBy, by, g)
+		title := rule.Name
+		if label != "" {
+			title += ": " + label
+		}
+		res.Detections = append(res.Detections, metastore.Detection{
+			// 억제 구간에서 갱신되지 않으므로 title과 summary에 건수를 넣지 않는다.
+			GroupKey: key, Title: title, Summary: rule.Description,
+			FirstSeen: g.FirstSeen.UTC(), LastSeen: g.LastSeen.UTC(), EventCount: int64(g.EventCount), EvidenceEventIDs: g.EventIDs,
+		})
+	}
+	return res, nil
+}
+
+// describeGroup은 그룹의 key와 사람이 읽을 이름을 만든다.
+//
+// key는 그룹의 이벤트를 다시 찾는 검색 조건이다(src_ip=10.0.0.8, username="kim"). 저장할 수 없는 값은
+// 전체 값의 해시로 바꾼다(username sha256:...). 이 형식은 검색 조건이 아니어서 다른 key와 겹치지 않는다.
+func describeGroup(name string, by *search.Field, g eventstore.MatchedGroup) (key, label string) {
+	if by == nil {
+		return "", ""
+	}
+	switch by.Name {
+	case "src_ip", "dst_ip", "severity":
+		key = name + "=" + g.Value
+		return key, key
+	}
+	key = name + `="` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(g.Value) + `"`
+	if g.Digest == "" && len(key) <= maxGroupKeyBytes && utf8.ValidString(key) && !strings.Contains(key, "\x00") {
+		return key, key
+	}
+	digest := g.Digest
+	if digest == "" {
+		sum := sha256.Sum256([]byte(g.Value))
+		digest = hex.EncodeToString(sum[:])
+	}
+	preview := strings.ToValidUTF8(g.Value[:min(len(g.Value), maxPreviewBytes)], "\uFFFD")
+	return name + " sha256:" + digest, name + "=" + strings.ReplaceAll(preview, "\x00", "\uFFFD") + "…"
+}

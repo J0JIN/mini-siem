@@ -63,7 +63,7 @@ func TestMigrateConcurrently(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if got := slices.Concat(applied[:]...); !slices.Equal(got, []string{"0001_detection.sql"}) {
+	if got := slices.Concat(applied[:]...); !slices.Equal(got, []string{"0001_detection.sql", "0002_default_rules.sql"}) {
 		t.Errorf("applied = %v, want each file once", got)
 	}
 }
