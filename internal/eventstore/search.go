@@ -248,8 +248,9 @@ func searchContext(ctx context.Context) context.Context {
 		"max_result_bytes":                   maxResultBytes,
 		// 아래는 서버의 기본값이다. 연결이나 사용자 프로파일이 다른 값을 쓰면 건수가 오류 없이 틀리거나 검색이 실패한다.
 		// 텍스트 검색은 인덱스를 써야 대소문자를 무시한다.
-		"use_skip_indexes":             1,
-		"ignore_data_skipping_indices": "",
+		"use_skip_indexes": 1,
+		// 연결에 compatibility가 있으면 빈 문자열은 해석 오류(clickhouse:6)가 되므로 없는 인덱스의 이름을 쓴다.
+		"ignore_data_skipping_indices": "__none__",
 		// summaryQuery가 읽는 grouping()의 비트와, 묶는 데 쓰지 않은 컬럼의 값
 		"force_grouping_standard_compatibility": 1,
 		"group_by_use_nulls":                    0,

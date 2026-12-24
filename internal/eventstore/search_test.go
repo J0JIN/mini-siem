@@ -68,33 +68,35 @@ func TestSearchLimits(t *testing.T) {
 	if _, err := store.Insert(ctx, []event.Event{ev}); err != nil {
 		t.Fatal(err)
 	}
-	queryID := fmt.Sprintf("minisiem-test-search-%d", time.Now().UnixNano())
-	tagged := clickhouse.Context(ctx, clickhouse.WithQueryID(queryID))
-	if res, err := store.Search(tagged, mustParse(t, "m"), recent(), search.Page{Size: 1}); err != nil || len(res.Events) != 1 {
+	// 검색 한 번이 여러 쿼리를 실행하므로 query_id를 정하면 앞 쿼리와 겹쳐 실패할 수 있다.
+	tagged := storeWith(t, ctx, conn, clickhouse.Settings{"log_comment": "search"})
+	if res, err := tagged.Search(ctx, mustParse(t, "m"), recent(), search.Page{Size: 1}); err != nil || len(res.Events) != 1 {
 		t.Fatalf("Search = %+v, %v", res, err)
 	}
-	if _, err := store.Event(tagged, ev.ID, recent()); err != nil {
+	if _, err := tagged.Event(ctx, ev.ID, recent()); err != nil {
 		t.Fatal(err)
 	}
 	clickhousetest.Exec(t, ctx, conn, "SYSTEM FLUSH LOGS query_log")
-	if got := count(t, ctx, conn, `SELECT count() FROM system.query_log WHERE type = 'QueryFinish' AND query_id = ?
-		AND Settings['max_execution_time'] = ? AND Settings['max_memory_usage'] = ? AND Settings['max_result_bytes'] = ?
-		AND Settings['max_bytes_before_external_group_by'] = ?`, queryID, fmt.Sprint(maxSearchSeconds),
+	if got := count(t, ctx, conn, `SELECT count() FROM system.query_log WHERE type = 'QueryFinish'
+		AND current_database = currentDatabase() AND log_comment = 'search' AND Settings['max_execution_time'] = ? AND Settings['max_memory_usage'] = ? AND Settings['max_result_bytes'] = ?
+		AND Settings['max_bytes_before_external_group_by'] = ?`, fmt.Sprint(maxSearchSeconds),
 		fmt.Sprint(maxSearchMemory), fmt.Sprint(maxResultBytes), fmt.Sprint(maxGroupMemory)); got != 3 {
 		t.Errorf("상한이 적용된 쿼리 = %d, want 3", got)
 	}
 
 	// 연결 설정이 달라도 대소문자를 무시하고 건수와 분포가 맞아야 한다.
-	for name, value := range map[string]any{
-		"use_skip_indexes":                      0,
-		"ignore_data_skipping_indices":          "message_text",
-		"force_grouping_standard_compatibility": 0,
-		"group_by_use_nulls":                    1,
+	for _, settings := range []clickhouse.Settings{
+		{"use_skip_indexes": 0},
+		{"ignore_data_skipping_indices": "message_text"},
+		{"force_grouping_standard_compatibility": 0},
+		{"group_by_use_nulls": 1},
+		{"compatibility": "24.8"},
+		{"compatibility": "24.8", "ignore_data_skipping_indices": "message_text"},
 	} {
-		res, err := storeWith(t, ctx, conn, clickhouse.Settings{name: value}).
+		res, err := storeWith(t, ctx, conn, settings).
 			Search(ctx, mustParse(t, "M"), recent(), search.Page{Size: 1})
 		if err != nil || res.Total != 1 || len(res.Events) != 1 || len(res.Facets.SourceType) != 1 || res.Facets.SourceType[0].Value != "auth" {
-			t.Errorf("%s: total %d, %d건, %v, %v", name, res.Total, len(res.Events), res.Facets, err)
+			t.Errorf("%v: total %d, %d건, %v, %v", settings, res.Total, len(res.Events), res.Facets, err)
 		}
 	}
 
@@ -184,17 +186,17 @@ func TestSearchResultTooLarge(t *testing.T) {
 	clickhousetest.Exec(t, ctx, conn, `INSERT INTO events (id, tenant_id, timestamp, message)
 		SELECT generateUUIDv4(), 'default', now64(3), repeat('x', 200000) FROM numbers(200)`)
 	// 연결 설정이 break여도 잘린 결과를 성공으로 돌려주지 않는다.
-	breaking := storeWith(t, ctx, conn, clickhouse.Settings{"result_overflow_mode": "break", "timeout_overflow_mode": "break"})
-	queryID := fmt.Sprintf("minisiem-test-overflow-%d", time.Now().UnixNano())
+	breaking := storeWith(t, ctx, conn, clickhouse.Settings{
+		"result_overflow_mode": "break", "timeout_overflow_mode": "break", "log_comment": "overflow"})
 	for _, s := range []*Store{store, breaking} {
-		if res, err := s.Search(clickhouse.Context(ctx, clickhouse.WithQueryID(queryID)), search.Query{}, recent(), search.Page{Size: 1000}); !errors.Is(err, ErrResultTooLarge) {
+		if res, err := s.Search(ctx, search.Query{}, recent(), search.Page{Size: 1000}); !errors.Is(err, ErrResultTooLarge) {
 			t.Errorf("%d건, err = %v", len(res.Events), err)
 		}
 	}
 	clickhousetest.Exec(t, ctx, conn, "SYSTEM FLUSH LOGS query_log")
 	var queries, broken uint64
 	if err := conn.QueryRow(ctx, `SELECT count(), countIf(has(mapValues(Settings), 'break')) FROM system.query_log
-		WHERE type != 'QueryStart' AND query_id = ?`, queryID).Scan(&queries, &broken); err != nil || queries != 4 || broken != 0 {
+		WHERE type != 'QueryStart' AND current_database = currentDatabase() AND log_comment = 'overflow'`).Scan(&queries, &broken); err != nil || queries != 2 || broken != 0 {
 		t.Errorf("쿼리 %d개 중 break %d개, %v", queries, broken, err)
 	}
 	if res, err := store.Search(ctx, search.Query{}, recent(), search.Page{Size: 100}); err != nil || len(res.Events) != 100 || res.Next == nil {
