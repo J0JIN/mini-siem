@@ -14,7 +14,8 @@ import (
 const dialTimeout = 5 * time.Second
 
 // 트랜잭션에서 다음 문장을 기다리는 동안 프로세스가 멈추거나 네트워크가 끊기면 서버가 이 시간 뒤에 연결을 끊어 잠금을 푼다.
-// 문장을 받는 도중에 멈춘 연결에는 적용되지 않는다. metastore의 CompleteRule은 transaction_timeout으로 막는다.
+// 문장을 묶어 보낼 때 서버가 메시지를 하나 이상 온전히 받고 Sync를 받기 전에 멈추면 적용되지 않는다.
+// 문장을 묶어 보내는 metastore의 CompleteRule은 transaction_timeout으로 막는다.
 // 없으면 worker가 잠근 규칙을 다른 worker가 계속 건너뛴다.
 const idleInTransactionTimeout = "10s"
 

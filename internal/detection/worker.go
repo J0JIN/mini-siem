@@ -74,7 +74,7 @@ func RunWorker(ctx context.Context, logger *slog.Logger, events EventStore, rule
 		}
 		wg.Go(func() {
 			start := time.Now()
-			query := &detachedEvents{store: events, logger: logger}
+			query := &detachedEvents{store: events, logger: logger.With("rule_id", claim.ID)}
 			// 실패는 Execute가 기록하고 로그로 남긴다.
 			_, _ = Execute(ctx, logger, query, rules, claim)
 			if delay := claim.StartedAt.Sub(claim.DueAt) + time.Since(start); delay > scheduleSlack {

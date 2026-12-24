@@ -29,6 +29,7 @@ type memoryQueue struct {
 	complete func(ctx context.Context, name, code string) error
 	prunes   []time.Time
 	pruneErr error
+	panics   bool // claim과 정리가 panic을 낸다.
 }
 
 type memoryRule struct {
@@ -53,6 +54,9 @@ func (q *memoryQueue) ClaimRule(ctx context.Context, lease time.Duration) (metas
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.claims++
+	if q.panics {
+		panic("secret-value")
+	}
 	if _, ok := ctx.Deadline(); !ok || ctx.Err() != nil {
 		return metastore.Claim{}, false, errors.New("제한 시간이 없거나 끝난 ctx")
 	}
@@ -106,6 +110,9 @@ func (q *memoryQueue) PruneRuns(context.Context) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.prunes = append(q.prunes, time.Now())
+	if q.panics {
+		panic("secret-value")
+	}
 	return q.pruneErr
 }
 
@@ -215,7 +222,13 @@ func TestWorkerIsolatesFailures(t *testing.T) {
 				t.Errorf("%s 로그가 %d번", line, n)
 			}
 		}
-		if !strings.Contains(logs, "stack=") || strings.Contains(logs, "ran late") {
+		// 다른 규칙의 panic 때문에 stack이 빠지지 않는다.
+		for _, name := range []string{"panic", "record_panic"} {
+			if !strings.Contains(logs, `msg="rule worker panicked" rule_id=`+name+" stack=") {
+				t.Errorf("%s의 stack이 없다", name)
+			}
+		}
+		if strings.Contains(logs, "ran late") {
 			t.Errorf("로그 = %.3000s", logs)
 		}
 		if n := len(rules.prunes); n != 11 {
@@ -326,6 +339,36 @@ func TestWorkerSurvivesQueueOutage(t *testing.T) {
 		}
 		if got := w.shutdown(); got != 0 { // 다음 확인을 기다리는 중
 			t.Errorf("종료에 %s 걸렸다", got)
+		}
+	})
+}
+
+// claim과 이력 정리에서 panic이 나도 worker는 끝나지 않고 계속 시도한다.
+func TestWorkerSurvivesQueuePanic(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rules := newQueue("r")
+		rules.panics = true
+		w := startWorker(t, eventsByHost(func(context.Context, string) ([]eventstore.MatchedGroup, error) { return nil, nil }), rules)
+		time.Sleep(2*time.Minute + 500*time.Millisecond)
+		rules.mu.Lock()
+		if rules.claims != 121 || len(rules.prunes) != 3 {
+			t.Errorf("claim %d번, 정리 %d번", rules.claims, len(rules.prunes))
+		}
+		rules.panics = false
+		rules.mu.Unlock()
+		time.Sleep(time.Second)
+		w.shutdown()
+		if len(rules.rules[0].runs) != 1 {
+			t.Errorf("돌아온 뒤: %+v", rules.rules[0].runs)
+		}
+		logs := w.logs.String()
+		for _, want := range []string{"rule worker panicked", `msg="rule claim failed" cause=panic`, `msg="rule run cleanup failed" cause=panic`} {
+			if !strings.Contains(logs, want) {
+				t.Errorf("로그에 %q가 없다", want)
+			}
+		}
+		if strings.Contains(logs, "secret") {
+			t.Errorf("로그 = %s", logs)
 		}
 	})
 }

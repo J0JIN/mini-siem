@@ -248,8 +248,8 @@ func (s *Store) CompleteRule(ctx context.Context, claim Claim, result Result) er
 		return err
 	}
 	// READ COMMITTED여야 잠금을 기다린 뒤의 문장이 그동안 바뀐 규칙을 볼 수 있다.
-	// Alert를 전송하는 도중에 연결이 멈추면 서버는 트랜잭션을 실행 중으로 보아 idle_in_transaction_session_timeout을
-	// 적용하지 않는다. transaction_timeout이 없으면 규칙이 계속 잠겨 lease가 끝나도 아무도 맡지 못한다.
+	// Alert는 여러 문장을 묶어 보낸다. 서버가 그중 일부를 받고 끝을 알리는 Sync를 받기 전에 연결이 멈추면 트랜잭션을 실행 중으로 보아
+	// idle_in_transaction_session_timeout을 적용하지 않는다. transaction_timeout이 없으면 규칙이 계속 잠겨 lease가 끝나도 아무도 맡지 못한다.
 	begin := pgx.TxOptions{BeginQuery: "BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL transaction_timeout = '5s'"}
 	err := pgx.BeginTxFunc(ctx, s.pool, begin, func(tx pgx.Tx) error {
 		// 잠금을 얻은 다음 문장에서 시각을 읽어야 기다리는 동안 만료된 lease를 걸러낸다.

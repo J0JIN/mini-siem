@@ -799,7 +799,7 @@ func TestClaimAfterStalledTransaction(t *testing.T) {
 	}
 }
 
-// 문장을 보내는 도중에 멈춘 연결은 idle_in_transaction_session_timeout으로 끊기지 않는다. 결과를 기록하는 트랜잭션에는 전체 제한이 있어야 한다.
+// 묶어 보내는 문장의 일부만 도착하고 멈춘 연결은 idle_in_transaction_session_timeout으로 끊기지 않는다. 결과를 기록하는 트랜잭션에는 전체 제한이 있어야 한다.
 func TestCompleteRuleLimitsTransaction(t *testing.T) {
 	s, ctx := openStore(t)
 	must[Rule](t)(s.at(0).CreateRule(ctx, spec("r")))
