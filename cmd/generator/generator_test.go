@@ -21,9 +21,13 @@ import (
 
 	"minisiem/internal/api"
 	"minisiem/internal/clickhousetest"
+	"minisiem/internal/detection"
 	"minisiem/internal/event"
 	"minisiem/internal/eventstore"
+	"minisiem/internal/metastore"
+	"minisiem/internal/postgrestest"
 	migrations "minisiem/migrations/clickhouse"
+	pgschema "minisiem/migrations/postgres"
 )
 
 var end = time.Date(2026, 1, 31, 12, 0, 0, 0, time.UTC)
@@ -327,7 +331,7 @@ func TestGeneratorDatabase(t *testing.T) {
 	if _, err := migrations.Migrate(ctx, conn); err != nil {
 		t.Fatal(err)
 	}
-	handler := api.New(slog.New(slog.DiscardHandler), nil, nil, eventstore.New(conn), nil)
+	handler := api.New(slog.New(slog.DiscardHandler), nil, nil, eventstore.New(conn), nil, nil)
 	// 첫 요청은 저장한 뒤 응답을 잃어버린다. 재시도가 중복으로 저장하면 안 된다.
 	var lose sync.Once
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -359,13 +363,27 @@ func TestGeneratorDatabase(t *testing.T) {
 		"SELECT sum(events) FROM events_per_minute": 5500,
 		"SELECT uniqExact(source_type) FROM events": 3,
 		"SELECT toUInt64(count() > 0) FROM events WHERE category = 'authentication' AND action = 'failure' AND message LIKE '%failed password%'": 1,
-		// 명세 7.3의 첫 번째 기본 규칙이다.
-		`SELECT toUInt64(count() > 0) FROM (SELECT src_ip FROM events WHERE category = 'authentication' AND action = 'failure'
-			AND timestamp > (SELECT max(timestamp) FROM events) - INTERVAL 5 MINUTE GROUP BY src_ip HAVING count() >= 5)`: 1,
 	} {
 		var n uint64
 		if err := conn.QueryRow(ctx, query).Scan(&n); err != nil || n != want {
 			t.Errorf("%s = %d, %v, want %d", query, n, err, want)
 		}
+	}
+
+	// 마지막 묶음은 첫 번째 기본 규칙에 걸린다.
+	pool := postgrestest.Open(t)
+	if _, err := pgschema.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	rules, err := metastore.New(pool).ListRules(ctx)
+	if err != nil || len(rules) == 0 {
+		t.Fatal(len(rules), err)
+	}
+	res, err := detection.Evaluate(ctx, eventstore.New(conn), rules[0], s.gen.end.Add(time.Millisecond))
+	attacker := s.gen.event(s.gen.count - 1).SrcIP
+	if err != nil || !slices.ContainsFunc(res.Detections, func(d metastore.Detection) bool {
+		return d.GroupKey == "src_ip="+attacker && d.EventCount >= burstLen
+	}) {
+		t.Errorf("%s: %d개 그룹, %v", rules[0].Name, len(res.Detections), err)
 	}
 }

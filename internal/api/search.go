@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"minisiem/internal/detection"
 	"minisiem/internal/event"
 	"minisiem/internal/eventstore"
 	"minisiem/internal/platform/httpserver"
@@ -34,7 +35,7 @@ const (
 	// 제어 문자 하나는 JSON에서 6바이트가 된다. 이벤트의 크기만 제한하면 본문이 결과의 여섯 배까지 늘 수 있다.
 	maxItemsBytes = 40 << 20
 
-	maxSearchBody   = 64 << 10
+	maxJSONBody     = 64 << 10 // 검색과 규칙 요청
 	defaultPageSize = 100
 )
 
@@ -42,6 +43,7 @@ const (
 type EventSearcher interface {
 	Search(ctx context.Context, q search.Query, scope search.Scope, page search.Page) (eventstore.SearchResult, error)
 	Event(ctx context.Context, id string, scope search.Scope) (event.Event, error)
+	detection.EventStore // 규칙 평가도 검색과 같은 자리를 쓴다.
 }
 
 type searcher struct {
@@ -76,18 +78,12 @@ type searchResponse struct {
 
 func (s *searcher) search(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
-	if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != "application/json" {
-		writeError(w, r, http.StatusUnsupportedMediaType, "unsupported_media_type", "지원하지 않는 Content-Type입니다.",
-			map[string]any{"supported": []string{"application/json"}})
-		return
-	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxSearchBody))
-	if err != nil {
-		writeBodyError(w, r, err)
+	body, ok := readJSONBody(w, r)
+	if !ok {
 		return
 	}
 	var req searchRequest
-	if !decodeStrict(body, &req) {
+	if decodeStrict(body, &req) != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_request",
 			"요청은 query, from, to, page_size, cursor만 있는 JSON 객체여야 합니다.", nil)
 		return
@@ -97,11 +93,12 @@ func (s *searcher) search(w http.ResponseWriter, r *http.Request) {
 		name, value string
 		target      *time.Time
 	}{{"from", req.From, &scope.From}, {"to", req.To, &scope.To}} {
-		if *bound.target, err = time.Parse(time.RFC3339, bound.value); err != nil {
+		at, err := time.Parse(time.RFC3339, bound.value)
+		if err != nil {
 			writeTimeError(w, r, bound.name)
 			return
 		}
-		*bound.target = bound.target.Truncate(time.Millisecond) // 저장하는 정밀도
+		*bound.target = at.Truncate(time.Millisecond) // 저장하는 정밀도
 	}
 	if !scope.From.Before(scope.To) || scope.To.Sub(scope.From) > event.Retention {
 		writeRangeError(w, r)
@@ -160,6 +157,21 @@ func (s *searcher) search(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.TookMS = time.Since(start).Milliseconds()
 	s.respond(w, r, resp)
+}
+
+// readJSONBody는 JSON 요청의 본문을 읽는다. 실패하면 오류로 응답하고 false를 반환한다.
+func readJSONBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != "application/json" {
+		writeError(w, r, http.StatusUnsupportedMediaType, "unsupported_media_type", "지원하지 않는 Content-Type입니다.",
+			map[string]any{"supported": []string{"application/json"}})
+		return nil, false
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxJSONBody))
+	if err != nil {
+		writeBodyError(w, r, err)
+		return nil, false
+	}
+	return body, true
 }
 
 // detail은 이벤트 하나를 읽는다. timestamp를 넘기면 그 밀리초만 읽고, 없으면 보관 중인 기간 전체에서 찾는다.
@@ -229,19 +241,26 @@ func (s *searcher) respond(w http.ResponseWriter, r *http.Request, body any) {
 	}
 }
 
+// acquire는 DB에서 쿼리를 실행할 자리를 얻는다. 얻으면 호출자가 쿼리가 끝난 뒤 searching에서 비운다.
+func (s *searcher) acquire(ctx context.Context, w http.ResponseWriter, r *http.Request) bool {
+	select {
+	case s.searching <- struct{}{}:
+		return true
+	case <-time.After(slotWait):
+		writeBusy(w, r)
+	case <-ctx.Done():
+		s.writeSearchError(w, r, ctx.Err())
+	}
+	return false
+}
+
 // runSearch는 자리를 얻어 read를 실행한다. 실패하면 오류로 응답하고 false를 반환한다.
 func runSearch[T any](s *searcher, w http.ResponseWriter, r *http.Request, start time.Time, read func(context.Context) (T, error)) (T, bool) {
 	var zero T
 	_ = http.NewResponseController(w).SetWriteDeadline(start.Add(responseLimit))
 	ctx, cancel := context.WithDeadline(r.Context(), start.Add(requestTimeout))
 	defer cancel()
-	select {
-	case s.searching <- struct{}{}:
-	case <-time.After(slotWait):
-		writeBusy(w, r)
-		return zero, false
-	case <-ctx.Done():
-		s.writeSearchError(w, r, ctx.Err())
+	if !s.acquire(ctx, w, r) {
 		return zero, false
 	}
 	res, err := await(ctx, s.logger, func() { <-s.searching }, func() (T, error) { return read(ctx) })
@@ -298,13 +317,20 @@ func writeQueryError(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 // decodeStrict는 target에 없는 필드와 객체 뒤의 다른 내용을 거부한다.
-func decodeStrict(body []byte, target any) bool {
+// 오류에는 입력값이 들어갈 수 있다.
+func decodeStrict(body []byte, target any) error {
 	if !utf8.Valid(body) { // encoding/json은 오류 없이 U+FFFD로 바꿔 다른 검색어가 된다.
-		return false
+		return errors.New("invalid UTF-8")
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
-	return dec.Decode(target) == nil && dec.Decode(&struct{}{}) == io.EOF
+	if err := dec.Decode(target); err != nil {
+		return err
+	}
+	if dec.Decode(&struct{}{}) != io.EOF {
+		return errors.New("trailing data")
+	}
+	return nil
 }
 
 const cursorVersion = 1

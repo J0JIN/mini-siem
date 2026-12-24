@@ -12,6 +12,7 @@ import (
 
 	"minisiem/internal/api"
 	"minisiem/internal/eventstore"
+	"minisiem/internal/metastore"
 	"minisiem/internal/platform/config"
 	"minisiem/internal/platform/database"
 	"minisiem/internal/platform/logging"
@@ -47,7 +48,7 @@ func main() {
 	// API 라우터와 시간 제한을 포함한 HTTP 서버를 만든다.
 	srv := &http.Server{
 		Addr:         cfg.HTTPAddr,
-		Handler:      api.New(logger, clickhouse, postgres, events, events),
+		Handler:      api.New(logger, clickhouse, postgres, events, events, metastore.New(postgres)),
 		ReadTimeout:  cfg.ReadTimeout,
 		WriteTimeout: cfg.WriteTimeout,
 	}

@@ -262,6 +262,65 @@ curl -H 'Content-Type: application/json' http://127.0.0.1:8080/api/v1/events/sea
 
 본문 오류(408, 413, 415)와 405는 수집과 같다. 대표 쿼리의 실행 계획은 [검색 쿼리의 실행 계획](docs/SEARCH_PLANS.md)에 있다.
 
+## 탐지 규칙
+
+규칙은 최근 `window_seconds` 동안 `query`에 맞는 이벤트를 `group_by`의 값마다 세어 `threshold`건 이상이면 탐지한다. 아직 주기적으로 실행하는 worker가 없어 `run`으로 직접 실행해야 Alert가 만들어진다.
+
+| 경로 | 기능 |
+|---|---|
+| `GET /api/v1/rules` | 모든 규칙을 만든 순서로 `{"items":[...]}`에 담는다 |
+| `POST /api/v1/rules` | 생성. 201 |
+| `GET`, `PUT`, `DELETE /api/v1/rules/{id}` | 조회, 전체 교체, 삭제(204). 삭제해도 Alert는 남는다 |
+| `POST /api/v1/rules/{id}/preview` | 저장된 규칙을 지금 평가한 결과만 돌려준다. 아무것도 저장하지 않는다 |
+| `POST /api/v1/rules/{id}/run` | 지금 평가해 Alert와 실행 이력을 기록한다. 꺼진 규칙도 실행할 수 있다 |
+
+```sh
+curl -H 'Content-Type: application/json' http://127.0.0.1:8080/api/v1/rules -d '{
+  "name": "반복 로그인 실패", "description": "", "enabled": true, "query": "category=authentication action=failure",
+  "window_seconds": 300, "threshold": 5, "group_by": "src_ip", "severity": 4, "cooldown_seconds": 600, "schedule_seconds": 15}'
+# {"id":"...",...,"created_at":"2026-12-24T01:00:00Z","updated_at":"2026-12-24T01:00:00Z","last_run":null}
+
+curl -X POST http://127.0.0.1:8080/api/v1/rules/<id>/preview
+# {"from":"2026-12-24T00:56:00Z","to":"2026-12-24T01:01:00Z","detections":[{"group_key":"src_ip=10.0.0.8","event_count":5,
+#  "first_seen":"...","last_seen":"...","evidence_event_ids":["..."]}],"truncated":false}
+```
+
+| 필드 | 설명 |
+|---|---|
+| `name`, `description` | 1~200바이트, 4,096바이트까지. `description`은 생략할 수 있다 |
+| `enabled` | 필수 |
+| `query` | 검색식의 조건만 쓴다. `\|` 뒤의 명령은 거부한다. 조건이 하나 이상 있어야 한다 |
+| `window_seconds` | 86,400(1일)까지. `2 × (schedule_seconds + 30)` 이상이어야 한다. 짧으면 실행 사이의 이벤트를 놓친다 |
+| `threshold` | 1 이상 |
+| `group_by` | `stats count by`에 쓸 수 있는 필드. 비우면 전체를 한 그룹으로 센다 |
+| `severity` | 만들 Alert의 심각도, 1~5 |
+| `cooldown_seconds` | 2,592,000(30일)까지. `window_seconds` 이상이어야 한다. 짧으면 새 이벤트가 없어도 같은 이벤트로 Alert가 되풀이된다. Alert를 만든 뒤 이 시간 동안은 같은 그룹의 Alert를 새로 만들지 않고 갱신한다 |
+| `schedule_seconds` | 실행 간격. 1~43,170 |
+
+- 평가 구간은 `from`을 포함하고 `to`를 포함하지 않는다. `to`는 PostgreSQL의 현재 시각이다.
+- 발생한 뒤 `window_seconds`보다 늦게 도착한 이벤트는 저장되고 검색되지만 탐지되지 않는다.
+- 실패하거나 취소된 실행은 예정된 실행을 미루지 않는다. 예정이 이미 지났거나 가까우면 최대 60초 뒤로 잡는다.
+- `group_by`의 값이 없는 이벤트는 세지 않는다. 건수가 많은 그룹부터 1,000개까지 다루고, 더 있으면 `truncated`가 `true`다.
+- `group_key`는 그룹의 이벤트를 다시 찾는 검색 조건이다(`src_ip=10.0.0.8`, `username="kim"`). NUL이 있거나 아주 긴 값은 `username sha256:...`처럼 전체 값의 해시로 바꾸며, 이 형식은 검색할 수 없다.
+- `evidence_event_ids`는 최근 이벤트의 `id` 최대 100개다. 두 번 저장된 이벤트는 `event_count`에는 두 번, 여기에는 한 번 들어간다.
+- `last_run`은 마지막으로 끝난 실행의 `started_at`, `finished_at`, `success`, `error_code`다. 없으면 `null`이다.
+- `PUT`은 실행 중인 평가를 무효로 한다. 두 사람이 동시에 고치면 나중 것이 남는다.
+- 명세 7.3의 기본 규칙 4개는 migration이 한 번만 넣는다. 고치거나 지워도 되살아나지 않는다. 두 번째 규칙은 서로 다른 IP의 수를 셀 수 없어 꺼 둔 예제다.
+
+| 상태 | `code` | 뜻 |
+|---|---|---|
+| 400 | `invalid_rule` | `details.errors`에 필드마다 `field`와 `message`가 있다. 검색식 오류에는 `position`(1부터 세는 문자 위치)도 있다 |
+| 400 | `invalid_request`, `invalid_id` | 모르는 필드가 있거나 JSON 객체가 아니다. id가 UUID가 아니다 |
+| 404 | `rule_not_found` | 그 id의 규칙이 없다 |
+| 409 | `rule_running` | 다른 곳에서 실행 중이다 |
+| 409 | `rule_changed` | 실행하는 동안 규칙이 바뀌거나 지워져 결과를 버렸다 |
+| 422 | `stored_rule_invalid` | DB에서 직접 고친 규칙처럼 저장된 내용을 해석할 수 없다 |
+| 429 | `too_many_requests` | `preview`와 `run`은 검색과 같은 동시 실행 상한을 쓴다. `Retry-After` 뒤에 보낸다 |
+| 503 | `evaluation_timeout`, `evaluation_memory_limit`, `evaluation_failed` | 평가가 요청을 받은 뒤 6.5초 안에 끝나지 않았거나, 쿼리의 메모리 상한 256MiB를 넘었거나, ClickHouse 오류다. `run`이면 실패한 실행으로 기록된다 |
+| 503 | `rule_store_failed` | PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다. `run`의 결과를 기록하지 못했으면 규칙이 최대 20초 동안 `rule_running`일 수 있다 |
+
+원인은 API 로그의 `rule request failed`, `rule evaluation failed`, `rule result not recorded`에서 `cause`로 확인한다.
+
 ## 문서
 
 - [프로젝트 상세 명세](docs/PROJECT_SPEC.md)

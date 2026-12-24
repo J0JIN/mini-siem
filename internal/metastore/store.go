@@ -21,6 +21,8 @@ var (
 	ErrNotFound = errors.New("not found")
 	// ErrLeaseLost는 lease가 만료됐거나, 다른 worker가 가져갔거나, 실행 중에 규칙이 수정 또는 삭제됐다는 뜻이다.
 	ErrLeaseLost = errors.New("rule lease lost")
+	// ErrRuleBusy는 다른 곳에서 규칙을 실행하거나 바꾸는 중이라는 뜻이다.
+	ErrRuleBusy = errors.New("rule is busy")
 	// ErrTransition은 Alert의 현재 상태에서 요청한 상태로 바꿀 수 없다는 뜻이다.
 	ErrTransition = errors.New("alert status transition not allowed")
 )

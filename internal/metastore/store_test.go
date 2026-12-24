@@ -37,6 +37,9 @@ func openStore(t *testing.T) (*Store, context.Context) {
 	if _, err := migrations.Migrate(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := pool.Exec(ctx, "DELETE FROM rules"); err != nil { // migration이 넣는 기본 규칙
+		t.Fatal(err)
+	}
 	return New(pool), ctx
 }
 
@@ -328,6 +331,98 @@ func TestClaimConcurrently(t *testing.T) {
 	}
 }
 
+// 규칙을 지정하면 비활성이거나 실행할 때가 아니어도 맡을 수 있지만, 실행 중이면 맡을 수 없다.
+func TestClaimRuleByID(t *testing.T) {
+	s, ctx := openStore(t)
+	disabled := spec("disabled")
+	disabled.Enabled = false
+	rule := must[Rule](t)(s.at(time.Hour).CreateRule(ctx, disabled))
+	other := must[Rule](t)(s.at(0).CreateRule(ctx, spec("other")))
+
+	claim := must[Claim](t)(s.at(0).ClaimRuleByID(ctx, rule.ID, lease))
+	if claim.Rule != rule || !claim.StartedAt.Equal(base) || !claim.LeaseToken.Valid {
+		t.Errorf("claim = %+v", claim)
+	}
+	_, err := s.at(lease-time.Microsecond).ClaimRuleByID(ctx, rule.ID, lease)
+	expectErr(t, "leased", err, ErrRuleBusy)
+	again := must[Claim](t)(s.at(lease).ClaimRuleByID(ctx, rule.ID, lease))
+	expectErr(t, "late", s.at(lease).CompleteRule(ctx, claim, Result{}), ErrLeaseLost)
+	if err := s.at(lease).CompleteRule(ctx, again, Result{}); err != nil {
+		t.Error(err)
+	}
+	// worker가 맡은 규칙도 마찬가지다.
+	if got := mustClaim(t, ctx, s.at(0)); got.ID != other.ID {
+		t.Errorf("claimed %q", got.Name)
+	}
+	_, err = s.at(0).ClaimRuleByID(ctx, other.ID, lease)
+	expectErr(t, "claimed by worker", err, ErrRuleBusy)
+	for _, id := range []string{unknownID, "not-a-uuid"} {
+		_, err := s.ClaimRuleByID(ctx, id, lease)
+		expectErr(t, id, err, ErrNotFound)
+	}
+	if _, err := s.ClaimRuleByID(ctx, rule.ID, 0); err == nil {
+		t.Error("lease 0: err = nil")
+	}
+
+	// 다른 트랜잭션이 잠근 규칙을 기다리지 않는다.
+	tx := must[pgx.Tx](t)(s.pool.Begin(ctx))
+	defer tx.Rollback(ctx)
+	must[pgconn.CommandTag](t)(tx.Exec(ctx, "SELECT FROM rules WHERE id = $1 FOR UPDATE", rule.ID))
+	_, err = s.ClaimRuleByID(ctx, rule.ID, lease)
+	expectErr(t, "locked", err, ErrRuleBusy)
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	var errs [8]error
+	for i := range errs {
+		wg.Go(func() { _, errs[i] = s.at(2*time.Hour).ClaimRuleByID(ctx, rule.ID, lease) })
+	}
+	wg.Wait()
+	claimed := 0
+	for _, err := range errs {
+		if err == nil {
+			claimed++
+		} else {
+			expectErr(t, "concurrent", err, ErrRuleBusy)
+		}
+	}
+	if claimed != 1 {
+		t.Errorf("%d번 맡았다", claimed)
+	}
+}
+
+func TestLastRun(t *testing.T) {
+	s, ctx := openStore(t)
+	rule := must[Rule](t)(s.at(0).CreateRule(ctx, spec("r")))
+	never := must[Rule](t)(s.at(time.Second).CreateRule(ctx, spec("never")))
+	for i, code := range []string{"", "timeout"} {
+		now := s.at(time.Duration(i) * time.Hour)
+		claim := must[Claim](t)(now.ClaimRuleByID(ctx, rule.ID, lease))
+		finished := s.at(time.Duration(i)*time.Hour + 1500*time.Microsecond)
+		if err := finished.CompleteRule(ctx, claim, Result{ErrorCode: code}); err != nil {
+			t.Fatal(err)
+		}
+		list := must[[]Rule](t)(s.ListRules(ctx))
+		if len(list) != 2 || list[1].LastRun != nil || list[1].ID != never.ID {
+			t.Fatalf("ListRules = %+v", list)
+		}
+		for _, got := range []Rule{list[0], must[Rule](t)(s.GetRule(ctx, rule.ID)), must[Rule](t)(s.UpdateRule(ctx, rule.ID, rule.RuleSpec))} {
+			run := got.LastRun
+			if run == nil || !run.StartedAt.Equal(claim.StartedAt) || !run.FinishedAt.Equal(claim.StartedAt.Add(1500*time.Microsecond)) || run.ErrorCode != code {
+				t.Errorf("LastRun = %+v", run)
+			}
+		}
+	}
+	got, now, err := s.at(time.Minute).GetRuleNow(ctx, never.ID)
+	if err != nil || got != never || !now.Equal(base.Add(time.Minute)) {
+		t.Errorf("GetRuleNow = %+v, %v, %v", got, now, err)
+	}
+	_, _, err = s.GetRuleNow(ctx, unknownID)
+	expectErr(t, "GetRuleNow", err, ErrNotFound)
+}
+
 func TestCompleteRule(t *testing.T) {
 	s, ctx := openStore(t)
 	rule := must[Rule](t)(s.at(0).CreateRule(ctx, spec("r")))
@@ -367,6 +462,31 @@ func TestCompleteRule(t *testing.T) {
 		!runs[1].StartedAt.Equal(base.Add(17*time.Second)) || !runs[1].FinishedAt.Equal(base.Add(20*time.Second)) || runs[1].ErrorCode != "clickhouse:241" {
 		t.Errorf("runs = %+v", runs)
 	}
+}
+
+// 실패한 실행은 남은 예정을 거의 그대로 두고, 예정이 지났으면 쉬었다가 다시 실행한다.
+func TestFailedRunKeepsSchedule(t *testing.T) {
+	s, ctx := openStore(t)
+	hourly := spec("hourly")
+	hourly.ScheduleSeconds = 3600
+	rule := must[Rule](t)(s.at(0).CreateRule(ctx, hourly))
+	complete := func(at time.Duration, claim Claim, code string) {
+		t.Helper()
+		if err := s.at(at).CompleteRule(ctx, claim, Result{ErrorCode: code}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	complete(0, mustClaim(t, ctx, s.at(0)), "")
+	const due = time.Hour
+	// 수동 실행이 예정 100초 전에 실패하면 예정은 그대로다.
+	complete(due-100*time.Second, must[Claim](t)(s.at(due-100*time.Second).ClaimRuleByID(ctx, rule.ID, lease)), "canceled")
+	expectNoClaim(t, ctx, s.at(due-time.Microsecond))
+	// worker의 실행이 실패하면 60초를 쉰다.
+	complete(due, mustClaim(t, ctx, s.at(due)), "timeout")
+	expectNoClaim(t, ctx, s.at(due+time.Minute-time.Microsecond))
+	complete(due+time.Minute, mustClaim(t, ctx, s.at(due+time.Minute)), "")
+	expectNoClaim(t, ctx, s.at(2*due+time.Minute-time.Microsecond))
+	mustClaim(t, ctx, s.at(2*due+time.Minute))
 }
 
 // 마지막 단계에서 실패해도 앞의 변경이 남지 않고, 같은 lease로 다시 완료할 수 있다.

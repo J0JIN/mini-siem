@@ -12,9 +12,10 @@ import (
 )
 
 // New는 API 라우터와 미들웨어를 구성한다.
-func New(logger *slog.Logger, clickhouse, postgres Pinger, store EventStore, events EventSearcher) http.Handler {
+func New(logger *slog.Logger, clickhouse, postgres Pinger, store EventStore, events EventSearcher, rules RuleStore) http.Handler {
 	mux := http.NewServeMux()
 	ingest, search := newIngester(logger, store), newSearcher(logger, events)
+	rule := &ruler{logger, rules, search}
 	for _, route := range []struct {
 		path    string
 		methods []string
@@ -28,6 +29,10 @@ func New(logger *slog.Logger, clickhouse, postgres Pinger, store EventStore, eve
 		{"/api/v1/events/bulk", []string{"POST"}, ingest.handler(bulkRoute)},
 		{"/api/v1/events/search", []string{"POST"}, search.search},
 		{"/api/v1/events/{id}", []string{"GET", "HEAD"}, search.detail},
+		{"/api/v1/rules", []string{"GET", "HEAD", "POST"}, rule.collection},
+		{"/api/v1/rules/{id}", []string{"GET", "HEAD", "PUT", "DELETE"}, rule.item},
+		{"/api/v1/rules/{id}/preview", []string{"POST"}, rule.preview},
+		{"/api/v1/rules/{id}/run", []string{"POST"}, rule.run},
 	} {
 		// 메서드를 패턴에 넣으면 맞지 않는 요청이 아래 "/"의 파일 서버로 넘어가고, {id}가 bulk와 충돌한다.
 		mux.HandleFunc(route.path, func(w http.ResponseWriter, r *http.Request) {
