@@ -132,6 +132,17 @@ go run ./cmd/api
 
 같은 환경 변수로 `go run ./cmd/migrate`를 실행하면 두 DB의 스키마를 만들고, `go test ./...`를 실행하면 DB 테스트까지 돈다. 테스트는 `minisiem_test_`로 시작하는 임시 database를 만들고 지우므로 database를 만들 권한이 필요하다. 변수가 없으면 그 DB의 테스트를 건너뛴다.
 
+### 브라우저 테스트
+
+Node.js 20 이상과 Chrome이 필요하다. 의존성은 `webtest` 폴더에만 설치하며 API 바이너리와 이미지에는 들어가지 않는다.
+
+```sh
+cd webtest
+npm ci
+npx playwright test qunit    # app.js의 QUnit 테스트. 서버가 필요 없다
+npx playwright test          # Compose가 떠 있을 때. 실제 화면까지 확인한다
+```
+
 ## 이벤트 수집
 
 | 경로 | `Content-Type` | 한도 |
