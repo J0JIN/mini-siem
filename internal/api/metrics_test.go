@@ -296,6 +296,7 @@ func TestSearchMetrics(t *testing.T) {
 			seen[tt.result] = true
 			time.Sleep(15 * time.Second) // 기한을 무시한 쿼리가 자리를 비운다. 뒤의 비교가 섞이지 않게 요약의 구간도 비운다.
 			time.Sleep(recentWindow)
+			synctest.Wait() // 버려둔 쿼리가 끝난 뒤에 read를 바꾼다.
 		}
 
 		count := func(result string, call func()) {
