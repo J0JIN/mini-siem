@@ -1068,6 +1068,8 @@ func TestListAlerts(t *testing.T) {
 		{"상태", AlertFilter{Status: StatusClosed}, func(a Alert) bool { return a.Status == StatusClosed }, 2},
 		{"심각도", AlertFilter{Severity: 2}, func(a Alert) bool { return a.Severity == 2 }, 12},
 		{"규칙", AlertFilter{RuleID: rules[0].ID}, func(a Alert) bool { return a.RuleID == rules[0].ID }, 12},
+		{"시간의 시작은 포함", AlertFilter{From: new(base.Add(time.Minute))}, func(a Alert) bool { return a.CreatedAt.After(base) }, 2},
+		{"시간의 끝은 제외", AlertFilter{To: new(base.Add(time.Minute))}, func(a Alert) bool { return a.CreatedAt.Equal(base) }, 22},
 		{"모두 적용", AlertFilter{Status: StatusOpen, Severity: 4, RuleID: rules[1].ID}, func(Alert) bool { return false }, 0},
 	} {
 		var want, got []string

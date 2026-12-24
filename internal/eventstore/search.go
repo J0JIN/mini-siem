@@ -1,11 +1,13 @@
 package eventstore
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
@@ -238,6 +240,48 @@ func (s *Store) readEvent(ctx context.Context, id string, scope search.Scope) (e
 	ev, err := scanEvent(rows, &raw)
 	ev.Raw = json.RawMessage(raw)
 	return ev, err
+}
+
+// Events는 ids의 이벤트를 raw 없이 최신순으로 읽고, 시각이 같으면 ids의 순서로 둔다. id마다 하나만 고르며 기준은 Event와 같다.
+// ids는 비어 있지 않아야 한다. 찾지 못한 id는 결과에 없다.
+// 상한과 오류는 Search와 같다.
+func (s *Store) Events(ctx context.Context, ids []string, scope search.Scope) ([]event.Event, error) {
+	events, err := s.readEvents(ctx, ids, scope)
+	if err != nil {
+		return nil, fmt.Errorf("read events: %w", searchError(ctx, err))
+	}
+	return events, nil
+}
+
+func (s *Store) readEvents(ctx context.Context, ids []string, scope search.Scope) ([]event.Event, error) {
+	where, err := search.CompileFilter(nil, scope)
+	if err != nil {
+		return nil, err
+	}
+	// 읽을 행을 작은 컬럼으로 먼저 고른다. 이벤트 전체를 정렬하면 큰 이벤트 100개가 두 번만 저장돼 있어도 maxSearchMemory를 넘는다.
+	// 바깥의 LIMIT BY는 네 값이 모두 같은 행이 있을 때 하나만 남긴다.
+	filter := where.SQL + " AND id IN {ids:Array(UUID)}"
+	rows, err := s.conn.Query(searchContext(ctx), "SELECT "+search.EventColumns+" FROM events WHERE "+filter+`
+		AND (source_type, timestamp, id, ingested_at) IN (
+			SELECT source_type, timestamp, id, ingested_at FROM events WHERE `+filter+`
+			ORDER BY timestamp DESC, source_type, ingested_at LIMIT 1 BY id)
+		LIMIT 1 BY id`, append(named(where.Params), clickhouse.Named("ids", ids))...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var events []event.Event
+	for rows.Next() {
+		ev, err := scanEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, ev)
+	}
+	slices.SortFunc(events, func(a, b event.Event) int {
+		return cmp.Or(b.Timestamp.Compare(a.Timestamp), cmp.Compare(slices.Index(ids, a.ID), slices.Index(ids, b.ID)))
+	})
+	return events, rows.Err()
 }
 
 func searchContext(ctx context.Context) context.Context {

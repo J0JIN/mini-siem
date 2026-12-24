@@ -88,6 +88,19 @@ func (s stubRules) CompleteRule(ctx context.Context, _ metastore.Claim, result m
 	return s.call(ctx, "complete")
 }
 
+func (s stubRules) alert(ctx context.Context, name string) (metastore.Alert, error) {
+	return metastore.Alert{ID: testID, Status: metastore.StatusOpen, LastSeen: time.Now(), EvidenceEventIDs: []string{testID}}, s.call(ctx, name)
+}
+func (s stubRules) ListAlerts(ctx context.Context, _ metastore.AlertFilter) ([]metastore.Alert, error) {
+	return nil, s.call(ctx, "list alerts")
+}
+func (s stubRules) GetAlert(ctx context.Context, _ string) (metastore.Alert, error) {
+	return s.alert(ctx, "get alert")
+}
+func (s stubRules) SetAlertStatus(ctx context.Context, _, _ string) (metastore.Alert, error) {
+	return s.alert(ctx, "set status")
+}
+
 func TestRuleRequests(t *testing.T) {
 	handler := New(slog.New(slog.DiscardHandler), nil, nil, nil, searchFunc(func(context.Context) error { return nil }),
 		stubRules{func(context.Context, string) error { return nil }, new([]metastore.Result)})

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -225,5 +226,60 @@ func TestSearchError(t *testing.T) {
 	}
 	if got := searchError(t.Context(), &clickhouse.Exception{Code: 47, Message: secret}).Error(); got != "clickhouse:47" {
 		t.Errorf("searchError = %s", got)
+	}
+}
+
+func TestEvents(t *testing.T) {
+	store, conn, ctx := openStore(t)
+	base := time.Now().UTC().Truncate(time.Hour).Add(-time.Hour)
+	id := func(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n) }
+	insert := func(n int, tenant string, offset time.Duration, host string) {
+		t.Helper()
+		clickhousetest.Exec(t, ctx, conn, fmt.Sprintf(`INSERT INTO events (id, tenant_id, timestamp, ingested_at, host)
+			SELECT '%s', '%s', fromUnixTimestamp64Milli(%d), now64(3), '%s'`, id(n), tenant, base.Add(offset).UnixMilli(), host))
+	}
+	insert(1, "default", 0, "from")
+	insert(2, "default", time.Second-time.Millisecond, "last")
+	insert(3, "default", time.Second, "to")
+	insert(4, "default", -time.Millisecond, "before")
+	insert(5, "other", 0, "other")
+	insert(6, "default", 0, "same time")
+	insert(7, "default", 0, "older") // id만 같은 다른 이벤트
+	insert(7, "default", 2*time.Millisecond, "newer")
+	insert(8, "default", 0, "not asked")
+	scope := search.Scope{TenantID: "default", From: base, To: base.Add(time.Second)}
+	got, err := store.Events(ctx, []string{id(6), id(1), id(2), id(3), id(4), id(5), id(7), id(9)}, scope)
+	var hosts []string
+	for _, ev := range got {
+		hosts = append(hosts, ev.Host)
+	}
+	if err != nil || !slices.Equal(hosts, []string{"last", "newer", "same time", "from"}) {
+		t.Errorf("%q, %v", hosts, err)
+	}
+
+	// tenant만 다르고 나머지는 모두 같은 이벤트가 있어도 섞이지 않는다.
+	clickhousetest.Exec(t, ctx, conn, fmt.Sprintf(`INSERT INTO events (id, tenant_id, timestamp, ingested_at)
+		SELECT toUUID('00000000-0000-4000-8000-' || leftPad(toString(50 + number), 12, '0')), arrayJoin(['another', 'default', 'other']),
+			fromUnixTimestamp64Milli(%d), toDateTime64('2026-01-01 00:00:00', 3, 'UTC') FROM numbers(20)`, base.UnixMilli()))
+	var shared []string
+	for n := range 20 {
+		shared = append(shared, id(50+n))
+	}
+	got, err = store.Events(ctx, shared, scope)
+	if err != nil || len(got) != 20 || slices.ContainsFunc(got, func(ev event.Event) bool { return ev.TenantID != "default" }) {
+		t.Errorf("%d건, %v", len(got), err)
+	}
+
+	clickhousetest.Exec(t, ctx, conn, fmt.Sprintf(`INSERT INTO events (id, tenant_id, timestamp, message)
+		SELECT toUUID('00000000-0000-4000-8000-' || leftPad(toString(100 + number), 12, '0')), 'default', fromUnixTimestamp64Milli(%d), repeat('x', 400000) FROM numbers(100) SETTINGS max_memory_usage = 536870912`, base.UnixMilli()))
+	var large []string
+	for n := range 100 {
+		large = append(large, id(100+n))
+	}
+	if got, err := store.Events(ctx, large, scope); !errors.Is(err, ErrResultTooLarge) || got != nil {
+		t.Errorf("%d건, err = %v", len(got), err)
+	}
+	if _, err := store.Events(ctx, large, search.Scope{TenantID: "default"}); !errors.Is(err, search.ErrTimeRange) {
+		t.Errorf("err = %v", err)
 	}
 }

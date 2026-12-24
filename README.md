@@ -254,7 +254,7 @@ curl -H 'Content-Type: application/json' http://127.0.0.1:8080/api/v1/events/sea
 | 400 | `invalid_request`, `invalid_time`, `invalid_time_range`, `invalid_page_size`, `invalid_cursor`, `invalid_id` | 요청을 고친다 |
 | 404 | `event_not_found` | 그 id의 이벤트가 없다 |
 | 422 | `result_too_large` | 결과가 32MiB, 또는 JSON으로 바꾼 `items`가 40MiB를 넘는다. `page_size`나 `limit`을 줄인다. 커서는 그대로 쓸 수 있다 |
-| 429 | `too_many_requests` | 검색과 상세 조회를 합쳐 DB에서 동시에 3개까지 실행하고, 응답을 다 받지 않은 요청까지 6개를 받는다. `Retry-After` 뒤에 보낸다 |
+| 429 | `too_many_requests` | 검색, 상세 조회, 규칙 평가, Alert의 근거 조회를 합쳐 DB에서 동시에 3개까지 실행하고, 응답을 다 받지 않은 요청까지 6개를 받는다. `Retry-After` 뒤에 보낸다 |
 | 503 | `search_timeout` | 9초 안에 끝나지 않았다. 기간을 좁히거나 조건을 더한다 |
 | 503 | `search_memory_limit` | 쿼리 하나의 상한 256MiB를 넘었거나 DB의 메모리가 부족하다. 기간이나 `page_size`를 줄인다 |
 | 500 | `internal_error` | 저장된 값을 JSON 응답으로 만들지 못했다 |
@@ -359,6 +359,62 @@ docker compose logs worker
 | `rule queries are not finishing` | 제한 시간이 지난 쿼리 3개가 30초 넘게 끝나지 않아 새 규칙을 맡지 못한다 |
 
 규칙, 메시지, `cause`가 같은 로그는 1분에 한 번만 남는다.
+
+## Alert
+
+| 경로 | 기능 |
+|---|---|
+| `GET /api/v1/alerts` | 만든 시각의 최신순 목록 |
+| `GET /api/v1/alerts/{id}` | Alert와 근거 이벤트 |
+| `PATCH /api/v1/alerts/{id}/status` | 상태 변경. 바뀐 Alert를 돌려준다 |
+
+```sh
+curl 'http://127.0.0.1:8080/api/v1/alerts?status=open&severity=4&from=2026-12-24T00:00:00Z&page_size=50'
+# {"items":[{"id":"...","rule_id":"...","rule_name":"반복 로그인 실패","severity":4,"status":"open","group_key":"src_ip=10.0.0.8",
+#  "title":"반복 로그인 실패: src_ip=10.0.0.8","summary":"","first_seen":"...","last_seen":"...","event_count":5,
+#  "evidence_event_ids":["..."],"created_at":"2026-12-24T01:01:00.123456Z","updated_at":"..."}],"next_cursor":null}
+
+curl http://127.0.0.1:8080/api/v1/alerts/<id>
+# {"id":"...",...,"evidence":{"events":[{"id":"...",...}],"missing_event_ids":[],"error":null}}
+
+curl -X PATCH -H 'Content-Type: application/json' -d '{"status":"investigating"}' http://127.0.0.1:8080/api/v1/alerts/<id>/status
+```
+
+목록의 조건은 모두 선택이고 함께 쓰면 모두 맞는 것만 나온다. 모르는 이름, 빈 값, 두 번 쓴 이름은 400이다.
+
+| 조건 | 설명 |
+|---|---|
+| `status` | `open`, `investigating`, `closed` |
+| `severity` | 1~5. 같은 값만 찾는다 |
+| `rule_id` | 규칙의 UUID. 지워진 규칙도 된다 |
+| `from`, `to` | Alert를 만든 시각(`created_at`). RFC 3339. `from`은 포함하고 `to`는 포함하지 않으며, 마이크로초 아래는 버린다 |
+| `page_size` | 1~200, 기본 100 |
+| `cursor` | 앞 응답의 `next_cursor`. 나머지 조건은 처음 요청과 같아야 한다. `page_size`는 바꿔도 된다 |
+
+- `next_cursor`는 다음 페이지가 있을 때만 있고 없으면 `null`이다.
+- 상태는 `open`에서 `investigating`과 `closed`로, `investigating`에서 `closed`로, `closed`에서 `investigating`으로 바꿀 수 있다. 같은 상태로 바꾸는 것도 거부한다.
+- 억제 구간에서 갱신된 Alert는 `first_seen`이 처음 값으로 남고 `event_count`와 근거는 마지막 평가의 것으로 바뀐다. 발생 시각이 이른 이벤트가 늦게 수집되거나 규칙을 고치면 `first_seen`보다 이른 근거가 있을 수 있다.
+- `evidence.events`는 `raw`가 없는 이벤트의 최신순 목록이다. 두 번 저장된 이벤트는 먼저 수집된 것 하나만 나온다.
+- `evidence.missing_event_ids`는 찾지 못한 근거다. 보관 기간이 지나 지워진 이벤트다.
+- 근거를 읽지 못해도 Alert는 200으로 온다. 이때 `evidence.error`에 `code`와 `message`가 있고 `events`와 `missing_event_ids`는 `null`이다.
+
+| `evidence.error.code` | 뜻 |
+|---|---|
+| `too_many_requests` | 검색과 함께 쓰는 동시 실행 상한에 걸렸다. 잠시 뒤 다시 읽는다 |
+| `evidence_timeout` | 요청을 받은 뒤 9초 안에 끝나지 않았다 |
+| `evidence_too_large` | 근거를 모두 합쳐 32MiB, JSON으로 40MiB를 넘는다. 일부만 주지 않는다. `evidence_event_ids`를 `GET /api/v1/events/{id}`로 하나씩 읽는다 |
+| `evidence_memory_limit` | 쿼리의 상한 256MiB를 넘었거나 DB의 메모리가 부족하다 |
+| `evidence_failed` | ClickHouse 오류이거나 저장된 값을 JSON으로 만들지 못했다 |
+
+| 상태 | `code` | 뜻 |
+|---|---|---|
+| 400 | `invalid_filter`, `invalid_status` | `details.errors`에 필드마다 `field`와 `message`가 있다. 조건의 이름을 알 수 없으면 `field`가 없다 |
+| 400 | `invalid_cursor`, `invalid_request`, `invalid_id` | 다른 조건의 커서다. `status`만 있는 JSON 객체가 아니다. id가 UUID가 아니다 |
+| 404 | `alert_not_found` | 그 id의 Alert가 없다 |
+| 409 | `invalid_transition` | 지금 상태에서 바꿀 수 없다. 다른 곳에서 먼저 바꿨을 수도 있으니 다시 읽는다 |
+| 503 | `alert_store_failed` | PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다 |
+
+원인은 API 로그의 `alert request failed`, `alert evidence failed`에서 `cause`로 확인한다.
 
 ## 문서
 

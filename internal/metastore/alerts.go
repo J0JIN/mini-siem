@@ -120,6 +120,7 @@ type AlertFilter struct {
 	Status   string
 	Severity int16
 	RuleID   string
+	From, To *time.Time   // 만든 시각의 범위. From은 포함하고 To는 포함하지 않는다.
 	Before   *AlertCursor // 이 Alert보다 오래된 것만 읽는다.
 	Limit    int          // 1~1,000
 }
@@ -151,8 +152,9 @@ func (s *Store) ListAlerts(ctx context.Context, f AlertFilter) ([]Alert, error) 
 	rows, _ := s.pool.Query(ctx, "SELECT "+alertColumns+` FROM alerts
 		WHERE ($1::text = '' OR status = $1) AND ($2::smallint = 0 OR severity = $2) AND ($3::uuid IS NULL OR rule_id = $3)
 			AND ($4::timestamptz IS NULL OR (created_at, id) < ($4, $5::uuid))
+			AND created_at >= coalesce($7::timestamptz, '-infinity') AND created_at < coalesce($8::timestamptz, 'infinity')
 		ORDER BY created_at DESC, id DESC LIMIT $6`,
-		f.Status, f.Severity, parseID(f.RuleID), beforeTime, beforeID, f.Limit)
+		f.Status, f.Severity, parseID(f.RuleID), beforeTime, beforeID, f.Limit, f.From, f.To)
 	alerts, err := pgx.CollectRows(rows, pgx.RowToStructByName[Alert])
 	if err != nil {
 		return nil, fmt.Errorf("list alerts: %w", safeError(ctx, err))

@@ -11,11 +11,17 @@ import (
 	"minisiem/web"
 )
 
+// MetaStore는 규칙과 Alert를 함께 두는 저장소다.
+type MetaStore interface {
+	RuleStore
+	AlertStore
+}
+
 // New는 API 라우터와 미들웨어를 구성한다.
-func New(logger *slog.Logger, clickhouse, postgres Pinger, store EventStore, events EventSearcher, rules RuleStore) http.Handler {
+func New(logger *slog.Logger, clickhouse, postgres Pinger, store EventStore, events EventSearcher, meta MetaStore) http.Handler {
 	mux := http.NewServeMux()
 	ingest, search := newIngester(logger, store), newSearcher(logger, events)
-	rule := &ruler{logger, rules, search}
+	rule, alert := &ruler{logger, meta, search}, &alerter{logger, meta, search}
 	for _, route := range []struct {
 		path    string
 		methods []string
@@ -33,6 +39,9 @@ func New(logger *slog.Logger, clickhouse, postgres Pinger, store EventStore, eve
 		{"/api/v1/rules/{id}", []string{"GET", "HEAD", "PUT", "DELETE"}, rule.item},
 		{"/api/v1/rules/{id}/preview", []string{"POST"}, rule.preview},
 		{"/api/v1/rules/{id}/run", []string{"POST"}, rule.run},
+		{"/api/v1/alerts", []string{"GET", "HEAD"}, alert.list},
+		{"/api/v1/alerts/{id}", []string{"GET", "HEAD"}, alert.detail},
+		{"/api/v1/alerts/{id}/status", []string{"PATCH"}, alert.setStatus},
 	} {
 		// 메서드를 패턴에 넣으면 맞지 않는 요청이 아래 "/"의 파일 서버로 넘어가고, {id}가 bulk와 충돌한다.
 		mux.HandleFunc(route.path, func(w http.ResponseWriter, r *http.Request) {

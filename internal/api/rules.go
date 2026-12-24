@@ -17,7 +17,7 @@ import (
 	"minisiem/internal/search"
 )
 
-// ruleStoreTimeout은 PostgreSQL 호출 하나의 제한 시간이다. 수동 실행은 읽기와 claim에 두 번을 모두 써도
+// ruleStoreTimeout은 규칙과 Alert의 PostgreSQL 호출 하나의 제한 시간이다. 수동 실행은 읽기와 claim에 두 번을 모두 써도
 // detection.EvaluateTimeout 안에 평가를 시작한다.
 const ruleStoreTimeout = 2 * time.Second
 
@@ -133,7 +133,7 @@ func (h *ruler) collection(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *ruler) item(w http.ResponseWriter, r *http.Request) {
-	id, ok := ruleID(w, r)
+	id, ok := pathID(w, r, "규칙")
 	if !ok {
 		return
 	}
@@ -206,7 +206,7 @@ func (h *ruler) save(w http.ResponseWriter, r *http.Request, status int, write f
 // preview는 저장된 규칙을 지금의 DB 시각으로 평가한다. PostgreSQL에는 아무것도 쓰지 않는다.
 func (h *ruler) preview(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
-	id, ok := ruleID(w, r)
+	id, ok := pathID(w, r, "규칙")
 	if !ok {
 		return
 	}
@@ -229,7 +229,7 @@ func (h *ruler) preview(w http.ResponseWriter, r *http.Request) {
 // run은 worker와 같은 claim과 완료 절차로 규칙 하나를 바로 실행한다.
 func (h *ruler) run(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
-	id, ok := ruleID(w, r)
+	id, ok := pathID(w, r, "규칙")
 	if !ok {
 		return
 	}
@@ -297,10 +297,11 @@ func (e *slotEvents) release() {
 	}
 }
 
-func ruleID(w http.ResponseWriter, r *http.Request) (string, bool) {
+// pathID는 경로의 id를 읽는다. 잘못됐으면 오류로 응답하고 false를 반환한다.
+func pathID(w http.ResponseWriter, r *http.Request, name string) (string, bool) {
 	id := strings.ToLower(r.PathValue("id"))
 	if !event.ValidID(id) {
-		writeError(w, r, http.StatusBadRequest, "invalid_id", "규칙 id는 UUID여야 합니다.", nil)
+		writeError(w, r, http.StatusBadRequest, "invalid_id", name+" id는 UUID여야 합니다.", nil)
 		return "", false
 	}
 	return id, true
