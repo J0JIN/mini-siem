@@ -65,6 +65,11 @@
 		return Math.floor(ms / 1000 / unit) + name;
 	}
 
+	// 초를 나머지 없이 쓸 수 있는 가장 큰 단위로 바꾼다. "90초", "5분", "24시간"
+	function interval(seconds) {
+		return seconds % 3600 === 0 ? seconds / 3600 + "시간" : seconds % 60 === 0 ? seconds / 60 + "분" : seconds + "초";
+	}
+
 	// error는 MiniSIEM.api가 거부한 값이다. retry를 주면 다시 시도 버튼을 붙인다.
 	function errorBox(error, retry) {
 		const $box = $("<div>").addClass("error-box").append(
@@ -111,8 +116,7 @@
 			const selected = index < 0 ? null : start(index);
 			const max = Math.max(...data.buckets.map(function (b) { return b.count; }));
 			const seconds = data.interval_seconds;
-			const unit = seconds % 3600 === 0 ? seconds / 3600 + "시간" : seconds % 60 === 0 ? seconds / 60 + "분" : seconds + "초";
-			idle = "구간 " + unit + " · 최대 " + count(max) + "건" + (pick ? " · 막대를 누르거나 Enter로 검색" : "");
+			idle = "구간 " + interval(seconds) + " · 최대 " + count(max) + "건" + (pick ? " · 막대를 누르거나 Enter로 검색" : "");
 			buckets = data.buckets;
 			width = seconds * 1000;
 			$slots = buckets.map(function (b) {
@@ -222,6 +226,17 @@
 		return tooLong(result) ? null : result;
 	}
 
+	// 검색식 오류의 자리를 표시한 검색식. position은 1부터 세는 문자 수이고 식의 끝을 가리킬 수도 있다.
+	// start와 end는 입력란에서 그 글자를 고를 때 쓴다.
+	function markQuery(query, position) {
+		const chars = Array.from(query);
+		const before = chars.slice(0, position - 1).join("");
+		const at = chars[position - 1] || "";
+		const $el = $("<pre>").append(document.createTextNode(before), $("<mark>").text(at.trim() ? at : at + "\u00a0"),
+			document.createTextNode(chars.slice(position).join("")));
+		return { $el: $el, start: before.length, end: before.length + at.length };
+	}
+
 	// 값 대신 해시가 든 group_key다. 조건이 아니라 검색할 수 없다.
 	function hashedGroup(key) { return /^\S+ sha256:[0-9a-f]{64}$/.test(key); }
 
@@ -233,7 +248,7 @@
 	}
 
 	MiniSIEM.format = {
-		time, utcOffset, range, readAt, count, clip, duration, severity, alertStatus, valueText, errorBox, link, histogram,
-		prettyJSON, jsonMembers, condition, splitQuery, addCondition, hashedGroup, groupQuery,
+		time, utcOffset, range, readAt, count, clip, duration, interval, severity, alertStatus, valueText, errorBox, link, histogram,
+		prettyJSON, jsonMembers, condition, splitQuery, addCondition, markQuery, hashedGroup, groupQuery,
 	};
 })();

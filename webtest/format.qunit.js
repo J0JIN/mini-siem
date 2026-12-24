@@ -55,6 +55,7 @@ QUnit.module("format.js", function () {
 		["a=1", HASHED, null],
 		[Array(49).fill("a").join(" "), "b=1", Array(49).fill("a").join(" ") + " b=1"],
 		[Array(50).fill("a").join(" "), "b=1", null], // 서버는 조건을 50개까지 받는다.
+		[Array(50).fill("a").join(" "), "", Array(50).fill("a").join(" ")],
 		["a".repeat(4093), "b=1", null],
 	], function (assert, [query, key, want]) {
 		assert.equal(groupQuery(query, key), want);
