@@ -70,6 +70,22 @@ jobs:
           if grep -e '--- SKIP' "$RUNNER_TEMP/test.log"; then echo "건너뛴 테스트가 있음"; exit 1; fi
       - name: go test -race
         run: go test -race -count=1 ./...
+      - name: 임시 반복 확인
+        if: always()
+        run: |
+          t() { go test -race -count="$1" -v -run '^(TestInsertStops|TestInsertConcurrentAsync)$' ./internal/eventstore > r.log 2>&1; local c=$?
+            echo "== $2 exit $c PASS $(grep -c '^--- PASS' r.log) FAIL $(grep -c '^--- FAIL' r.log)"; grep -E 'store_test.go' r.log | sort | uniq -c | head -8; tail -2 r.log; return $c; }
+          ok=0
+          t 30 "수정본" || ok=1
+          for i in 1 2 3 4 5; do go test -race -count=1 ./... > all.log 2>&1 && echo "전체 $i 통과" || { ok=1; grep -E 'FAIL|_test.go' all.log; }; done
+          cp internal/eventstore/store.go store.bak
+          sed -i 's/^func (s \*Store) insertBatch(.*$/&\n\tctx = context.WithoutCancel(ctx)/' internal/eventstore/store.go
+          git diff --stat; if t 1 "취소를 무시하는 변형"; then ok=1; fi
+          cp store.bak internal/eventstore/store.go
+          git fetch -q --depth=1 origin 7ef7393a7ff5a976d8e91d1aeb5e4430156c29ee
+          git show FETCH_HEAD:internal/eventstore/store_test.go > internal/eventstore/store_test.go
+          t 30 "수정 전 테스트" || true
+          exit $ok
 
   docker:
     runs-on: ubuntu-latest
