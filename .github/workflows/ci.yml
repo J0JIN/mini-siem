@@ -334,6 +334,61 @@ jobs:
           rows=$(docker compose exec -T postgres psql -U minisiem -d minisiem -Atc 'SELECT count(*) FROM schema_migrations')
           echo "PostgreSQL 이력 행 수=$rows"
           [ "$rows" -eq "$(ls migrations/postgres/*.sql | wc -l)" ]
+      - name: worker 강제 종료 뒤 재시작과 탐지 확인
+        run: |
+          query() { docker compose exec -T postgres psql -U minisiem -d minisiem -Atc "$1"; }
+          id=$(docker compose ps -q worker)
+          state() { docker inspect -f '{{.State.Status}} {{.State.Pid}} {{.RestartCount}}' "$id"; }
+          # Docker는 10초 이상 실행된 컨테이너에만 재시작 정책을 적용한다.
+          started=$(date -d "$(docker inspect -f '{{.State.StartedAt}}' "$id")" +%s)
+          while [ $(($(date +%s) - started)) -lt 12 ]; do sleep 1; done
+          read -r status pid restarts <<<"$(state)"
+          echo "종료 전: $status, 재시작 $restarts"
+          [ "$status" = running ]
+          # docker kill은 사용자가 멈춘 것으로 보아 다시 띄우지 않는다. 호스트에서 프로세스를 직접 죽인다.
+          sudo kill -9 "$pid"
+          for _ in $(seq 30); do
+            read -r status now count <<<"$(state)"
+            [ "$status" != running ] || [ "$now" = "$pid" ] || break
+            sleep 1
+          done
+          echo "종료 뒤: $status, 재시작 $count"
+          [ "$status" = running ]
+          [ "$now" != "$pid" ]
+          [ "$count" -eq $((restarts + 1)) ]
+          for _ in $(seq 5); do
+            printf '{"timestamp":"%s","source_type":"auth","source":"smoke","severity":3,"category":"authentication","action":"failure","message":"m","src_ip":"192.0.2.99"}\n' \
+              "$(date -u -d '-5 seconds' +%FT%TZ)"
+          done | curl -fsS --max-time 15 -H 'Content-Type: application/x-ndjson' --data-binary @- http://127.0.0.1:8080/api/v1/events/bulk
+          # 죽을 때 맡고 있던 규칙은 lease 20초가 끝나야 이어받는다.
+          alerts="SELECT count(*) FROM alerts WHERE group_key = 'src_ip=192.0.2.99'"
+          for _ in $(seq 60); do
+            [ "$(query "$alerts")" = 0 ] || break
+            sleep 1
+          done
+          [ "$(query "$alerts")" = 1 ]
+      - name: 성능 측정 절차 확인
+        env:
+          # 동작만 확인한다. 러너의 시간으로 성능을 판정하지 않는다.
+          COUNT: 20000
+          MIXED_COUNT: 60000
+          RATE: 2000
+          DURATION: 10
+          DETECTIONS: 1
+          TARGETS: "off"
+        run: |
+          # 문서의 sh 블록을 차례로 이어 그대로 실행한다.
+          awk '/^```/ { on = /^```sh$/; next } on' docs/PERFORMANCE.md > "$RUNNER_TEMP/perf.sh"
+          [ "$(grep -c '^MODE=' "$RUNNER_TEMP/perf.sh")" -eq 4 ]
+          bash -ex "$RUNNER_TEMP/perf.sh"
+          # 판정을 켜면 실패해야 한다. 이벤트와 표본이 적고 수집도 없어 시간과 관계없이 목표에 못 미친다.
+          sed '/^generator -count/,$d' "$RUNNER_TEMP/perf.sh" > "$RUNNER_TEMP/functions.sh"
+          . "$RUNNER_TEMP/functions.sh"
+          code=0
+          TARGETS=on DURATION=3 MODE=mixed k6 > judged.txt 2>&1 || code=$?
+          cat judged.txt
+          [ "$code" -eq 99 ]
+          grep -q "✗ 'value>=5000'" judged.txt
       - name: DB 중단과 복구 확인
         run: |
           # 원하는 HTTP 코드와 ClickHouse, PostgreSQL 상태가 될 때까지 최대 30초 기다린다.
