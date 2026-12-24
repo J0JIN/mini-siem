@@ -1,0 +1,429 @@
+// Alerts 화면. 조건과 열어 둔 Alert(id)는 주소에 둔다. 목록은 조건이 바뀌거나 조회를 누를 때만 읽는다.
+(function () {
+	const { api, format } = MiniSIEM;
+
+	const DAY = 24 * 3600 * 1000;
+	const RANGES = { "1h": DAY / 24, "24h": DAY, "7d": 7 * DAY, "30d": 30 * DAY };
+	const PAGE_SIZE = 50;
+	const MAX_SEARCH = 30 * DAY; // 검색 한 번의 최대 기간
+	const EVIDENCE_SPAN = DAY; // 근거는 모두 last_seen 전의 평가 구간 하나에 있고, 그 구간은 하루를 넘지 않는다.
+	const NEXT = { open: ["investigating", "closed"], investigating: ["closed"], closed: ["investigating"] };
+
+	// 고정된 틀이다. 값은 넣지 않고, 아래에서 모두 텍스트로 채운다.
+	const TEMPLATE = `
+		<form id="alerts-form" class="filters" novalidate>
+			<label>상태
+				<select id="alerts-status-filter">
+					<option value="">전체</option>
+					<option value="open">열림</option>
+					<option value="investigating">조사 중</option>
+					<option value="closed">닫힘</option>
+				</select>
+			</label>
+			<label>심각도
+				<select id="alerts-severity">
+					<option value="">전체</option>
+					<option value="5">5 치명</option>
+					<option value="4">4 높음</option>
+					<option value="3">3 보통</option>
+					<option value="2">2 낮음</option>
+					<option value="1">1 정보</option>
+				</select>
+			</label>
+			<label class="filter-rule">규칙 <select id="alerts-rule"><option value="">전체</option></select></label>
+			<label>만든 시각
+				<select id="alerts-range">
+					<option value="">전체</option>
+					<option value="1h">최근 1시간</option>
+					<option value="24h">최근 24시간</option>
+					<option value="7d">최근 7일</option>
+					<option value="30d">최근 30일</option>
+					<option value="custom">직접 지정</option>
+				</select>
+			</label>
+			<label class="alerts-custom">시작 <input id="alerts-from" type="datetime-local" step="1"></label>
+			<label class="alerts-custom">끝 <input id="alerts-to" type="datetime-local" step="1"></label>
+			<button type="submit" class="primary">조회</button>
+		</form>
+		<p id="alerts-rule-note" class="note" hidden>규칙 목록을 읽지 못했습니다. 조회를 누르면 다시 읽습니다.</p>
+		<div id="alerts-error" role="alert"></div>
+		<div class="search-bar"><p id="alerts-status" class="list-status" role="status" tabindex="-1"></p></div>
+		<div id="alerts-results">
+			<ul id="alerts-list" class="recent-alerts plain-list" aria-label="Alert, 만든 시각의 최신순"></ul>
+			<div id="alerts-more"></div>
+		</div>
+		<dialog id="alert-drawer" class="side" aria-labelledby="alert-title">
+			<div class="drawer">
+				<header><h2 id="alert-title"></h2><button type="button" id="alert-close">닫기</button></header>
+				<div id="alert-state"></div>
+				<div id="alert-body"></div>
+			</div>
+		</dialog>`;
+
+	let $status, $error, $results, $list, $more, $drawer, $state, $body;
+	let filter;    // 지금 목록의 조건. { key, query, from, to }. key는 주소에서 id를 뺀 것이다.
+	let shown;     // 날짜 입력에 넣은 값. 사용자가 고쳤는지 비교한다.
+	let count;     // 목록에 있는 Alert의 수
+	let detailId;  // 열어 둔 Alert. 없으면 null이다.
+	let rulesRead; // 규칙 목록을 읽었거나 읽는 중이다.
+	let leaving, listing, reading; // 화면, 목록, 상세의 AbortController
+
+	function button(text) { return $("<button>").attr("type", "button").text(text); }
+
+	function open($root) {
+		$root.html(TEMPLATE);
+		$status = $("#alerts-status");
+		$error = $("#alerts-error");
+		$results = $("#alerts-results");
+		$list = $("#alerts-list");
+		$more = $("#alerts-more");
+		$drawer = $("#alert-drawer");
+		$state = $("#alert-state");
+		$body = $("#alert-body");
+		filter = detailId = null;
+		rulesRead = false;
+		leaving = new AbortController();
+
+		$("#alerts-form").on("submit", function (event) { event.preventDefault(); submit(); });
+		$("#alerts-range").on("change", showCustom);
+		$("#alert-close").on("click", function () { $drawer[0].close(); });
+		$drawer.on("click", function (event) { if (event.target === this) this.close(); }) // 바깥을 누름
+			// 이 이벤트는 늦게 온다. 주소를 따라 닫았으면 detailId가 비어 있고, 그사이 다시 열었을 수도 있다.
+			.on("close", function () { if (!this.open && detailId) MiniSIEM.go("alerts", filter.key); });
+	}
+
+	function close() {
+		leaving.abort();
+		listing.abort();
+		closeDetail();
+	}
+
+	function showCustom() { $(".alerts-custom").toggle($("#alerts-range").val() === "custom"); }
+
+	function update(params) {
+		const id = params.get("id") || null;
+		const rest = new URLSearchParams(params);
+		rest.delete("id");
+		const key = rest.toString();
+		// 상세를 열고 닫을 때는 목록을 그대로 둔다. 같은 주소로 다시 왔으면 다시 읽는다.
+		if (!filter || key !== filter.key || id === detailId) {
+			showFilter(params, key);
+			load();
+		}
+		if (id) openDetail(id);
+		else closeDetail();
+	}
+
+	// ---- 조건 ----
+
+	function showFilter(params, key) {
+		const query = {};
+		for (const name of ["status", "severity", "rule_id"]) if (params.has(name)) query[name] = params.get(name);
+		const range = Object.hasOwn(RANGES, params.get("range")) ? params.get("range") : "";
+		let from = params.get("from"), to = params.get("to");
+		const custom = !range && (from || to);
+		if (range) {
+			from = new Date(api.now() - RANGES[range]).toISOString();
+			to = null;
+		}
+		if (from) query.from = from;
+		if (to) query.to = to;
+		filter = { key: key, query: query, from: from, to: to };
+
+		addRule(query.rule_id, "목록에 없는 규칙 " + String(query.rule_id).slice(0, 8));
+		$("#alerts-status-filter").val(query.status || "");
+		$("#alerts-severity").val(query.severity || "");
+		$("#alerts-rule").val(query.rule_id || "");
+		$("#alerts-range").val(custom ? "custom" : range);
+		shown = {};
+		for (const [name, value] of [["from", from], ["to", to]]) {
+			// 날짜 입력은 형식을 바꿔 돌려주므로 돌려받은 값을 기억한다.
+			shown[name] = $("#alerts-" + name).val(custom && value ? format.time(value).replace(" ", "T") : "").val();
+		}
+		showCustom();
+		if (from) MiniSIEM.showRange(from, to || api.now());
+		else $("#time-range").empty();
+	}
+
+	function submit() {
+		const params = {};
+		for (const [name, id] of [["status", "status-filter"], ["severity", "severity"], ["rule_id", "rule"]]) {
+			const value = $("#alerts-" + id).val();
+			if (value) params[name] = value;
+		}
+		const range = $("#alerts-range").val();
+		if (range === "custom") {
+			for (const name of ["from", "to"]) {
+				const input = $("#alerts-" + name)[0];
+				if (input.validity.badInput || (input.value && isNaN(new Date(input.value)))) {
+					$error.empty().append(format.errorBox({ title: "기간을 읽을 수 없음", message: "날짜와 시각을 모두 입력하거나 모두 비우세요. 연도는 네 자리입니다." }));
+					input.focus();
+					return;
+				}
+				if (input.value) params[name] = input.value === shown[name] ? filter[name] : new Date(input.value).toISOString();
+			}
+		} else if (range) {
+			params.range = range;
+		}
+		MiniSIEM.go("alerts", params);
+	}
+
+	// 고른 값을 건드리지 않고 규칙을 더하거나 이름만 바꾼다.
+	function addRule(id, name) {
+		if (!id) return;
+		const $select = $("#alerts-rule");
+		let $option = $select.children().filter(function () { return this.value === id; });
+		if (!$option.length) $option = $("<option>").val(id).appendTo($select);
+		$option.text(format.clip(name));
+	}
+
+	function readRules() {
+		if (rulesRead) return;
+		rulesRead = true;
+		const { signal } = leaving;
+		api.request("GET", "/rules", { signal: signal }).then(function ({ items }) {
+			if (signal.aborted) return;
+			$("#alerts-rule-note").prop("hidden", true);
+			for (const rule of items) addRule(rule.id, rule.name);
+		}, function () {
+			if (signal.aborted) return;
+			rulesRead = false;
+			$("#alerts-rule-note").prop("hidden", false);
+		});
+	}
+
+	// ---- 목록 ----
+
+	// cursor가 있으면 지금 목록에 이어 붙인다.
+	function load(cursor) {
+		if (listing) listing.abort();
+		const { signal } = listing = new AbortController();
+		readRules();
+		// 눌렀던 버튼이 사라지므로 focus를 옮겨 둔다.
+		if ([$error[0], $results[0]].some(function (el) { return el.contains(document.activeElement); })) $status.trigger("focus");
+		$error.empty();
+		$more.empty();
+		$status.text("불러오는 중…");
+		if (!cursor) $results.attr("aria-busy", "true").prop("inert", true); // 이전 목록은 흐리게 남기고 누를 수 없게 한다.
+
+		const params = new URLSearchParams({ ...filter.query, page_size: PAGE_SIZE, ...(cursor && { cursor: cursor }) });
+		api.request("GET", "/alerts?" + params, { signal: signal }).then(function (data) {
+			if (signal.aborted) return;
+			const rows = data.items.map(row);
+			if (cursor) $list.append(rows);
+			else $list.empty().append(rows);
+			settle();
+			count = $list.children().length;
+			$status.text((data.next_cursor ? "앞 " + format.count(count) + "건 표시 · 더 있음" : "Alert " + format.count(count) + "건") +
+				" · " + format.readAt());
+			if (!count) {
+				$more.append($("<p>").addClass("empty").text(Object.keys(filter.query).length ?
+					"조건에 맞는 Alert가 없습니다. 조건을 줄여 보세요." : "만들어진 Alert가 없습니다. 켜진 규칙이 이벤트를 탐지하면 여기에 나타납니다."));
+			}
+			if (data.next_cursor) $more.append(button("더 보기").on("click", function () { load(data.next_cursor); }));
+			// 기다리는 동안 사용자가 다른 곳으로 옮긴 focus는 가져오지 않는다.
+			if (cursor && rows.length && document.activeElement === $status[0]) rows[0].find("a").trigger("focus");
+		}, function (error) {
+			if (signal.aborted) return;
+			if (!cursor) $list.empty();
+			settle();
+			$status.text(cursor ? "앞 " + format.count(count) + "건 표시 · 나머지를 읽지 못했습니다." : "목록을 읽지 못했습니다.");
+			// 조건의 오류는 그대로 다시 보내도 결과가 같다.
+			const $box = format.errorBox(error, error.status === 400 ? null : function () { load(cursor); });
+			if (error.details.errors) {
+				$box.children("p").after($("<ul>").append(error.details.errors.map(function ({ field, message }) {
+					return $("<li>").text((field ? field + ": " : "") + message);
+				})));
+			}
+			$error.append($box);
+		});
+	}
+
+	function settle() { $results.removeAttr("aria-busy").prop("inert", false); }
+
+	function row(alert) {
+		return $("<li>").attr("data-id", alert.id).append(
+			$("<span>").addClass("recent-time").text(format.time(alert.created_at).slice(0, 19)),
+			format.severity(alert.severity),
+			$("<a>").attr({ href: "#/alerts?" + new URLSearchParams([...new URLSearchParams(filter.key), ["id", alert.id]]), "aria-haspopup": "dialog" })
+				.text(format.clip(alert.title)),
+			$("<span>").addClass("alert-status").text(format.alertStatus(alert.status)),
+			$("<span>").addClass("number").text("이벤트 " + format.count(alert.event_count) + "건"));
+	}
+
+	function rowOf(id) { return $list.children().filter(function () { return this.dataset.id === id; }); }
+
+	// ---- 상세 ----
+
+	function closeDetail() {
+		const id = detailId;
+		detailId = null; // close 이벤트가 주소를 또 바꾸지 않게 먼저 비운다.
+		if (reading) reading.abort();
+		if ($drawer[0].open) $drawer[0].close();
+		// 목록에서 열었으면 브라우저가 focus를 돌려준다. 주소로 바로 열었으면 돌아갈 곳이 없다.
+		if (id && document.activeElement === document.body) (rowOf(id).find("a")[0] || $status[0]).focus();
+	}
+
+	function openDetail(id, notice) {
+		detailId = id;
+		if (reading) reading.abort();
+		const { signal } = reading = new AbortController();
+		$("#alert-title").text("Alert 상세");
+		$state.empty().append(notice ? $("<p>").addClass("notice").text(notice) : null, $("<p>").attr("role", "status").text("Alert를 불러오는 중…"));
+		$body.empty();
+		if (!$drawer[0].open) $drawer[0].showModal();
+		$("#alert-close").trigger("focus"); // 눌렀던 버튼은 위에서 사라졌다.
+		api.request("GET", "/alerts/" + encodeURIComponent(id), { signal: signal }).then(function (alert) {
+			if (signal.aborted) return;
+			$("#alert-title").text(format.clip(alert.title));
+			drawState(alert, notice);
+			drawBody(alert);
+		}, function (error) {
+			if (signal.aborted) return;
+			$state.children("[role=status]").remove();
+			const again = error.status === 400 || error.status === 404 ? null : function () { openDetail(id, notice); };
+			$state.append(format.errorBox(error, again).attr("role", "alert"));
+		});
+	}
+
+	function drawState(alert, notice) {
+		rowOf(alert.id).find(".alert-status").text(format.alertStatus(alert.status));
+		$state.empty().append(
+			$("<p>").attr({ id: "alert-notice", role: "status", tabindex: -1 }).addClass("notice").text(notice || ""),
+			$("<div>").addClass("actions").append(
+				$("<span>").append("상태 ", $("<b>").text(format.alertStatus(alert.status))),
+				(NEXT[alert.status] || []).map(function (status) {
+					return button(format.alertStatus(status) + "으로 변경").on("click", function () { setStatus(alert, status); });
+				})));
+	}
+
+	// 바꾸는 요청은 상세를 닫아도 취소하지 않는다. 이미 반영됐을 수 있기 때문이다.
+	function setStatus(alert, status) {
+		const { signal } = reading;
+		$state.find(".error-box").remove();
+		$state.find("button").prop("disabled", true);
+		$("#alert-notice").text("상태를 바꾸는 중…").trigger("focus");
+		api.request("PATCH", "/alerts/" + alert.id + "/status", { body: { status: status } }).then(function (changed) {
+			MiniSIEM.refresh();
+			if (signal.aborted) return void rowOf(alert.id).find(".alert-status").text(format.alertStatus(changed.status));
+			drawState(changed, "상태를 바꿨습니다.");
+			$("#alert-notice").trigger("focus");
+		}, function (error) {
+			if (error.status === 409) MiniSIEM.refresh();
+			if (signal.aborted) { // 상세를 닫은 뒤라 목록에 알린다.
+				$error.empty().append(format.errorBox({ ...error, title: "상태를 바꾸지 못함: " + format.clip(alert.title) }));
+				return;
+			}
+			if (error.status === 409) {
+				openDetail(alert.id, "상태를 바꾸지 않았습니다. 다른 곳에서 먼저 바뀌어 지금 상태를 다시 읽었습니다.");
+				return;
+			}
+			drawState(alert, "");
+			const $box = format.errorBox(error).attr("role", "alert");
+			$box.append(button("Alert 다시 읽기").on("click", function () { openDetail(alert.id); }));
+			$state.append($box);
+			$box.children("button").trigger("focus");
+		});
+	}
+
+	function fact(name, ...values) { return [$("<dt>").text(name), $("<dd>").append(values)]; }
+
+	function drawBody(alert) {
+		const $rule = $("<dd>").append($("<span>").text(alert.rule_name));
+		const $related = $("<div>").attr("id", "alert-related");
+		$body.empty().append(
+			$("<dl>").append(
+				fact("심각도", format.severity(alert.severity)),
+				[$("<dt>").text("규칙"), $rule],
+				fact("그룹", alert.group_key === "" ? $("<i>").text("(그룹 없음)") : $("<span>").text(alert.group_key)),
+				alert.summary ? fact("설명", $("<span>").text(alert.summary)) : [],
+				fact("최초 탐지", $("<span>").text(format.time(alert.first_seen))),
+				fact("최근 탐지", $("<span>").text(format.time(alert.last_seen))),
+				fact("이벤트 수", $("<span>").text(format.count(alert.event_count) + "건")),
+				fact("만든 시각", $("<span>").text(format.time(alert.created_at)))),
+			$("<h3>").text("관련 이벤트 검색"), $related,
+			$("<h3>").text("근거 이벤트"), evidence(alert));
+		readRule(alert, $rule, $related);
+	}
+
+	// ---- 근거 ----
+
+	function searchLink(text, query, from, to) {
+		return $("<a>").attr("href", format.link("search", { q: query, from: new Date(from).toISOString(), to: new Date(to).toISOString() })).text(text);
+	}
+
+	function evidence(alert) {
+		const { events, missing_event_ids: missing, error } = alert.evidence;
+		const end = Date.parse(alert.last_seen) + 1;
+		if (error) { // 0건이 아니라 모르는 것이다.
+			return $("<div>").append(
+				format.errorBox({ title: "근거 이벤트를 읽지 못함", message: error.message }, function () { openDetail(alert.id); }),
+				$("<p>").addClass("note").text("아래 id를 누르면 이벤트를 하나씩 검색합니다."),
+				$("<ul>").append(alert.evidence_event_ids.map(function (id) {
+					return $("<li>").append(searchLink(id, "id=" + id, end - EVIDENCE_SPAN, end));
+				})));
+		}
+		return $("<div>").append(
+			!events.length && !missing.length ? $("<p>").addClass("note").text("이 Alert에는 근거 이벤트가 없습니다.") : null,
+			events.length ? $("<p>").addClass("note").text("최근 " + format.count(events.length) + "건입니다. 시각을 누르면 Search에서 엽니다.") : null,
+			missing.length ? $("<p>").addClass("note").text("근거 " + format.count(missing.length) + "건은 보관 기간(30일)이 지나 볼 수 없습니다.") : null,
+			$("<ul>").addClass("evidence plain-list").append(events.map(function (event) {
+				const at = Date.parse(event.timestamp);
+				const facts = [event.source_type, event.host, event.username, event.src_ip, event.action].filter(Boolean);
+				return $("<li>").append(
+					searchLink(format.time(event.timestamp), "id=" + event.id, at, at + 1),
+					format.severity(event.severity),
+					$("<span>").text(format.clip(facts.join(" · "))),
+					$("<span>").addClass("evidence-message").text(format.clip(event.message)));
+			})));
+	}
+
+	// ---- 관련 이벤트 ----
+
+	function readRule(alert, $rule, $related) {
+		const { signal } = reading;
+		$related.empty().append($("<p>").addClass("note").text("규칙을 확인하는 중…"));
+		const show = function (rule) {
+			$rule.append(rule ? $("<a>").attr("href", format.link("rules", { id: rule.id })).text("규칙 보기") : $("<small>").text("지워진 규칙"),
+				$("<a>").attr("href", format.link("alerts", { rule_id: alert.rule_id })).text("이 규칙의 Alert"));
+			$related.empty().append(related(alert, rule));
+		};
+		api.request("GET", "/rules/" + alert.rule_id, { signal: signal }).then(function (rule) {
+			if (!signal.aborted) show(rule);
+		}, function (error) {
+			if (signal.aborted) return;
+			if (error.status === 404) return show(null);
+			$related.empty().append(format.errorBox({ ...error, title: "규칙을 읽지 못함" }, function () {
+				$("#alert-close").trigger("focus");
+				readRule(alert, $rule, $related);
+			}));
+		});
+	}
+
+	// Alert에는 탐지할 때의 검색식이 없다. 그 뒤로 고치지 않은 규칙이면 지금의 검색식과 같다.
+	// 고쳤거나 지워졌으면 그룹 조건만 쓴다. 근거는 언제나 자신의 그룹에 있으므로 빠지지 않는다.
+	function related(alert, rule) {
+		const key = alert.group_key;
+		const same = rule && Date.parse(rule.updated_at) < Date.parse(alert.created_at);
+		const why = !rule ? "규칙이 지워져" : "Alert를 만든 뒤 규칙이 바뀌어";
+		if (format.hashedGroup(key)) {
+			return $("<p>").text("그룹의 값이 너무 길거나 검색할 수 없는 문자가 있어 해시로 저장됐습니다. 이 값으로는 검색할 수 없으니 아래 근거 이벤트를 하나씩 여세요.");
+		}
+		if (!same && key === "") {
+			return $("<p>").text(why + " 탐지할 때의 검색식을 알 수 없고 그룹도 없어 검색을 만들 수 없습니다. 아래 근거 이벤트를 하나씩 여세요.");
+		}
+		const full = same ? format.groupQuery(rule.query, key) : null;
+		const query = full === null ? key : full;
+		const note = full !== null ? "규칙의 검색식" + (key && "과 그룹") + "으로 찾습니다. 탐지한 뒤에 들어온 이벤트도 나올 수 있습니다." :
+			(same ? "검색식이 너무 길어" : why) + " 그룹만으로 찾습니다. 탐지와 관계없는 이벤트도 나옵니다.";
+
+		// first_seen은 처음 값 그대로라 근거가 더 이를 수 있다. 근거를 읽지 못했으면 있을 수 있는 구간을 모두 넣는다.
+		const to = Date.parse(alert.last_seen) + 1; // 끝은 포함하지 않는다.
+		const { events } = alert.evidence;
+		const times = events ? events.map(function (event) { return Date.parse(event.timestamp); }) : [to - EVIDENCE_SPAN];
+		const from = Math.max(Math.min(Date.parse(alert.first_seen), ...times), to - MAX_SEARCH);
+		return [$("<p>").append(searchLink(query, query, from, to)), $("<p>").addClass("note").text(note)];
+	}
+
+	MiniSIEM.views.alerts = { open: open, update: update, close: close };
+})();

@@ -6,6 +6,7 @@
 	const FIELDS = ["id", "timestamp", "ingested_at", "source_type", "source", "host", "severity", "category", "action",
 		"message", "src_ip", "dst_ip", "username", "process_name", "event_code", "tags"];
 	const MAX_QUERY_BYTES = 4096;
+	const MAX_CONDITIONS = 50;
 	const MAX_PATH_DEPTH = 32;
 
 	function pad(n, width) { return String(n).padStart(width || 2, "0"); }
@@ -29,6 +30,12 @@
 	// 시각 하나만 주면 그 시각만 쓴다.
 	function range(...times) {
 		return times.map(function (at) { return time(at).replace(/\.000$/, ""); }).join(" ~ ");
+	}
+
+	// 값을 지금 읽었다는 표시. 시각은 서버의 것이다. "2026-12-24 14:33:07 기준 (UTC+09:00)"
+	function readAt() {
+		const now = MiniSIEM.api.now();
+		return time(now).slice(0, 19) + " 기준 (" + utcOffset(now) + ")";
 	}
 
 	function count(n) { return Number(n).toLocaleString("ko-KR"); }
@@ -215,8 +222,18 @@
 		return tooLong(result) ? null : result;
 	}
 
+	// 값 대신 해시가 든 group_key다. 조건이 아니라 검색할 수 없다.
+	function hashedGroup(key) { return /^\S+ sha256:[0-9a-f]{64}$/.test(key); }
+
+	// 규칙의 검색식에 탐지한 그룹(group_key)을 더한다. 검색식의 한도를 넘거나 검색할 수 없는 그룹이면 null이다.
+	function groupQuery(query, key) {
+		if (key === "") return query;
+		if (hashedGroup(key) || splitQuery(query).terms.length >= MAX_CONDITIONS) return null;
+		return addCondition(query, key);
+	}
+
 	MiniSIEM.format = {
-		time, utcOffset, range, count, clip, duration, severity, alertStatus, valueText, errorBox, link, histogram,
-		prettyJSON, jsonMembers, condition, splitQuery, addCondition,
+		time, utcOffset, range, readAt, count, clip, duration, severity, alertStatus, valueText, errorBox, link, histogram,
+		prettyJSON, jsonMembers, condition, splitQuery, addCondition, hashedGroup, groupQuery,
 	};
 })();

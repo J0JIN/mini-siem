@@ -1,5 +1,5 @@
 QUnit.module("format.js", function () {
-	const { condition, addCondition, splitQuery, prettyJSON, jsonMembers, time, clip, link } = MiniSIEM.format;
+	const { condition, addCondition, groupQuery, splitQuery, prettyJSON, jsonMembers, time, clip, link } = MiniSIEM.format;
 
 	QUnit.test.each("값에서 조건을 만든다", [
 		["source_type", "auth", "source_type=auth"],
@@ -43,6 +43,21 @@ QUnit.module("format.js", function () {
 		["a".repeat(4093), "b=2", null],
 	], function (assert, [query, extra, want]) {
 		assert.equal(addCondition(query, extra), want);
+	});
+
+	const HASHED = "username sha256:" + "0a".repeat(32);
+	QUnit.test.each("규칙의 검색식에 그룹을 더한다", [
+		["a=1", "", "a=1"],
+		["a=1", "src_ip=::1", "a=1 src_ip=::1"],
+		["", "src_ip=::1", "src_ip=::1"],
+		['username="a b" x', 'username="a b"', 'username="a b" x'],
+		["a=1", 'username="k \\"|\\" sha256:' + "0a".repeat(32) + '"', 'a=1 username="k \\"|\\" sha256:' + "0a".repeat(32) + '"'],
+		["a=1", HASHED, null],
+		[Array(49).fill("a").join(" "), "b=1", Array(49).fill("a").join(" ") + " b=1"],
+		[Array(50).fill("a").join(" "), "b=1", null], // 서버는 조건을 50개까지 받는다.
+		["a".repeat(4093), "b=1", null],
+	], function (assert, [query, key, want]) {
+		assert.equal(groupQuery(query, key), want);
 	});
 
 	QUnit.test("명령을 나눈다", function (assert) {

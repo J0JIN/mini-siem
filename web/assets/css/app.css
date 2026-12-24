@@ -420,7 +420,8 @@ th {
 	font-weight: 600;
 }
 
-.overview-body ul {
+.overview-body ul,
+.plain-list {
 	margin: 0;
 	padding: 0;
 	list-style: none;
@@ -500,24 +501,25 @@ th {
 
 /* ---- Search ---- */
 
-#search-form {
+.filters {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: end;
 	gap: 0.5rem;
 }
 
-#search-form label {
+.filters label {
 	display: grid;
 	gap: 0.15rem;
 	color: var(--muted);
 }
 
-#search-form :is(textarea, select, input) {
+.filters :is(textarea, select, input) {
+	max-width: 100%;
 	color: var(--text);
 }
 
-#search-form .search-query {
+.filters .search-query {
 	flex: 1 1 22rem;
 	min-width: 0;
 }
@@ -557,7 +559,8 @@ th {
 	margin: 0.5rem 0;
 }
 
-#search-status {
+#search-status,
+.list-status {
 	flex: 1 1 auto;
 	margin: 0;
 	font-weight: 600;
@@ -576,7 +579,8 @@ th {
 	padding: 0.35rem 0;
 }
 
-#search-results[aria-busy] {
+#search-results[aria-busy],
+#alerts-results[aria-busy] {
 	opacity: 0.5;
 }
 
@@ -651,7 +655,7 @@ th {
 	margin-top: 0.5rem;
 }
 
-#event-drawer {
+dialog.side {
 	width: min(40rem, 100vw);
 	max-width: none;
 	height: 100dvh;
@@ -664,7 +668,7 @@ th {
 	color: var(--text);
 }
 
-#event-drawer::backdrop {
+dialog::backdrop {
 	background: rgb(0 0 0 / 40%);
 }
 
@@ -733,6 +737,82 @@ th {
 	background: var(--bg);
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
+}
+
+/* ---- Alerts ---- */
+
+.filters .filter-rule {
+	min-width: 0;
+}
+
+.filter-rule select {
+	width: 14rem;
+}
+
+#alerts-more {
+	margin-top: 0.5rem;
+}
+
+.actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem 0.75rem;
+	margin: 0.5rem 0;
+}
+
+.notice {
+	margin: 0.5rem 0;
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+
+.notice:empty {
+	display: none;
+}
+
+.drawer h2 {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.drawer header {
+	gap: 0.75rem;
+}
+
+.drawer header button {
+	flex: none;
+}
+
+.drawer p {
+	margin: 0.25rem 0;
+	overflow-wrap: anywhere;
+}
+
+.drawer dl span {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.drawer .evidence {
+	padding: 0;
+}
+
+.evidence li {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0 0.75rem;
+	padding: 0.3rem 0;
+	border-bottom: 1px solid var(--border);
+	font-variant-numeric: tabular-nums;
+}
+
+.evidence span {
+	min-width: 0;
+}
+
+.evidence-message {
+	flex-basis: 100%;
 }
 
 /* 위의 배경색을 덮도록 뒤에 둔다. */

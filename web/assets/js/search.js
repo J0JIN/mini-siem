@@ -20,7 +20,7 @@
 
 	// 고정된 틀이다. 값은 넣지 않고, 아래에서 모두 텍스트로 채운다.
 	const TEMPLATE = `
-		<form id="search-form" novalidate>
+		<form id="search-form" class="filters" novalidate>
 			<label class="search-query">검색식
 				<textarea id="search-q" rows="1" spellcheck="false" autocapitalize="off" aria-describedby="search-error"
 					placeholder='source_type=auth severity>=3 "failed password"'></textarea>
@@ -60,7 +60,7 @@
 			<label>페이지 크기 <select id="search-size"></select></label>
 		</div>
 		<div id="search-results"></div>
-		<dialog id="event-drawer" aria-labelledby="event-title">
+		<dialog id="event-drawer" class="side" aria-labelledby="event-title">
 			<div class="drawer">
 				<header><h2 id="event-title">이벤트 상세</h2><button type="button" id="event-close">닫기</button></header>
 				<div id="event-body"></div>

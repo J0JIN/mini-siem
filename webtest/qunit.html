@@ -13,7 +13,7 @@
 		<span id="ingest-status">확인 중</span>
 		<a id="open-alerts">열린 Alert 확인 중</a>
 		<span id="health-status">상태 확인 중</span>
-		<nav id="app-nav"><a href="#/overview">Overview</a><a href="#/search">Search</a><a href="#/alerts">Alerts</a><a href="#/rules">Rules</a></nav>
+		<nav id="app-nav"><a href="#/overview">Overview</a><a href="#/search">Search</a><a href="#/alerts">Alerts</a><a href="#/rules">Rules</a><!-- 시험 사이에 머무는, 화면이 없는 자리다. 요청을 보내지 않는다. --><a href="#/blank">Blank</a></nav>
 		<main id="app-root"></main>
 	</div>
 	<script src="node_modules/qunit/qunit/qunit.js"></script>
@@ -23,10 +23,12 @@
 	<script src="../web/assets/js/format.js"></script>
 	<script src="../web/assets/js/overview.js"></script>
 	<script src="../web/assets/js/search.js"></script>
+	<script src="../web/assets/js/alerts.js"></script>
 	<script src="../web/assets/js/app.js"></script>
 	<script src="app.qunit.js"></script>
 	<script src="format.qunit.js"></script>
 	<script src="search.qunit.js"></script>
 	<script src="overview.qunit.js"></script>
+	<script src="alerts.qunit.js"></script>
 </body>
 </html>
