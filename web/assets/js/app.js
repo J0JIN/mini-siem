@@ -141,6 +141,14 @@
 		$("#time-range").text(format.range(from, to) + (zone && " (" + zone + ")"));
 	};
 
+	// 떠난 화면에서 보낸 요청의 실패를 알린다. 화면을 옮겨도 닫을 때까지 남는다.
+	MiniSIEM.report = function ($box) {
+		$("#app-reports").append($box.attr("role", "alert").append(" ", $("<button>").attr("type", "button").text("알림 닫기").on("click", function () {
+			$box.remove();
+			$("#app-reports").trigger("focus");
+		})));
+	};
+
 	// 화면이나 조건을 바꾼다. 같은 주소로 가면 다시 조회한다.
 	MiniSIEM.go = function (view, params) {
 		const next = format.link(view, params);

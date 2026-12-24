@@ -8,7 +8,7 @@ QUnit.module("app.js 시작", function () {
 		await health.reply(200, { status: "ok" });
 		const overview = network.take();
 		assert.true(overview.name.startsWith("GET /api/v1/dashboard/summary?"));
-		await visit("#/rules");
+		await visit("#/blank");
 		assert.true(overview.aborted);
 		const header = network.take(); // 상단에는 아직 값이 없으므로 다시 읽는다.
 		assert.true(header.name.startsWith("GET /api/v1/dashboard/summary?"));
@@ -56,29 +56,35 @@ QUnit.module("app.js health 표시", function () {
 
 QUnit.module("app.js 탐색", function () {
 	QUnit.test("없는 화면은 준비 중으로, 모르는 주소는 기본 화면으로 간다", async function (assert) {
-		await visit("#/alerts");
-		assert.equal($("#app-root").text(), "Alerts 화면은 준비 중입니다.");
-		assert.equal($("#app-nav a[aria-current]").text(), "Alerts");
+		await visit("#/overview");
+		await network.take().reply(503, {});
+		await visit("#/blank");
+		assert.equal($("#app-root").text(), "Blank 화면은 준비 중입니다.");
+		assert.equal($("#app-nav a[aria-current]").text(), "Blank");
 		await visit("#/constructor");
 		await hashChanged();
 		assert.equal(location.hash, "#/overview");
 		assert.equal($("#app-nav a[aria-current]").text(), "Overview");
 		await network.take().reply(503, {});
-		await visit("#/rules");
+		await visit("#/blank");
 	});
 
 	QUnit.test("화면은 들어올 때 한 번 열리고, 주소가 바뀔 때마다 조건을 받고, 떠날 때 닫힌다", async function (assert) {
 		const calls = [];
-		MiniSIEM.views.alerts = {
+		await visit("#/overview");
+		await network.take().reply(503, {});
+		MiniSIEM.views.blank = {
 			open: function ($root) { calls.push("open " + $root.children().length); $root.append("<p>"); },
 			update: function (params) { calls.push("update " + params.get("status")); },
 			close: function () { calls.push("close " + $("#app-root").children().length); },
 		};
-		await visit("#/alerts?status=open");
-		await visit("#/alerts?status=closed");
-		MiniSIEM.go("alerts", { status: "closed" }); // 같은 주소로 가도 다시 조회한다.
-		await visit("#/rules");
-		delete MiniSIEM.views.alerts;
+		await visit("#/blank?status=open");
+		await visit("#/blank?status=closed");
+		MiniSIEM.go("blank", { status: "closed" }); // 같은 주소로 가도 다시 조회한다.
+		await visit("#/overview");
+		delete MiniSIEM.views.blank;
+		await network.take().reply(503, {});
+		await visit("#/blank");
 		assert.deepEqual(calls, ["open 0", "update open", "update closed", "update closed", "close 1"]);
 	});
 });
