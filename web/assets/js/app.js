@@ -26,7 +26,9 @@
 
 	// 화면이 지금 보여 주는 기간을 상단에 표시한다. 화면을 바꾸면 지워진다.
 	MiniSIEM.showRange = function (from, to) {
-		$("#time-range").text(format.range(from, to) + " (" + format.utcOffset(to) + ")");
+		const start = format.utcOffset(from), end = format.utcOffset(to);
+		const zone = start && end && start !== end ? "시작 " + start + ", 끝 " + end : end || start;
+		$("#time-range").text(format.range(from, to) + (zone && " (" + zone + ")"));
 	};
 
 	// 화면이나 조건을 바꾼다. 같은 주소로 가면 다시 조회한다.

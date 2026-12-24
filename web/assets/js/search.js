@@ -72,7 +72,7 @@
 	let search;      // 지금 주소의 검색. { params, query, from, to }
 	let shown;       // 폼에 넣은 값. 사용자가 고쳤는지 비교한다.
 	let cursors;     // 페이지마다의 커서. 이벤트는 현재 페이지만 둔다.
-	let current;     // 화면에 있는 페이지. { page, data }
+	let current;     // 화면에 있는 페이지. { page, data }. 응답을 기다리는 동안은 null이다.
 	let searching, reading; // 진행 중인 검색과 상세 조회의 AbortController
 	let refocus;     // 다시 그리면서 사라질 요소에 focus가 있었다.
 
@@ -183,12 +183,13 @@
 		} else {
 			for (const name of ["from", "to"]) {
 				const value = $("#search-" + name).val();
-				if (value === "") {
-					showError({ title: "기간이 비어 있음", message: "시작과 끝의 날짜와 시각을 모두 입력하세요." });
+				const at = new Date(value);
+				if (isNaN(at)) {
+					showError({ title: "기간을 읽을 수 없음", message: "시작과 끝의 날짜와 시각을 모두 입력하세요. 연도는 네 자리입니다." });
 					$("#search-" + name).trigger("focus");
 					return;
 				}
-				params[name] = value === shown[name] ? search[name] : new Date(value).toISOString();
+				params[name] = value === shown[name] ? search[name] : at.toISOString();
 			}
 		}
 		MiniSIEM.go("search", params);
@@ -201,7 +202,8 @@
 	function run(page) {
 		if (searching) searching.abort();
 		const { signal } = searching = new AbortController();
-		refocus = refocus || $results[0].contains(document.activeElement);
+		current = null;
+		refocus = refocus || $results[0].contains(document.activeElement) || $error[0].contains(document.activeElement);
 		$error.empty();
 		$("#search-q").removeAttr("aria-invalid");
 		$status.text("검색 중…");
@@ -216,7 +218,6 @@
 				settle();
 			}, function (error) {
 				if (signal.aborted) return;
-				current = null;
 				$results.empty();
 				$status.text("검색하지 못했습니다.");
 				showError(error, function () { run(page); });
@@ -226,7 +227,8 @@
 
 	function settle() {
 		$results.removeAttr("aria-busy").prop("inert", false);
-		if (refocus) $status.trigger("focus");
+		// 기다리는 동안 사용자가 다른 곳으로 옮긴 focus는 가져오지 않는다.
+		if (refocus && document.activeElement === document.body) $status.trigger("focus");
 		refocus = false;
 	}
 
@@ -403,7 +405,8 @@
 		}).on("mouseleave blur", function () { select(-1); })
 			.on("focus", function () { if (index < 0) select(0); })
 			.on("keydown", function (event) {
-				const next = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: buckets.length - 1 }[event.key];
+				const next = { ArrowLeft: index - 1, ArrowDown: index - 1, ArrowRight: index + 1, ArrowUp: index + 1,
+					Home: 0, End: buckets.length - 1 }[event.key];
 				if (next === undefined) return;
 				event.preventDefault();
 				select(Math.min(Math.max(next, 0), buckets.length - 1));
@@ -420,6 +423,7 @@
 		const { signal } = reading = new AbortController();
 		const $body = $("#event-body").empty().append($("<p>").attr("role", "status").text("이벤트를 불러오는 중…"));
 		if (!$drawer[0].open) $drawer[0].showModal();
+		$("#event-close").trigger("focus"); // 다시 시도 버튼은 위에서 사라졌다.
 		api.eventText(event.id, event.timestamp, signal).then(function (text) {
 			if (!signal.aborted) $body.empty().append(eventDetail(text));
 		}, function (error) {

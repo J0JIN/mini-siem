@@ -80,6 +80,8 @@ body {
 }
 
 #time-range {
+	min-width: 0;
+	overflow-wrap: anywhere;
 	font-variant-numeric: tabular-nums;
 }
 

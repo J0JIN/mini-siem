@@ -244,6 +244,23 @@ test("직접 지정한 기간은 다음 페이지와 새로고침에서 그대�
 	for (const body of sent) expect(body).toMatchObject(range);
 });
 
+test("주소의 기간이 길거나 잘못돼도 페이지가 가로로 밀리지 않는다", async ({ page }) => {
+	await page.setViewportSize({ width: 375, height: 812 });
+	await page.goto("/#/search?" + new URLSearchParams({ from: "x".repeat(300), to: at.toISOString() }));
+	await expect(page.getByRole("alert")).toContainText("요청을 처리할 수 없음");
+	await expect(page.locator("#time-range")).toHaveText(/^x{300} ~ [^(]+ \(UTC[+-]\d\d:\d\d\)$/);
+	await expectNoSideScroll(page);
+});
+
+test.describe("서머타임이 끝나는 기간", () => {
+	test.use({ timezoneId: "America/New_York" });
+
+	test("시작과 끝의 UTC 차이를 모두 표시한다", async ({ page }) => {
+		await openSearch(page, "", { from: "2026-10-31T12:00:00Z", to: "2026-11-02T12:00:00Z" });
+		await expect(page.locator("#time-range")).toHaveText("2026-10-31 08:00:00 ~ 2026-11-02 07:00:00 (시작 UTC-04:00, 끝 UTC-05:00)");
+	});
+});
+
 test("검색식 오류는 위치를 보여 주고, 연결이 끊기면 다시 시도할 수 있다", async ({ page }) => {
 	await openSearch(page, `source=${source}`);
 	await search(page, `source=${source} 한글=x`);

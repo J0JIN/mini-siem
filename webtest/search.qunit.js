@@ -144,6 +144,40 @@ QUnit.module("search.js", function (hooks) {
 		assert.true($("#search-columns input[value=id]").prop("checked"));
 	});
 
+	QUnit.test.each("응답을 기다리는 동안 열을 바꾸면 응답이 온 뒤에 반영한다", {
+		"목록에서 집계로": ["source=sshd", [event(1, { username: "kim" })], "| stats count by host", [{ key: "h", count: 40 }], ["h", "40"]],
+		"집계에서 목록으로": ["| stats count by host", [{ key: "h", count: 40 }], "source=sshd", [event(1, { username: "kim" })], null],
+	}, async function (assert, [before, old, after, items, cells]) {
+		const text = function () { return $("#search-table").text(); };
+		await (await start(before)).reply(200, result(old));
+		const shown = text();
+		const waiting = await start(after);
+		$("#search-columns input[value=username]").prop("checked", false).trigger("change");
+		assert.equal(text(), shown, "이전 결과를 새 검색식으로 다시 그리지 않는다");
+		await waiting.reply(200, result(items));
+		if (cells) assert.deepEqual($("#search-table td").map(function () { return $(this).text(); }).get(), cells);
+		else assert.deepEqual([$("#search-table .cell-host").length, $("#search-table .cell-username").length], [1, 0]);
+	});
+
+	QUnit.test("다시 시도를 누르면 focus가 결과 요약으로 간다", async function (assert) {
+		await (await start("")).reply(503, { code: "search_failed", message: "m", details: {}, request_id: "r" });
+		button("다시 시도").trigger("focus").trigger("click");
+		await network.take().reply(200, result([event(1)]));
+		assert.equal(document.activeElement.id, "search-status");
+	});
+
+	QUnit.test("응답을 기다리는 동안 옮긴 focus는 가져가지 않는다", async function (assert) {
+		await (await start("")).reply(200, result([event(1)], { total: 101, next_cursor: "c1" }));
+		button("다음").trigger("focus").trigger("click");
+		$("#search-q").trigger("focus");
+		await network.take().reply(200, result([event(2)], { total: 101 }));
+		assert.equal(document.activeElement.id, "search-q");
+
+		button("이전").trigger("focus").trigger("click");
+		await network.take().reply(200, result([event(1)]));
+		assert.equal(document.activeElement.id, "search-status", "옮기지 않았으면 요약으로 간다");
+	});
+
 	QUnit.test("깨진 설정은 기본값으로 연다", async function (assert) {
 		for (const saved of ["{", "null", '{"columns":[1,"x"],"size":7}']) {
 			localStorage.setItem("minisiem.search", saved);
@@ -210,6 +244,10 @@ QUnit.module("search.js", function (hooks) {
 		assert.equal($bars.attr("aria-valuenow"), "1", "끝을 넘지 않는다");
 		$bars.trigger($.Event("keydown", { key: "ArrowLeft" }));
 		assert.true($(".histogram-readout").text().endsWith(" · 0건"));
+		$bars.trigger($.Event("keydown", { key: "ArrowUp" }));
+		assert.equal($bars.attr("aria-valuenow"), "1");
+		$bars.trigger($.Event("keydown", { key: "ArrowDown" }));
+		assert.equal($bars.attr("aria-valuenow"), "0");
 	});
 
 	QUnit.test("상세는 시각을 함께 넘기고, 원문의 수를 그대로 보여 준다", async function (assert) {
@@ -250,8 +288,9 @@ QUnit.module("search.js", function (hooks) {
 		await network.take().reply(404, { code: "event_not_found", message: "찾지 못했습니다.", details: {}, request_id: "r" });
 		assert.true($("#event-drawer [role=alert]").text().includes("찾지 못했습니다."));
 		assert.equal($("#search-table tbody tr").length, 1);
-		button("다시 시도").trigger("click");
+		button("다시 시도").trigger("focus").trigger("click");
 		assert.true(network.take().name.startsWith("GET /api/v1/events/"));
+		assert.equal(document.activeElement.id, "event-close", "focus가 상세 안에 남는다");
 	});
 
 	QUnit.test("Enter로 검색하고, 한글 조합 중의 Enter와 Shift+Enter는 넘긴다", async function (assert) {
@@ -291,6 +330,10 @@ QUnit.module("search.js", function (hooks) {
 		$("#search-from").val("");
 		submit("x");
 		assert.true($("#search-error").text().includes("시작과 끝"));
+		assert.equal(document.activeElement.id, "search-from");
+		$("#search-from").val("275000-01-01T00:00");
+		submit("x");
+		assert.true($("#search-error").text().includes("기간을 읽을 수 없음"));
 		assert.equal(document.activeElement.id, "search-from");
 		$("#search-from").val("2026-12-24T09:00:00");
 		$("#search-to").val("2026-12-24T10:00:00");

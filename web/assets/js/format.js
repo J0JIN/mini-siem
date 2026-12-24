@@ -18,9 +18,10 @@
 			pad(at.getHours()) + ":" + pad(at.getMinutes()) + ":" + pad(at.getSeconds()) + "." + pad(at.getMilliseconds(), 3);
 	}
 
-	// 서머타임이 있는 시간대는 시각마다 차이가 다르다.
+	// 서머타임이 있는 시간대는 시각마다 차이가 다르다. 해석할 수 없는 값은 빈 문자열이다.
 	function utcOffset(value) {
-		const minutes = -new Date(value).getTimezoneOffset() || 0;
+		const minutes = -new Date(value).getTimezoneOffset();
+		if (isNaN(minutes)) return "";
 		const size = Math.abs(minutes);
 		return "UTC" + (minutes < 0 ? "-" : "+") + pad(Math.floor(size / 60)) + ":" + pad(size % 60);
 	}
