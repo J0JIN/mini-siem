@@ -1,0 +1,1590 @@
+{
+  "openapi": "3.1.2",
+  "info": {
+    "title": "MiniSIEM API",
+    "version": "0.1.0",
+    "description": "인증, TLS, 권한 구분이 없는 로컬 전용 API다. 외부에 공개하지 않는다.\n\n`GET`인 경로는 모두 `HEAD`도 받으며 본문만 없다. 문서에 없는 메서드는 405(`MethodNotAllowed`)다."
+  },
+  "servers": [{"url": "http://127.0.0.1:8080"}],
+  "security": [],
+  "tags": [{"name": "이벤트"}, {"name": "탐지 규칙"}, {"name": "Alert"}, {"name": "대시보드"}, {"name": "운영"}],
+  "paths": {
+    "/api/v1/health": {
+      "get": {
+        "operationId": "getHealth",
+        "tags": ["운영"],
+        "summary": "프로세스와 DB의 상태",
+        "responses": {
+          "200": {"description": "두 DB가 준비됐다.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Health"}}}},
+          "503": {
+            "description": "준비되지 않은 DB가 있다. 200의 필드에 공통 오류 형식의 필드가 더해진다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Health"},
+                    {"$ref": "#/components/schemas/Error"},
+                    {
+                      "properties": {
+                        "code": {"enum": ["database_unavailable"]},
+                        "details": {
+                          "type": "object",
+                          "properties": {"unavailable": {"type": "array", "items": {"type": "string", "enum": ["clickhouse", "postgres"]}}}
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "operationId": "getMetrics",
+        "tags": ["운영"],
+        "summary": "Prometheus 지표",
+        "responses": {"200": {"description": "텍스트 형식 0.0.4", "content": {"text/plain": {"schema": {"type": "string"}}}}}
+      }
+    },
+    "/api/v1/events": {
+      "post": {
+        "operationId": "createEvent",
+        "tags": ["이벤트"],
+        "summary": "이벤트 한 건 수집",
+        "description": "본문은 256KiB까지다.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "재시도에서 이미 저장된 이벤트를 알아보는 키. 요청마다 새 값을 쓴다.",
+            "schema": {"type": "string", "minLength": 1, "maxLength": 255}
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/EventInput"},
+              "examples": {
+                "event": {
+                  "value": {
+                    "timestamp": "2026-12-24T00:41:07.120Z",
+                    "source_type": "auth",
+                    "source": "sshd",
+                    "host": "bastion-01",
+                    "severity": 3,
+                    "category": "authentication",
+                    "action": "failure",
+                    "message": "failed password for user0001 from 192.0.2.10 port 50022",
+                    "src_ip": "192.0.2.10",
+                    "dst_ip": "10.20.250.1",
+                    "username": "user0001",
+                    "process_name": "sshd",
+                    "event_code": "4625",
+                    "tags": ["ssh"],
+                    "attributes": {"auth_method": "password", "src_port": 50022}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {"description": "저장이 확인됐다.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SingleResult"}}}},
+          "400": {
+            "description": "요청을 고친다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Error"},
+                    {
+                      "properties": {
+                        "code": {"enum": ["incomplete_body", "invalid_event", "invalid_idempotency_key"]},
+                        "details": {
+                          "type": "object",
+                          "properties": {"errors": {"type": "array", "items": {"$ref": "#/components/schemas/FieldError"}}}
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "408": {"$ref": "#/components/responses/BodyTimeout"},
+          "413": {"$ref": "#/components/responses/BodyTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "422": {
+            "description": "DB가 값을 거부했다. 다시 보내도 소용없다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Error"},
+                    {"properties": {"code": {"enum": ["storage_rejected"]}, "details": {"$ref": "#/components/schemas/StoreFailure"}}}
+                  ]
+                }
+              }
+            }
+          },
+          "429": {"$ref": "#/components/responses/TooManyRequests"},
+          "503": {
+            "description": "저장하지 못했다. `Retry-After` 뒤에 같은 키와 같은 본문으로 다시 보낸다.",
+            "headers": {"Retry-After": {"$ref": "#/components/headers/RetryAfter"}},
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Error"},
+                    {
+                      "properties": {
+                        "code": {"enum": ["storage_failed", "storage_timeout"]},
+                        "details": {"$ref": "#/components/schemas/StoreFailure"}
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/events/bulk": {
+      "post": {
+        "operationId": "createEvents",
+        "tags": ["이벤트"],
+        "summary": "이벤트 일괄 수집",
+        "description": "10,000건, 본문 16MiB, 이벤트마다 256KiB까지다. 본문의 첫 글자가 `[`면 배열, 아니면 NDJSON으로 읽는다.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "재시도에서 이미 저장된 이벤트를 알아보는 키. 요청마다 새 값을 쓴다.",
+            "schema": {"type": "string", "minLength": 1, "maxLength": 255}
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"type": "array", "items": {"$ref": "#/components/schemas/EventInput"}, "maxItems": 10000},
+              "examples": {
+                "array": {
+                  "value": [
+                    {
+                      "timestamp": "2026-12-24T00:41:08Z",
+                      "source_type": "auth",
+                      "source": "sshd",
+                      "severity": 1,
+                      "message": "accepted password"
+                    },
+                    {
+                      "timestamp": "2026-12-24T00:41:09Z",
+                      "source_type": "auth",
+                      "source": "sshd",
+                      "severity": 1,
+                      "message": "accepted password"
+                    }
+                  ]
+                }
+              }
+            },
+            "application/x-ndjson": {
+              "schema": {"type": "string", "description": "한 줄에 EventInput 하나"},
+              "examples": {
+                "lines": {
+                  "value": "{\"timestamp\": \"2026-12-24T00:41:10Z\", \"source_type\": \"auth\", \"source\": \"sshd\", \"severity\": 1, \"message\": \"accepted password\"}\n{\"timestamp\": \"2026-12-24T00:41:11Z\", \"source_type\": \"auth\", \"source\": \"sshd\", \"severity\": 1, \"message\": \"accepted password\"}\n"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "받아들인 이벤트의 저장이 확인됐다. 일부가 거부됐을 수 있다.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/BulkResult"}}}
+          },
+          "400": {
+            "description": "요청을 고친다. `details`는 `all_events_rejected`에서만 채워진다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Error"},
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "all_events_rejected",
+                            "empty_request",
+                            "incomplete_body",
+                            "invalid_idempotency_key",
+                            "malformed_request"
+                          ]
+                        },
+                        "details": {
+                          "type": "object",
+                          "properties": {
+                            "accepted": {"type": "integer"},
+                            "rejected": {"type": "integer"},
+                            "duplicates": {"type": "integer"},
+                            "errors": {"type": "array", "items": {"$ref": "#/components/schemas/Rejection"}, "maxItems": 100}
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "408": {"$ref": "#/components/responses/BodyTimeout"},
+          "413": {
+            "description": "나눠 보낸다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Error"},
+                    {
+                      "properties": {
+                        "code": {"enum": ["body_too_large", "too_many_events"]},
+                        "details": {"type": "object", "properties": {"max_bytes": {"type": "integer"}, "max_events": {"type": "integer"}}}
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "422": {
+            "description": "DB가 값을 거부했다. 다시 보내도 소용없다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Error"},
+                    {"properties": {"code": {"enum": ["storage_rejected"]}, "details": {"$ref": "#/components/schemas/StoreFailure"}}}
+                  ]
+                }
+              }
+            }
+          },
+          "429": {"$ref": "#/components/responses/TooManyRequests"},
+          "503": {
+            "description": "저장하지 못했다. `Retry-After` 뒤에 같은 키와 같은 본문으로 다시 보낸다.",
+            "headers": {"Retry-After": {"$ref": "#/components/headers/RetryAfter"}},
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Error"},
+                    {
+                      "properties": {
+                        "code": {"enum": ["storage_failed", "storage_timeout"]},
+                        "details": {"$ref": "#/components/schemas/StoreFailure"}
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/events/search": {
+      "post": {
+        "operationId": "searchEvents",
+        "tags": ["이벤트"],
+        "summary": "검색과 집계",
+        "description": "검색식의 문법은 docs/SEARCH_SYNTAX.md에 있다.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/SearchRequest"},
+              "examples": {
+                "events": {
+                  "value": {
+                    "query": "source_type=auth severity>=3 \"failed password\"",
+                    "from": "2026-12-24T00:00:00Z",
+                    "to": "2026-12-24T01:00:00Z",
+                    "page_size": 50
+                  }
+                },
+                "groups": {
+                  "value": {
+                    "query": "category=authentication | stats count by src_ip",
+                    "from": "2026-12-24T00:00:00Z",
+                    "to": "2026-12-24T01:00:00Z"
+                  }
+                },
+                "count": {"value": {"query": "severity>=3 | stats count", "from": "2026-12-24T00:00:00Z", "to": "2026-12-24T01:00:00Z"}}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "조건에 맞는 이벤트 또는 집계",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SearchResult"}}}
+          },
+          "400": {
+            "description": "요청을 고친다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Error"},
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "incomplete_body",
+                            "invalid_cursor",
+                            "invalid_page_size",
+                            "invalid_query",
+                            "invalid_request",
+                            "invalid_time",
+                            "invalid_time_range"
+                          ]
+                        },
+                        "details": {
+                          "type": "object",
+                          "properties": {
+                            "position": {"type": "integer", "description": "`invalid_query`에서 1부터 세는 문자 위치"},
+                            "reason": {"type": "string", "description": "`invalid_query`의 이유"},
+                            "field": {"type": "string", "description": "`invalid_time`에서 잘못된 이름"},
+                            "max_days": {"type": "integer", "description": "`invalid_time_range`에서 최대 기간"},
+                            "min": {"type": "integer", "description": "`invalid_page_size`에서 최솟값"},
+                            "max": {"type": "integer", "description": "`invalid_page_size`에서 최댓값"}
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "408": {"$ref": "#/components/responses/BodyTimeout"},
+          "413": {"$ref": "#/components/responses/BodyTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "422": {
+            "description": "결과가 너무 크다. `page_size`나 `limit`을 줄인다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["result_too_large"]}}}]}
+              }
+            }
+          },
+          "429": {"$ref": "#/components/responses/TooManyRequests"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {
+            "description": "검색하지 못했다. 시간 초과와 메모리 부족은 기간을 좁히거나 조건을 더한다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Error"},
+                    {"properties": {"code": {"enum": ["search_failed", "search_memory_limit", "search_timeout"]}}}
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/events/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "이벤트의 UUID",
+          "schema": {"type": "string", "format": "uuid"},
+          "example": "0197f0a0-0000-7000-8000-00000000000a"
+        }
+      ],
+      "get": {
+        "operationId": "getEvent",
+        "tags": ["이벤트"],
+        "summary": "이벤트 하나를 원문까지 조회",
+        "parameters": [
+          {
+            "name": "timestamp",
+            "in": "query",
+            "description": "목록에서 받은 이벤트의 시각. 넘기면 그 시각만 읽어 빠르다. 없으면 최근 30일에서 찾는다.",
+            "schema": {"type": "string", "format": "date-time"}
+          }
+        ],
+        "responses": {
+          "200": {"description": "`raw`가 있는 이벤트", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Event"}}}},
+          "400": {
+            "description": "요청을 고친다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Error"},
+                    {
+                      "properties": {
+                        "code": {"enum": ["invalid_id", "invalid_time", "invalid_time_range"]},
+                        "details": {
+                          "type": "object",
+                          "properties": {
+                            "field": {"type": "string", "description": "`invalid_time`에서 잘못된 이름"},
+                            "max_days": {"type": "integer", "description": "`invalid_time_range`에서 최대 기간"}
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "그 id의 이벤트가 없다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["event_not_found"]}}}]}
+              }
+            }
+          },
+          "429": {"$ref": "#/components/responses/TooManyRequests"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {
+            "description": "검색하지 못했다. 시간 초과와 메모리 부족은 기간을 좁히거나 조건을 더한다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Error"},
+                    {"properties": {"code": {"enum": ["search_failed", "search_memory_limit", "search_timeout"]}}}
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/rules": {
+      "get": {
+        "operationId": "listRules",
+        "tags": ["탐지 규칙"],
+        "summary": "만든 순서의 모든 규칙",
+        "responses": {
+          "200": {
+            "description": "규칙 목록",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["items"],
+                  "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/Rule"}}}
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["rule_store_failed"]}}}]}
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createRule",
+        "tags": ["탐지 규칙"],
+        "summary": "규칙 생성",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/RuleInput"},
+              "examples": {
+                "rule": {
+                  "value": {
+                    "name": "반복 로그인 실패",
+                    "description": "5분 동안 같은 IP에서 로그인 실패가 5회 이상 발생했다.",
+                    "enabled": true,
+                    "query": "category=authentication action=failure",
+                    "window_seconds": 300,
+                    "threshold": 5,
+                    "group_by": "src_ip",
+                    "severity": 4,
+                    "cooldown_seconds": 600,
+                    "schedule_seconds": 15
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {"description": "저장된 규칙", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Rule"}}}},
+          "400": {"$ref": "#/components/responses/InvalidRule"},
+          "408": {"$ref": "#/components/responses/BodyTimeout"},
+          "413": {"$ref": "#/components/responses/BodyTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "503": {
+            "description": "PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["rule_store_failed"]}}}]}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/rules/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "규칙의 UUID",
+          "schema": {"type": "string", "format": "uuid"},
+          "example": "0197f0a0-0000-7000-8000-00000000000a"
+        }
+      ],
+      "get": {
+        "operationId": "getRule",
+        "tags": ["탐지 규칙"],
+        "summary": "규칙 조회",
+        "responses": {
+          "200": {"description": "규칙", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Rule"}}}},
+          "400": {
+            "description": "id가 UUID가 아니다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["invalid_id"]}}}]}
+              }
+            }
+          },
+          "404": {
+            "description": "그 id의 규칙이 없다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["rule_not_found"]}}}]}
+              }
+            }
+          },
+          "503": {
+            "description": "PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["rule_store_failed"]}}}]}
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "replaceRule",
+        "tags": ["탐지 규칙"],
+        "summary": "규칙 전체 교체",
+        "description": "실행 중인 평가는 무효가 된다.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/RuleInput"},
+              "examples": {
+                "rule": {
+                  "value": {
+                    "name": "반복 로그인 실패",
+                    "description": "5분 동안 같은 IP에서 로그인 실패가 5회 이상 발생했다.",
+                    "enabled": true,
+                    "query": "category=authentication action=failure",
+                    "window_seconds": 300,
+                    "threshold": 5,
+                    "group_by": "src_ip",
+                    "severity": 4,
+                    "cooldown_seconds": 600,
+                    "schedule_seconds": 15
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {"description": "저장된 규칙", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Rule"}}}},
+          "400": {
+            "description": "요청을 고친다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Error"},
+                    {
+                      "properties": {
+                        "code": {"enum": ["incomplete_body", "invalid_id", "invalid_request", "invalid_rule"]},
+                        "details": {
+                          "type": "object",
+                          "properties": {"errors": {"type": "array", "items": {"$ref": "#/components/schemas/RuleProblem"}}}
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "그 id의 규칙이 없다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["rule_not_found"]}}}]}
+              }
+            }
+          },
+          "408": {"$ref": "#/components/responses/BodyTimeout"},
+          "413": {"$ref": "#/components/responses/BodyTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "503": {
+            "description": "PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["rule_store_failed"]}}}]}
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteRule",
+        "tags": ["탐지 규칙"],
+        "summary": "규칙과 실행 이력 삭제",
+        "responses": {
+          "204": {"description": "지웠다. Alert는 남는다."},
+          "400": {
+            "description": "id가 UUID가 아니다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["invalid_id"]}}}]}
+              }
+            }
+          },
+          "404": {
+            "description": "그 id의 규칙이 없다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["rule_not_found"]}}}]}
+              }
+            }
+          },
+          "503": {
+            "description": "PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["rule_store_failed"]}}}]}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/rules/{id}/preview": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "규칙의 UUID",
+          "schema": {"type": "string", "format": "uuid"},
+          "example": "0197f0a0-0000-7000-8000-00000000000a"
+        }
+      ],
+      "post": {
+        "operationId": "previewRule",
+        "tags": ["탐지 규칙"],
+        "summary": "저장하지 않고 지금 평가",
+        "responses": {
+          "200": {"description": "평가 결과", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Evaluation"}}}},
+          "400": {
+            "description": "id가 UUID가 아니다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["invalid_id"]}}}]}
+              }
+            }
+          },
+          "404": {
+            "description": "그 id의 규칙이 없다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["rule_not_found"]}}}]}
+              }
+            }
+          },
+          "422": {
+            "description": "저장된 규칙을 해석할 수 없다. 규칙을 고쳐 다시 저장한다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["stored_rule_invalid"]}}}]}
+              }
+            }
+          },
+          "429": {"$ref": "#/components/responses/TooManyRequests"},
+          "503": {
+            "description": "평가하지 못했거나 PostgreSQL이 처리하지 못했다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Error"},
+                    {
+                      "properties": {
+                        "code": {"enum": ["evaluation_failed", "evaluation_memory_limit", "evaluation_timeout", "rule_store_failed"]}
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/rules/{id}/run": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "규칙의 UUID",
+          "schema": {"type": "string", "format": "uuid"},
+          "example": "0197f0a0-0000-7000-8000-00000000000a"
+        }
+      ],
+      "post": {
+        "operationId": "runRule",
+        "tags": ["탐지 규칙"],
+        "summary": "지금 평가해 Alert와 실행 이력 기록",
+        "description": "꺼진 규칙도 실행한다.",
+        "responses": {
+          "200": {"description": "평가 결과", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Evaluation"}}}},
+          "400": {
+            "description": "id가 UUID가 아니다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["invalid_id"]}}}]}
+              }
+            }
+          },
+          "404": {
+            "description": "그 id의 규칙이 없다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["rule_not_found"]}}}]}
+              }
+            }
+          },
+          "409": {
+            "description": "다른 곳에서 실행 중이거나, 실행하는 동안 규칙이 바뀌어 결과를 버렸다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["rule_changed", "rule_running"]}}}]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "저장된 규칙을 해석할 수 없다. 규칙을 고쳐 다시 저장한다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["stored_rule_invalid"]}}}]}
+              }
+            }
+          },
+          "429": {"$ref": "#/components/responses/TooManyRequests"},
+          "503": {
+            "description": "평가하지 못했거나 PostgreSQL이 처리하지 못했다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Error"},
+                    {
+                      "properties": {
+                        "code": {"enum": ["evaluation_failed", "evaluation_memory_limit", "evaluation_timeout", "rule_store_failed"]}
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/alerts": {
+      "get": {
+        "operationId": "listAlerts",
+        "tags": ["Alert"],
+        "summary": "만든 시각의 최신순 목록",
+        "description": "조건을 함께 쓰면 모두 맞는 것만 나온다. 모르는 이름, 빈 값, 두 번 쓴 이름은 400이다.",
+        "parameters": [
+          {"name": "status", "in": "query", "description": "상태", "schema": {"$ref": "#/components/schemas/AlertStatus"}, "example": "open"},
+          {
+            "name": "severity",
+            "in": "query",
+            "description": "심각도. 같은 값만 찾는다.",
+            "schema": {"type": "integer", "minimum": 1, "maximum": 5},
+            "example": 4
+          },
+          {
+            "name": "rule_id",
+            "in": "query",
+            "description": "규칙의 UUID. 지워진 규칙도 된다.",
+            "schema": {"type": "string", "format": "uuid"},
+            "example": "0197f0a0-0000-7000-8000-00000000000a"
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "만든 시각의 시작. 포함한다.",
+            "schema": {"type": "string", "format": "date-time"},
+            "example": "2026-12-24T00:00:00Z"
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "만든 시각의 끝. 포함하지 않는다.",
+            "schema": {"type": "string", "format": "date-time"},
+            "example": "2026-12-24T01:00:00Z"
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "description": "한 페이지의 Alert 수",
+            "schema": {"type": "integer", "minimum": 1, "maximum": 200, "default": 100},
+            "example": 50
+          },
+          {"name": "cursor", "in": "query", "description": "앞 응답의 `next_cursor`. 나머지 조건은 처음 요청과 같아야 한다.", "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "Alert 한 페이지",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["items", "next_cursor"],
+                  "properties": {
+                    "items": {"type": "array", "items": {"$ref": "#/components/schemas/Alert"}},
+                    "next_cursor": {"type": ["string", "null"]}
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "조건을 고친다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Error"},
+                    {
+                      "properties": {
+                        "code": {"enum": ["invalid_cursor", "invalid_filter"]},
+                        "details": {
+                          "type": "object",
+                          "properties": {"errors": {"type": "array", "items": {"$ref": "#/components/schemas/FieldError"}}}
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["alert_store_failed"]}}}]}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/alerts/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Alert의 UUID",
+          "schema": {"type": "string", "format": "uuid"},
+          "example": "0197f0a0-0000-7000-8000-00000000000a"
+        }
+      ],
+      "get": {
+        "operationId": "getAlert",
+        "tags": ["Alert"],
+        "summary": "Alert와 근거 이벤트",
+        "responses": {
+          "200": {
+            "description": "근거를 읽지 못해도 200이고 `evidence.error`에 이유가 있다.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AlertDetail"}}}
+          },
+          "400": {
+            "description": "id가 UUID가 아니다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["invalid_id"]}}}]}
+              }
+            }
+          },
+          "404": {
+            "description": "그 id의 Alert가 없다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["alert_not_found"]}}}]}
+              }
+            }
+          },
+          "503": {
+            "description": "PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["alert_store_failed"]}}}]}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/alerts/{id}/status": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Alert의 UUID",
+          "schema": {"type": "string", "format": "uuid"},
+          "example": "0197f0a0-0000-7000-8000-00000000000a"
+        }
+      ],
+      "patch": {
+        "operationId": "setAlertStatus",
+        "tags": ["Alert"],
+        "summary": "상태 변경",
+        "description": "`open`은 `investigating`과 `closed`로, `investigating`은 `closed`로, `closed`는 `investigating`으로 바꿀 수 있다.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"type": "object", "required": ["status"], "properties": {"status": {"$ref": "#/components/schemas/AlertStatus"}}},
+              "examples": {"investigate": {"value": {"status": "investigating"}}}
+            }
+          }
+        },
+        "responses": {
+          "200": {"description": "바뀐 Alert", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Alert"}}}},
+          "400": {
+            "description": "요청을 고친다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Error"},
+                    {
+                      "properties": {
+                        "code": {"enum": ["incomplete_body", "invalid_id", "invalid_request", "invalid_status"]},
+                        "details": {
+                          "type": "object",
+                          "properties": {"errors": {"type": "array", "items": {"$ref": "#/components/schemas/FieldError"}}}
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "그 id의 Alert가 없다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["alert_not_found"]}}}]}
+              }
+            }
+          },
+          "408": {"$ref": "#/components/responses/BodyTimeout"},
+          "409": {
+            "description": "지금 상태에서 바꿀 수 없다. 다시 읽는다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["invalid_transition"]}}}]}
+              }
+            }
+          },
+          "413": {"$ref": "#/components/responses/BodyTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "503": {
+            "description": "PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["alert_store_failed"]}}}]}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/dashboard/summary": {
+      "get": {
+        "operationId": "getDashboard",
+        "tags": ["대시보드"],
+        "summary": "구간의 이벤트 요약과 현재 Alert",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "required": true,
+            "description": "시작. 분으로 내린다.",
+            "schema": {"type": "string", "format": "date-time"},
+            "example": "2026-12-24T00:00:00Z"
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": true,
+            "description": "끝. 분으로 올린다. 구간은 30일까지다.",
+            "schema": {"type": "string", "format": "date-time"},
+            "example": "2026-12-24T01:00:00Z"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "이벤트나 Alert를 읽지 못해도 200이고 그쪽의 `error`에 이유가 있다.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Dashboard"}}}
+          },
+          "400": {
+            "description": "`from`과 `to`를 고친다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Error"},
+                    {
+                      "properties": {
+                        "code": {"enum": ["invalid_request", "invalid_time", "invalid_time_range"]},
+                        "details": {
+                          "type": "object",
+                          "properties": {
+                            "field": {"type": "string", "description": "`invalid_time`에서 잘못된 이름"},
+                            "max_days": {"type": "integer", "description": "`invalid_time_range`에서 최대 기간"}
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "headers": {"RetryAfter": {"description": "다시 보내기 전에 기다릴 초", "schema": {"type": "integer"}}},
+    "responses": {
+      "MethodNotAllowed": {
+        "description": "그 경로가 받지 않는 메서드다.",
+        "content": {
+          "application/json": {
+            "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["method_not_allowed"]}}}]}
+          }
+        },
+        "headers": {"Allow": {"description": "받는 메서드", "schema": {"type": "string"}}}
+      },
+      "BodyTimeout": {
+        "description": "본문을 5초 안에 받지 못했다.",
+        "content": {
+          "application/json": {
+            "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["body_timeout"]}}}]}
+          }
+        }
+      },
+      "BodyTooLarge": {
+        "description": "본문이 너무 크다. JSON 요청은 64KiB, 이벤트 한 건은 256KiB까지다.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {"$ref": "#/components/schemas/Error"},
+                {
+                  "properties": {
+                    "code": {"enum": ["body_too_large"]},
+                    "details": {"type": "object", "properties": {"max_bytes": {"type": "integer"}}}
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "UnsupportedMediaType": {
+        "description": "`Content-Type`을 고친다.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {"$ref": "#/components/schemas/Error"},
+                {
+                  "properties": {
+                    "code": {"enum": ["unsupported_media_type"]},
+                    "details": {"type": "object", "properties": {"supported": {"type": "array", "items": {"type": "string"}}}}
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "TooManyRequests": {
+        "description": "처리 중인 요청이 많다. `Retry-After` 뒤에 보낸다.",
+        "headers": {"Retry-After": {"$ref": "#/components/headers/RetryAfter"}},
+        "content": {
+          "application/json": {
+            "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["too_many_requests"]}}}]}
+          }
+        }
+      },
+      "InternalError": {
+        "description": "저장된 값을 JSON 응답으로 만들지 못했다.",
+        "content": {
+          "application/json": {
+            "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["internal_error"]}}}]}
+          }
+        }
+      },
+      "InvalidRule": {
+        "description": "요청을 고친다.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {"$ref": "#/components/schemas/Error"},
+                {
+                  "properties": {
+                    "code": {"enum": ["incomplete_body", "invalid_request", "invalid_rule"]},
+                    "details": {
+                      "type": "object",
+                      "properties": {"errors": {"type": "array", "items": {"$ref": "#/components/schemas/RuleProblem"}}}
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": ["code", "message", "details", "request_id"],
+        "properties": {
+          "code": {"type": "string", "description": "응답마다 나올 수 있는 값이 정해져 있다."},
+          "message": {"type": "string"},
+          "details": {"type": "object", "description": "응답마다 다르다. 알릴 것이 없으면 빈 객체다.", "properties": {}},
+          "request_id": {"type": "string", "description": "로그에서 요청을 찾는 값"}
+        }
+      },
+      "FieldError": {
+        "type": "object",
+        "required": ["message"],
+        "properties": {"field": {"type": "string", "description": "요청 전체의 오류면 없다."}, "message": {"type": "string"}}
+      },
+      "Rejection": {
+        "type": "object",
+        "required": ["index", "errors"],
+        "properties": {
+          "index": {"type": "integer", "description": "0부터 센다. NDJSON의 빈 줄은 세지 않는다."},
+          "errors": {"type": "array", "items": {"$ref": "#/components/schemas/FieldError"}}
+        }
+      },
+      "RuleProblem": {
+        "type": "object",
+        "required": ["field", "message"],
+        "properties": {
+          "field": {"type": "string"},
+          "message": {"type": "string"},
+          "position": {"type": "integer", "description": "검색식 오류의 1부터 세는 문자 위치"}
+        }
+      },
+      "StoreFailure": {
+        "type": "object",
+        "required": ["stored", "duplicates", "rejected", "retry"],
+        "properties": {
+          "stored": {"type": "integer", "description": "저장이 확인된 건수. 503이면 더 저장됐을 수 있다."},
+          "duplicates": {"type": "integer"},
+          "rejected": {"type": "integer"},
+          "retry": {"type": "string", "enum": ["yes", "no", "unknown"]}
+        }
+      },
+      "PartError": {
+        "type": ["object", "null"],
+        "required": ["code", "message"],
+        "properties": {"code": {"type": "string"}, "message": {"type": "string"}},
+        "description": "응답의 한 부분을 읽지 못한 이유. 읽었으면 null이다."
+      },
+      "EventInput": {
+        "type": "object",
+        "required": ["timestamp", "source_type", "source", "severity", "message"],
+        "properties": {
+          "id": {"type": "string", "format": "uuid", "description": "없으면 서버가 만든다."},
+          "timestamp": {"type": "string", "format": "date-time", "description": "30일 전부터 24시간 뒤까지"},
+          "source_type": {"type": "string"},
+          "source": {"type": "string"},
+          "severity": {"type": "integer", "minimum": 1, "maximum": 5},
+          "message": {"type": "string"},
+          "host": {"type": "string"},
+          "category": {"type": "string"},
+          "action": {"type": "string"},
+          "src_ip": {"type": "string", "description": "IPv4 또는 IPv6"},
+          "dst_ip": {"type": "string", "description": "IPv4 또는 IPv6"},
+          "username": {"type": "string"},
+          "process_name": {"type": "string"},
+          "event_code": {"type": "string"},
+          "tags": {"type": "array", "items": {"type": "string"}},
+          "attributes": {"type": "object", "description": "정규화하지 않은 값"}
+        },
+        "description": "모르는 필드는 `raw`에만 남는다."
+      },
+      "Event": {
+        "type": "object",
+        "required": ["id", "tenant_id", "timestamp", "ingested_at", "source_type", "source", "severity", "message", "attributes"],
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "tenant_id": {"type": "string"},
+          "timestamp": {"type": "string", "format": "date-time"},
+          "ingested_at": {"type": "string", "format": "date-time"},
+          "source_type": {"type": "string"},
+          "source": {"type": "string"},
+          "severity": {"type": "integer", "minimum": 1, "maximum": 5},
+          "message": {"type": "string"},
+          "host": {"type": "string"},
+          "category": {"type": "string"},
+          "action": {"type": "string"},
+          "src_ip": {"type": "string", "description": "IPv4 또는 IPv6"},
+          "dst_ip": {"type": "string", "description": "IPv4 또는 IPv6"},
+          "username": {"type": "string"},
+          "process_name": {"type": "string"},
+          "event_code": {"type": "string"},
+          "tags": {"type": "array", "items": {"type": "string"}},
+          "attributes": {"type": "object"},
+          "raw": {"type": "object", "description": "받은 원문. 상세 조회에만 있다."}
+        },
+        "description": "값이 없는 필드는 빠진다."
+      },
+      "SingleResult": {
+        "type": "object",
+        "required": ["id", "duplicate"],
+        "properties": {"id": {"type": "string", "format": "uuid"}, "duplicate": {"type": "boolean"}}
+      },
+      "BulkResult": {
+        "type": "object",
+        "required": ["accepted", "rejected", "duplicates", "errors"],
+        "properties": {
+          "accepted": {"type": "integer"},
+          "rejected": {"type": "integer"},
+          "duplicates": {"type": "integer", "description": "`accepted` 중 이미 저장돼 있던 수"},
+          "errors": {"type": "array", "items": {"$ref": "#/components/schemas/Rejection"}, "maxItems": 100}
+        }
+      },
+      "SearchRequest": {
+        "type": "object",
+        "required": ["from", "to"],
+        "properties": {
+          "query": {"type": "string", "description": "비우면 전체다."},
+          "from": {"type": "string", "format": "date-time", "description": "포함한다."},
+          "to": {"type": "string", "format": "date-time", "description": "포함하지 않는다. 기간은 30일까지다."},
+          "page_size": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 100},
+          "cursor": {"type": "string", "description": "앞 응답의 `next_cursor`. `query`, `from`, `to`는 처음 요청과 같아야 한다."}
+        }
+      },
+      "SearchResult": {
+        "type": "object",
+        "required": ["items", "total", "took_ms", "next_cursor", "histogram", "facets"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {"$ref": "#/components/schemas/Event"},
+                {
+                  "type": "object",
+                  "required": ["key", "count"],
+                  "properties": {"key": {"type": ["string", "integer", "null"]}, "count": {"type": "integer"}}
+                },
+                {"type": "object", "required": ["count"], "properties": {"count": {"type": "integer"}}}
+              ]
+            },
+            "description": "이벤트, `stats count by`의 그룹, `stats count`의 건수 중 하나"
+          },
+          "total": {"type": "integer"},
+          "took_ms": {"type": "integer"},
+          "next_cursor": {"type": ["string", "null"]},
+          "histogram": {"$ref": "#/components/schemas/Histogram"},
+          "facets": {
+            "type": "object",
+            "required": ["severity", "source_type", "action"],
+            "properties": {
+              "severity": {"type": "array", "items": {"$ref": "#/components/schemas/FacetValue"}},
+              "source_type": {"type": "array", "items": {"$ref": "#/components/schemas/FacetValue"}},
+              "action": {"type": "array", "items": {"$ref": "#/components/schemas/FacetValue"}}
+            }
+          }
+        }
+      },
+      "Histogram": {
+        "type": "object",
+        "required": ["interval_seconds", "buckets"],
+        "properties": {
+          "interval_seconds": {"type": "integer"},
+          "buckets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["start", "count"],
+              "properties": {"start": {"type": "string", "format": "date-time"}, "count": {"type": "integer"}}
+            }
+          }
+        }
+      },
+      "FacetValue": {
+        "type": "object",
+        "required": ["value", "count"],
+        "properties": {"value": {"type": ["string", "integer", "null"]}, "count": {"type": "integer"}}
+      },
+      "RuleInput": {
+        "type": "object",
+        "required": ["name", "enabled", "query", "window_seconds", "threshold", "severity", "cooldown_seconds", "schedule_seconds"],
+        "properties": {
+          "name": {"type": "string", "description": "1~200바이트"},
+          "description": {"type": "string", "description": "4,096바이트까지"},
+          "enabled": {"type": "boolean"},
+          "query": {"type": "string", "description": "검색식의 조건. `|` 뒤의 명령은 쓸 수 없다."},
+          "window_seconds": {"type": "integer", "minimum": 62, "maximum": 86400, "description": "`2 × (schedule_seconds + 30)` 이상"},
+          "threshold": {"type": "integer", "minimum": 1},
+          "group_by": {"type": "string", "description": "비우면 전체를 한 그룹으로 센다."},
+          "severity": {"type": "integer", "minimum": 1, "maximum": 5},
+          "cooldown_seconds": {"type": "integer", "minimum": 62, "maximum": 2592000, "description": "`window_seconds` 이상"},
+          "schedule_seconds": {"type": "integer", "minimum": 1, "maximum": 43170}
+        }
+      },
+      "Rule": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "enabled",
+          "query",
+          "window_seconds",
+          "threshold",
+          "group_by",
+          "severity",
+          "cooldown_seconds",
+          "schedule_seconds",
+          "created_at",
+          "updated_at",
+          "last_run"
+        ],
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "name": {"type": "string", "description": "1~200바이트"},
+          "description": {"type": "string", "description": "4,096바이트까지"},
+          "enabled": {"type": "boolean"},
+          "query": {"type": "string", "description": "검색식의 조건. `|` 뒤의 명령은 쓸 수 없다."},
+          "window_seconds": {"type": "integer", "minimum": 62, "maximum": 86400, "description": "`2 × (schedule_seconds + 30)` 이상"},
+          "threshold": {"type": "integer", "minimum": 1},
+          "group_by": {"type": "string", "description": "비우면 전체를 한 그룹으로 센다."},
+          "severity": {"type": "integer", "minimum": 1, "maximum": 5},
+          "cooldown_seconds": {"type": "integer", "minimum": 62, "maximum": 2592000, "description": "`window_seconds` 이상"},
+          "schedule_seconds": {"type": "integer", "minimum": 1, "maximum": 43170},
+          "created_at": {"type": "string", "format": "date-time"},
+          "updated_at": {"type": "string", "format": "date-time"},
+          "last_run": {
+            "type": ["object", "null"],
+            "required": ["started_at", "finished_at", "success", "error_code"],
+            "properties": {
+              "started_at": {"type": "string", "format": "date-time"},
+              "finished_at": {"type": "string", "format": "date-time"},
+              "success": {"type": "boolean"},
+              "error_code": {"type": "string", "description": "성공이면 빈 문자열"}
+            },
+            "description": "마지막으로 끝난 실행. 없으면 null이다."
+          }
+        }
+      },
+      "Evaluation": {
+        "type": "object",
+        "required": ["from", "to", "detections", "truncated"],
+        "properties": {
+          "from": {"type": "string", "format": "date-time"},
+          "to": {"type": "string", "format": "date-time"},
+          "detections": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["group_key", "event_count", "first_seen", "last_seen", "evidence_event_ids"],
+              "properties": {
+                "group_key": {"type": "string"},
+                "event_count": {"type": "integer"},
+                "first_seen": {"type": "string", "format": "date-time"},
+                "last_seen": {"type": "string", "format": "date-time"},
+                "evidence_event_ids": {"type": "array", "items": {"type": "string", "format": "uuid"}, "maxItems": 100}
+              }
+            }
+          },
+          "truncated": {"type": "boolean", "description": "임계치를 넘은 그룹이 1,000개보다 많아 나머지를 뺐다."}
+        }
+      },
+      "AlertStatus": {"type": "string", "enum": ["open", "investigating", "closed"]},
+      "Alert": {
+        "type": "object",
+        "required": [
+          "id",
+          "rule_id",
+          "rule_name",
+          "severity",
+          "status",
+          "group_key",
+          "title",
+          "summary",
+          "first_seen",
+          "last_seen",
+          "event_count",
+          "evidence_event_ids",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "rule_id": {"type": "string", "format": "uuid"},
+          "rule_name": {"type": "string"},
+          "severity": {"type": "integer", "minimum": 1, "maximum": 5},
+          "status": {"$ref": "#/components/schemas/AlertStatus"},
+          "group_key": {"type": "string", "description": "그룹의 이벤트를 다시 찾는 검색 조건"},
+          "title": {"type": "string"},
+          "summary": {"type": "string"},
+          "first_seen": {"type": "string", "format": "date-time"},
+          "last_seen": {"type": "string", "format": "date-time"},
+          "event_count": {"type": "integer"},
+          "evidence_event_ids": {"type": "array", "items": {"type": "string", "format": "uuid"}, "maxItems": 100},
+          "created_at": {"type": "string", "format": "date-time"},
+          "updated_at": {"type": "string", "format": "date-time"}
+        }
+      },
+      "AlertDetail": {
+        "allOf": [
+          {"$ref": "#/components/schemas/Alert"},
+          {
+            "type": "object",
+            "required": ["evidence"],
+            "properties": {
+              "evidence": {
+                "type": "object",
+                "required": ["events", "missing_event_ids", "error"],
+                "properties": {
+                  "events": {"type": ["array", "null"], "items": {"$ref": "#/components/schemas/Event"}},
+                  "missing_event_ids": {"type": ["array", "null"], "items": {"type": "string", "format": "uuid"}},
+                  "error": {"$ref": "#/components/schemas/PartError"}
+                }
+              }
+            }
+          }
+        ]
+      },
+      "Dashboard": {
+        "type": "object",
+        "required": ["from", "to", "events", "alerts"],
+        "properties": {
+          "from": {"type": "string", "format": "date-time"},
+          "to": {"type": "string", "format": "date-time"},
+          "events": {
+            "type": "object",
+            "required": ["error"],
+            "properties": {
+              "total": {"type": "integer"},
+              "histogram": {"$ref": "#/components/schemas/Histogram"},
+              "severity": {"type": "array", "items": {"$ref": "#/components/schemas/FacetValue"}},
+              "source_type": {"type": "array", "items": {"$ref": "#/components/schemas/FacetValue"}},
+              "src_ip": {"type": "array", "items": {"$ref": "#/components/schemas/FacetValue"}},
+              "username": {"type": "array", "items": {"$ref": "#/components/schemas/FacetValue"}},
+              "last_15m": {"type": "integer"},
+              "last_ingested_at": {"type": ["string", "null"], "format": "date-time"},
+              "error": {"$ref": "#/components/schemas/PartError"}
+            },
+            "description": "읽지 못했으면 `error`만 있다."
+          },
+          "alerts": {
+            "type": "object",
+            "required": ["error"],
+            "properties": {
+              "open": {"type": "integer"},
+              "severity": {"type": "array", "items": {"$ref": "#/components/schemas/FacetValue"}},
+              "recent": {"type": "array", "items": {"$ref": "#/components/schemas/Alert"}, "maxItems": 10},
+              "error": {"$ref": "#/components/schemas/PartError"}
+            },
+            "description": "읽지 못했으면 `error`만 있다."
+          }
+        }
+      },
+      "Health": {
+        "type": "object",
+        "required": ["status", "components", "summary"],
+        "properties": {
+          "status": {"type": "string", "enum": ["ok", "degraded"]},
+          "components": {
+            "type": "object",
+            "required": ["api", "clickhouse", "postgres"],
+            "properties": {
+              "api": {"type": "string", "enum": ["ok", "unavailable"]},
+              "clickhouse": {"type": "string", "enum": ["ok", "unavailable"]},
+              "postgres": {"type": "string", "enum": ["ok", "unavailable"]}
+            }
+          },
+          "summary": {
+            "type": "object",
+            "required": ["window_seconds", "ingest_failures", "slow_searches", "rule_runs", "rule_failures", "rule_delay_seconds"],
+            "properties": {
+              "window_seconds": {"type": "integer"},
+              "ingest_failures": {"type": "integer"},
+              "slow_searches": {"type": "integer"},
+              "rule_runs": {"type": ["integer", "null"]},
+              "rule_failures": {"type": ["integer", "null"]},
+              "rule_delay_seconds": {"type": ["number", "null"]}
+            }
+          }
+        }
+      }
+    }
+  }
+}

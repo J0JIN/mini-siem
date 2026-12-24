@@ -71,7 +71,7 @@ type metrics struct {
 	ingestFailures, slowSearches *recentCounter
 
 	rules shared[metastore.RuleStats]
-	// 아래는 New가 채우고 바꾸지 않는다.
+	// 아래는 routes가 채우고 바꾸지 않는다.
 	pools []namedPool
 	slots []namedSlots
 }
