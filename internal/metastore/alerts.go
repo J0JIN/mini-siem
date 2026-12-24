@@ -61,6 +61,8 @@ func (d Detection) validate(v *validator) {
 // recordDetections는 억제 구간 안의 Alert가 있으면 갱신하고, 없으면 새로 만든다. 구간은 Alert를 만든 시각부터
 // 규칙의 현재 cooldown이 지나기 전까지다. 구간 안의 Alert가 closed면 아무것도 하지 않는다.
 //
+// last_seen이 늦어지지 않고 건수만 줄었으면 새 이벤트 없이 오래된 이벤트가 평가 구간에서 빠진 것으로 보고 Alert를 그대로 둔다.
+//
 // 동시에 실행돼 같은 구간을 새로 만들려 하면 고유 제약에 걸린 쪽이 먼저 만든 Alert를 갱신한다.
 func (s *Store) recordDetections(ctx context.Context, tx pgx.Tx, rule Rule, detections []Detection) error {
 	batch := &pgx.Batch{}
@@ -84,7 +86,8 @@ func (s *Store) recordDetections(ctx context.Context, tx pgx.Tx, rule Rule, dete
 				event_count = excluded.event_count,
 				evidence_event_ids = excluded.evidence_event_ids,
 				updated_at = excluded.updated_at
-			WHERE alerts.status <> 'closed'`,
+			WHERE alerts.status <> 'closed'
+				AND (excluded.last_seen > alerts.last_seen OR excluded.event_count >= alerts.event_count)`,
 			pgx.NamedArgs{
 				"rule_id": parseID(rule.ID), "rule_name": rule.Name, "severity": rule.Severity, "cooldown": rule.CooldownSeconds,
 				"group_key": d.GroupKey, "title": d.Title, "summary": d.Summary, "first_seen": d.FirstSeen, "last_seen": d.LastSeen,
