@@ -144,7 +144,7 @@ npx playwright test qunit    # 화면 코드의 QUnit 테스트. 서버가 필�
 npx playwright test          # Compose가 떠 있을 때. 실제 화면까지 확인한다
 ```
 
-전체 테스트는 실행할 때마다 합성 이벤트 약 270건과 Alert 약 70건을 그 API의 DB에 넣고 지우지 않는다. 이벤트의 `source`는 `e2e-`로, Alert의 규칙 이름은 `e2e `로 시작한다. 만든 규칙은 지운다. 규칙이 Alert를 만드는 것까지 확인하므로 worker도 떠 있어야 한다. 건수를 비교하므로 테스트하는 동안 다른 곳에서 이벤트를 넣지 않는다. 다른 주소의 API는 `MINISIEM_URL`로 지정한다.
+전체 테스트는 실행할 때마다 합성 이벤트 약 270건과 Alert 약 70건을 그 API의 DB에 넣고 지우지 않는다. 이벤트의 `source`는 `e2e-`로, Alert의 규칙 이름은 `e2e `로 시작한다. 만든 규칙과 저장된 검색은 지운다. 규칙이 Alert를 만드는 것까지 확인하므로 worker도 떠 있어야 한다. 건수를 비교하므로 테스트하는 동안 다른 곳에서 이벤트를 넣지 않는다. 다른 주소의 API는 `MINISIEM_URL`로 지정한다.
 
 ## 이벤트 수집
 
@@ -336,6 +336,8 @@ go run ./cmd/collector -format windows-security -file "$HOME/security.xml" -stat
 - CSV는 쉼표로 구분해 연다. 세미콜론이나 탭으로 나누면 값 중간이 다른 칸이 되어 수식으로 실행될 수 있다.
 - Excel은 CSV를 열 때 긴 수나 앞의 0을 바꾸고 32,767자를 넘는 칸을 자른다. 값을 그대로 다루려면 JSON을 쓴다.
 
+"저장된 검색"을 펼치면 지금 입력한 검색식과 기간에 이름을 붙여 저장하고, 목록에서 골라 바로 실행하고, 지울 수 있다. API는 [저장된 검색](#저장된-검색)에 있다.
+
 아래는 화면이 쓰는 API다.
 
 `POST /api/v1/events/search`에 `Content-Type: application/json`으로 보낸다. 문법은 [검색 문법](docs/SEARCH_SYNTAX.md)에 있다. 아래 `from`과 `to`는 이벤트가 있는 기간으로 바꾼다. 그대로 보내면 0건일 수 있다.
@@ -378,6 +380,44 @@ curl -H 'Content-Type: application/json' http://127.0.0.1:8080/api/v1/events/sea
 | 503 | `search_failed` | DB 오류. 원인은 API 로그의 `event search failed`에서 `cause`로 확인한다 |
 
 본문 오류(408, 413, 415)와 405는 수집과 같다. 대표 쿼리의 실행 계획은 [검색 쿼리의 실행 계획](docs/SEARCH_PLANS.md)에 있다.
+
+### 저장된 검색
+
+검색식과 기간에 이름을 붙여 PostgreSQL에 저장한다. 사용자 인증이 없으므로 이 서버를 쓰는 모두가 같은 목록을 보고 지울 수 있다. 수정은 없다. 지우고 다시 저장한다.
+
+| 경로 | 기능 |
+|---|---|
+| `GET /api/v1/saved-searches` | 모두 이름순으로 `{"items":[...]}`에 담는다 |
+| `POST /api/v1/saved-searches` | 저장. 201 |
+| `DELETE /api/v1/saved-searches/{id}` | 삭제. 204 |
+
+```sh
+curl -H 'Content-Type: application/json' http://127.0.0.1:8080/api/v1/saved-searches -d '{
+  "name": "IP별 로그인 실패", "query": "category=authentication action=failure | stats count by src_ip", "range": "24h"}'
+# {"id":"...","name":"IP별 로그인 실패","query":"...","range":"24h","created_at":"2026-12-24T01:00:00Z"}
+```
+
+| 필드 | 설명 |
+|---|---|
+| `name` | 1~200바이트. 앞뒤 공백은 지운다. 대소문자가 다르면 다른 이름이다 |
+| `query` | 검색식. `\| stats`, `\| sort`, `\| limit`도 쓸 수 있다. 4,096바이트까지. 비우면 전체다 |
+| `range` | 필수. `15m`, `1h`, `4h`, `24h`, `7d`, `30d`는 실행할 때의 시각에서 센다. `custom`은 `from`과 `to`의 시각 그대로다 |
+| `from`, `to` | `custom`에서만 쓰고 이때는 필수다. 기준은 검색과 같다 |
+
+- 100개까지 저장한다. 동시에 저장하면 그 요청 수만큼 조금 넘을 수 있다.
+- 검색식은 저장할 때만 검증한다. 업그레이드로 문법이 바뀌어 틀리게 된 식도 목록에 보이고, 실행하면 검색식 오류가 나온다.
+- 이 경로의 `POST`와 `DELETE`는 다른 사이트의 화면이 보낸 요청을 `Sec-Fetch-Site`와 `Origin` 헤더로 가려 거부한다. 리버스 프록시를 두면 `Host`를 그대로 넘겨야 한다.
+
+| 상태 | `code` | 뜻 |
+|---|---|---|
+| 400 | `invalid_query`, `invalid_time`, `invalid_time_range` | 검색과 같다 |
+| 400 | `invalid_saved_search` | 이름이나 `range`가 틀렸다. `details.errors`에 필드마다 `field`와 `message`가 있다 |
+| 400 | `invalid_request`, `invalid_id` | 모르는 필드가 있거나 JSON 객체가 아니다. id가 UUID가 아니다 |
+| 403 | `cross_origin_request` | 다른 사이트에서 보낸 요청이다 |
+| 404 | `saved_search_not_found` | 그 id의 저장된 검색이 없다 |
+| 409 | `saved_search_exists` | 같은 이름이 있다. 있던 것은 바뀌지 않는다 |
+| 409 | `saved_search_limit` | 이미 100개다. 쓰지 않는 것을 지운다 |
+| 503 | `saved_search_store_failed` | PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다. 이때도 검색은 된다. 원인은 API 로그의 `saved search request failed`에서 `cause`로 확인한다 |
 
 ## 탐지 규칙
 

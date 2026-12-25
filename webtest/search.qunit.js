@@ -662,4 +662,204 @@ QUnit.module("search.js", function (hooks) {
 			assert.equal(files[0].name, FILE + "-partial.json");
 		});
 	});
+
+	QUnit.module("저장된 검색", function () {
+		const LIST = "GET /api/v1/saved-searches", SAVE = "POST /api/v1/saved-searches";
+		const DOWN = { code: "saved_search_store_failed", message: "처리하지 못했습니다.", details: {}, request_id: "r" };
+		const ONE = { id: "s1", name: HTML, query: "host=" + HTML + " | stats count", range: "24h", created_at: RANGE.from };
+
+		function take(name) {
+			const request = network.take();
+			if (request.name !== name) throw new Error(request.name + "이 왔음, 기대한 것은 " + name);
+			return request;
+		}
+
+		async function unfold(items) {
+			const toggled = new Promise(function (resolve) { $("#search-saved").one("toggle", resolve); });
+			$("#search-saved").prop("open", true);
+			await toggled;
+			if (items) await take(LIST).reply(200, { items: items });
+		}
+
+		async function begin(items) {
+			await (await start("source=x")).reply(200, result([event(1)]));
+			await unfold(items);
+		}
+
+		function save(name) {
+			$("#saved-name").val(name);
+			$("#saved-form").trigger("submit");
+		}
+
+		QUnit.test("펼칠 때 읽고, 값은 글자로만 넣고, 누르면 주소가 바뀌어 검색한다", async function (assert) {
+			await begin([{ ...ONE, id: "s0", name: "fixed", query: "", range: "custom", ...RANGE }, ONE]);
+			assert.equal($("#saved-status").text(), "2개");
+			assert.equal($("#saved-list a").last().text(), HTML);
+			assert.deepEqual($("#saved-list small").map(function () { return $(this).text(); }).get(),
+				[MiniSIEM.format.range(RANGE.from, RANGE.to) + " · 모든 이벤트", "최근 24시간 · " + ONE.query]);
+			assert.equal($("#app-root img").length, 0);
+
+			for (const [i, period] of [[1, { range: "24h" }], [0, RANGE]]) {
+				if (!$("#search-saved").prop("open")) await unfold([{ ...ONE, id: "s0", name: "fixed", query: "", range: "custom", ...RANGE }, ONE]);
+				const changed = hashChanged();
+				$("#saved-list a")[i].click();
+				await changed;
+				const query = i ? ONE.query : "";
+				assert.equal(location.hash, MiniSIEM.format.link("search", { q: query, ...period }));
+				const request = take("POST /api/v1/events/search");
+				assert.equal(request.body.query, query);
+				if (!i) assert.deepEqual([request.body.from, request.body.to], [RANGE.from, RANGE.to]);
+				assert.equal($("#search-range").val(), i ? "24h" : "custom");
+				assert.false($("#search-saved").prop("open"));
+				assert.equal(document.activeElement, $("#search-saved summary")[0]);
+				await request.reply(200, result([event(1)]));
+			}
+
+			// 지금 주소와 같은 것을 골라도 다시 찾는다.
+			await unfold([{ ...ONE, query: "", range: "custom", ...RANGE }]);
+			$("#saved-list a")[0].click();
+			await take("POST /api/v1/events/search").reply(200, result([event(1)]));
+		});
+
+		QUnit.test("입력한 검색식과 기간을 저장하고, 두 번 눌러도 한 번만 보낸다", async function (assert) {
+			await begin([]);
+			assert.equal($("#saved-status").text(), "저장된 검색이 없습니다.");
+			$("#search-q").val("host=(");
+			save("내 검색");
+			$("#saved-form").trigger("submit");
+			let request = take(SAVE);
+			assert.equal(network.count(), 0);
+			assert.deepEqual(request.body, { name: "내 검색", query: "host=(", range: "custom", ...RANGE });
+			await request.reply(400, { code: "invalid_query", message: "m", details: { position: 6, reason: HTML }, request_id: "r" });
+			assert.equal($("#saved-error p").text(), "6번째 글자: " + HTML);
+			assert.equal($("#saved-error mark").text(), "(");
+			assert.equal($("#search-q").attr("aria-invalid"), "true");
+			assert.equal($("#search-table tbody tr").length, 1, "검색 결과는 그대로다");
+
+			$("#search-q").val("host=a");
+			$("#search-range").val("7d").trigger("change");
+			$("#saved-form").trigger("submit");
+			request = take(SAVE);
+			assert.deepEqual(request.body, { name: "내 검색", query: "host=a", range: "7d" });
+			await request.reply(201, { ...ONE, name: "내 검색" });
+			assert.equal($("#search-q").attr("aria-invalid"), undefined);
+			assert.equal($("#saved-name").val(), "");
+			await take(LIST).reply(200, { items: [ONE] });
+			assert.equal($("#saved-status").text(), "'내 검색' 검색을 저장했습니다.");
+			assert.equal($("#saved-list li").length, 1);
+			assert.equal($("#saved-error").children().length, 0);
+		});
+
+		QUnit.test("읽을 수 없는 기간은 보내지 않는다", async function (assert) {
+			await begin([]);
+			$("#search-from").val("");
+			save("x");
+			assert.equal(network.count(), 0);
+			assert.equal($("#search-error strong").text(), "기간을 읽을 수 없음");
+		});
+
+		QUnit.test("같은 이름과 틀린 이름을 알리고 입력을 남긴다", async function (assert) {
+			await begin([ONE]);
+			save(HTML);
+			await take(SAVE).reply(409, { code: "saved_search_exists", message: "같은 이름이 있습니다.", details: {}, request_id: "r" });
+			assert.equal($("#saved-error strong").text(), "'" + HTML + "' 검색을 저장하지 못함");
+			assert.equal($("#saved-name").val(), HTML);
+			$("#saved-form").trigger("submit");
+			await take(SAVE).reply(400, { code: "invalid_saved_search", message: "m", details: { errors: [{ field: "name", message: "too long" }] }, request_id: "r" });
+			assert.equal($("#saved-error p").last().text(), "이름: too long");
+			assert.equal($("#saved-list li").length, 1);
+		});
+
+		QUnit.test("실패해도 검색은 된다", async function (assert) {
+			await begin();
+			await take(LIST).reply(503, DOWN);
+			assert.equal($("#saved-error strong").text(), "저장된 검색을 읽지 못함");
+			assert.equal($("#search-table tbody tr").length, 1);
+			submit("source=y");
+			await hashChanged();
+			await take("POST /api/v1/events/search").reply(200, result([event(1), event(2)]));
+			assert.equal($("#search-table tbody tr").length, 2);
+			button("다시 시도").trigger("focus").trigger("click");
+			assert.equal(document.activeElement.id, "saved-status");
+			await take(LIST).reply(200, { items: [ONE] });
+			assert.equal($("#saved-error").children().length, 0);
+
+			// 응답을 받지 못했으면 저장됐는지 목록으로 확인한다.
+			save("x");
+			await take(SAVE).reply(503, DOWN);
+			assert.equal($("#saved-error strong").text(), "'x' 검색이 저장됐는지 알 수 없음");
+			await take(LIST).reply(200, { items: [ONE] });
+			assert.equal($("#saved-error strong").length, 1);
+		});
+
+		QUnit.test("화면을 떠난 뒤의 저장 실패도 알리고, 목록을 읽는 요청은 취소한다", async function (assert) {
+			await begin([]);
+			save("x");
+			const request = take(SAVE);
+			await visit("#/blank");
+			assert.false(request.aborted);
+			await request.reply(409, { code: "saved_search_limit", message: "수를 넘었습니다.", details: { max: 100 }, request_id: "r" });
+			assert.true($("#app-reports").text().includes("'x' 검색을 저장하지 못함"));
+			$("#app-reports button").trigger("click");
+
+			await begin();
+			const list = take(LIST);
+			await visit("#/blank");
+			assert.true(list.aborted);
+		});
+
+		QUnit.test("삭제는 확인을 거치고, 실패하면 남고, 이미 지워졌으면 끝낸다", async function (assert) {
+			await begin([ONE]);
+			const ask = function () { $("#saved-list button").trigger("focus").trigger("click"); };
+			ask();
+			assert.true($("#saved-delete-dialog")[0].open);
+			assert.equal(document.activeElement.id, "saved-delete-cancel");
+			assert.equal($("#saved-delete-name").text(), "'" + HTML + "'");
+			$("#saved-delete-cancel").trigger("click");
+			assert.false($("#saved-delete-dialog")[0].open);
+			assert.equal(network.count(), 0);
+
+			ask();
+			$("#saved-delete-confirm").trigger("click");
+			await take("DELETE /api/v1/saved-searches/s1").reply(503, DOWN);
+			assert.equal($("#saved-delete-error strong").text(), "'" + HTML + "' 검색이 삭제됐는지 알 수 없음");
+			assert.equal($("#saved-list li").length, 1);
+			$("#saved-delete-confirm").trigger("click");
+			await take("DELETE /api/v1/saved-searches/s1").reply(404, { code: "saved_search_not_found", message: "없음", details: {}, request_id: "r" });
+			assert.false($("#saved-delete-dialog")[0].open);
+			assert.equal(document.activeElement.id, "saved-status");
+			await take(LIST).reply(200, { items: [] });
+			assert.equal($("#saved-status").text(), "'" + HTML + "' 검색을 삭제했습니다.");
+			assert.equal($("#saved-list li").length, 0);
+		});
+
+		QUnit.test("삭제를 묻는 중에 주소가 바뀌면 창을 닫는다", async function (assert) {
+			await begin([ONE]);
+			$("#saved-list button").trigger("click");
+			await (await start("source=other")).reply(200, result([event(1)]));
+			assert.false($("#saved-delete-dialog")[0].open);
+		});
+
+		QUnit.test("저장과 삭제는 내보내기를 멈추지 않고, 다른 검색을 열면 취소하고 알린다", async function (assert) {
+			await begin([ONE]);
+			$("#export-json").trigger("click");
+			const exporting = take("POST /api/v1/events/search");
+			save("x");
+			await take(SAVE).reply(201, ONE);
+			await take(LIST).reply(200, { items: [ONE] });
+			$("#saved-list button").trigger("click");
+			$("#saved-delete-confirm").trigger("click");
+			await take("DELETE /api/v1/saved-searches/s1").reply(204, "");
+			await take(LIST).reply(200, { items: [ONE] });
+			assert.false(exporting.aborted);
+			assert.false($("#export-cancel").prop("hidden"));
+
+			const changed = hashChanged();
+			$("#saved-list a")[0].click();
+			await changed;
+			assert.true(exporting.aborted);
+			assert.true($("#export-result").text().includes("받기를 취소했습니다"));
+			await take("POST /api/v1/events/search").reply(200, result([event(1)]));
+		});
+	});
 });

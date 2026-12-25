@@ -565,6 +565,37 @@ th {
 	overflow-wrap: anywhere;
 }
 
+#search-saved {
+	margin: 0.4rem 0;
+}
+
+#search-saved .filters {
+	margin-top: 0.35rem;
+}
+
+#saved-list li {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.75rem;
+	padding: 0.3rem 0;
+	border-top: 1px solid var(--border);
+}
+
+#saved-list div {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+#saved-list small {
+	display: block;
+	color: var(--muted);
+}
+
+#saved-list button {
+	flex: none;
+}
+
 .search-bar {
 	display: flex;
 	flex-wrap: wrap;
@@ -949,7 +980,7 @@ dialog::backdrop {
 	color: var(--muted);
 }
 
-#rule-delete-dialog {
+:is(#rule-delete-dialog, #saved-delete-dialog) {
 	width: min(28rem, calc(100vw - 2rem));
 	border: 1px solid var(--border);
 	background: var(--surface);

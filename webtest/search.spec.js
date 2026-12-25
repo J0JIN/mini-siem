@@ -379,3 +379,66 @@ test("검색식 오류는 위치를 보여 주고, 연결이 끊기면 다시 �
 	await expect(status(page)).toHaveText(/^이벤트 121건/);
 	await expect(error).toBeEmpty();
 });
+
+for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 800 }, mobile: { width: 375, height: 812 } })) {
+	test(`검색을 저장하고, 다시 열고, 지운다 (${name})`, async ({ page, request }) => {
+		await page.setViewportSize(viewport);
+		const title = `e2e ${randomUUID()} ${HTML}${"n".repeat(60)}`; // 끊을 곳이 없는 긴 이름
+		const query = `source=${source} | stats count by src_ip | sort count desc | limit 2`;
+		const panel = page.locator("#search-saved");
+		const link = panel.getByRole("link", { name: title });
+		const unfold = () => panel.locator("summary").press("Enter");
+		try {
+			await openSearch(page, query, { range: "4h" });
+			await unfold();
+			await panel.getByLabel("이름").fill(title);
+			await page.keyboard.press("Enter");
+			await expect(page.locator("#saved-status")).toHaveText(`'${title}' 검색을 저장했습니다.`);
+			await expect(panel.locator("li").filter({ hasText: title })).toContainText("최근 4시간 · " + query);
+			await expectNoSideScroll(page);
+
+			// 같은 이름은 덮어쓰지 않고, 틀린 식은 자리를 알린다.
+			await panel.getByLabel("이름").fill(title);
+			await page.keyboard.press("Enter");
+			await expect(page.locator("#saved-error")).toContainText("같은 이름의 저장된 검색이 있습니다");
+			await page.getByLabel("검색식").fill("host=(");
+			await panel.getByRole("button", { name: "지금 입력한 검색 저장" }).click();
+			await expect(page.locator("#saved-error mark")).toHaveText("(");
+			await expectNoSideScroll(page);
+
+			// 새로 연 화면에서 골라 실행한다. 새로고침과 뒤로 가기가 그대로 된다.
+			await openSearch(page, `source=${source}`);
+			await page.reload();
+			await unfold();
+			await link.click();
+			await expect(status(page)).toHaveText(/^이벤트 121건 · 그룹 2개/);
+			await expect(panel).not.toHaveAttribute("open");
+			await page.reload();
+			await expect(status(page)).toHaveText(/^이벤트 121건 · 그룹 2개/);
+			await expect(page.getByLabel("검색식")).toHaveValue(query);
+			await expect(page.getByLabel("기간")).toHaveValue("4h");
+			await page.goBack();
+			await expect(page.getByLabel("검색식")).toHaveValue(`source=${source}`);
+			await expect(status(page)).toHaveText(/^이벤트 121건 중/);
+
+			await unfold();
+			const remove = panel.getByRole("button", { name: `'${title}' 삭제` });
+			await remove.press("Enter");
+			const dialog = page.getByRole("dialog");
+			await expect(dialog).toContainText(title);
+			await expect(dialog.getByRole("button", { name: "취소" })).toBeFocused();
+			await expectNoSideScroll(page);
+			expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+			await page.keyboard.press("Escape");
+			await expect(remove).toBeFocused();
+			await remove.press("Enter");
+			await dialog.getByRole("button", { name: "삭제" }).click();
+			await expect(page.locator("#saved-status")).toHaveText(`'${title}' 검색을 삭제했습니다.`);
+			await expect(page.locator("#saved-status")).toBeFocused();
+			await expect(link).toHaveCount(0);
+		} finally {
+			const { items } = await (await request.get("/api/v1/saved-searches")).json();
+			for (const item of items.filter((item) => item.name === title)) await request.delete("/api/v1/saved-searches/" + item.id);
+		}
+	});
+}
