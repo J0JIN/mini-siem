@@ -13,6 +13,20 @@ source_type=auth severity>=3 "failed password"
 category=authentication AND action=failure
 ```
 
+하나라도 맞는 이벤트는 `OR`로, 맞지 않는 이벤트는 `NOT`으로 찾는다. 괄호로 묶을 수 있다.
+
+```search
+action=failure OR action=blocked
+NOT action=failure
+category=authentication (action=failure OR "accepted password") NOT src_ip=10.20.0.1
+```
+
+- `NOT`, `AND`(공백 포함), `OR` 순으로 먼저 묶인다. `a OR b c`는 `a OR (b c)`이고, `NOT a b`는 `(NOT a) b`다.
+- `NOT`은 조건에 맞는 이벤트를 뺀 나머지를 모두 찾는다. `NOT src_ip=10.20.0.1`에는 IP가 없는 이벤트도 나온다.
+- `AND`, `OR`, `NOT`은 소문자로 써도 같다.
+- 조건과 조건, 조건과 바깥 괄호 사이는 띄어 쓴다. `failed(ssh)`나 `(a)(b)`는 오류다.
+- 단어나 문구를 `OR`나 `NOT` 안에 쓰면 인덱스를 쓰지 못해 기간 안의 메시지를 모두 읽는다. 기간을 좁히거나 바깥에 다른 단어 조건을 함께 쓰면 빨라진다.
+
 | 연산자 | 쓰는 필드 |
 |---|---|
 | `=`, `!=` | 모든 필드 |
@@ -89,9 +103,11 @@ severity>=4 | sort timestamp desc | limit 50
 아래 식은 모두 `invalid_query` 오류이고, 응답의 `details`에 `position`(1부터 세는 문자 위치)과 `reason`이 있다.
 
 ```search-error
-action=failure OR action=blocked
-NOT action=failure
-(severity>=4)
+action=failure OR
+username= OR host=a
+(severity>=4
+()
+action=(failure OR blocked)
 user*
 src_ip=10.20.0.0/16
 unknown=1
@@ -107,4 +123,4 @@ message='failed password'
 | eval x=1
 ```
 
-검색식은 4,096바이트, 조건 50개까지다.
+검색식은 4,096바이트, 조건 50개, 괄호 32겹까지다.

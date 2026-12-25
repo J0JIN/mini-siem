@@ -295,3 +295,75 @@ func TestEvents(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+// OR와 NOT이 있어도 전체 건수, 히스토그램, 분포, 목록의 모든 페이지, 집계, 규칙의 평가가 같은 이벤트를 센다.
+// 다른 tenant와 조회 기간 밖의 이벤트는 어느 쪽에도 들어가지 않는다.
+func TestBooleanSearchAgrees(t *testing.T) {
+	store, conn, ctx := openStore(t)
+	base := time.Now().UTC().Truncate(time.Hour).Add(-time.Hour)
+	// host는 a, b, c가 20건씩, IP는 짝수 번째에만 있고, message의 Failed는 4건마다 하나다. 시각은 5건씩 같다.
+	clickhousetest.Exec(t, ctx, conn, fmt.Sprintf(`INSERT INTO events (id, tenant_id, timestamp, source_type, severity, host, src_ip, message)
+		SELECT toUUID('00000000-0000-4000-8000-' || leftPad(toString(number), 12, '0')), scope.1, fromUnixTimestamp64Milli(%d + intDiv(number, 5) * 1000 + scope.2),
+			'auth', 3, ['a', 'b', 'c'][number %% 3 + 1], if(number %% 2 = 0, toIPv6('10.0.0.8'), NULL), if(number %% 4 = 0, 'Login Failed', 'ok')
+		FROM numbers(60) ARRAY JOIN [('default', 0), ('other', 0), ('default', -60000), ('default', 60000)] AS scope`, base.UnixMilli()))
+	scope := search.Scope{TenantID: "default", From: base, To: base.Add(time.Minute)}
+	for query, want := range map[string]int{
+		"host=a OR host=b":                      40,
+		"NOT src_ip=10.0.0.8":                   30,
+		"host=a OR failed":                      30,
+		"NOT (host=a OR FAILED)":                30,
+		"failed (host=a OR host=b)":             10,
+		"host=a src_ip=10.0.0.8 OR NOT host!=b": 30,
+	} {
+		for _, order := range []string{"desc", "asc"} {
+			q := mustParse(t, query+" | sort timestamp "+order)
+			seen := map[string]bool{}
+			page := search.Page{Size: 7}
+			for {
+				res, err := store.Search(ctx, q, scope, page)
+				if err != nil {
+					t.Fatalf("%s: %v", query, err)
+				}
+				buckets := 0
+				for _, b := range res.Histogram.Buckets {
+					buckets += int(b.Count)
+				}
+				if res.Total != uint64(want) || buckets != want || len(res.Facets.SourceType) != 1 || res.Facets.SourceType[0].Count != uint64(want) {
+					t.Errorf("%s: 전체 %d, 히스토그램 %d, 분포 %+v, want %d", query, res.Total, buckets, res.Facets.SourceType, want)
+				}
+				for _, ev := range res.Events {
+					if seen[ev.ID] || ev.TenantID != "default" || ev.Timestamp.Before(scope.From) || !ev.Timestamp.Before(scope.To) {
+						t.Errorf("%s: 겹치거나 범위를 벗어난 이벤트 %+v", query, ev)
+					}
+					seen[ev.ID] = true
+				}
+				if res.Next == nil {
+					break
+				}
+				page.After = res.Next
+			}
+			if len(seen) != want {
+				t.Errorf("%s %s: 목록 %d건, want %d", query, order, len(seen), want)
+			}
+		}
+		groups, err := store.Search(ctx, mustParse(t, query+" | stats count by host"), scope, search.Page{Size: 10})
+		sum := 0
+		for _, g := range groups.Groups {
+			sum += int(g.Count)
+		}
+		if err != nil || sum != want {
+			t.Errorf("%s: 집계 %d, %v, want %d", query, sum, err, want)
+		}
+		sum = 0
+		for _, g := range match(t, ctx, store, query, "host", scope, 1, 10) {
+			sum += int(g.EventCount)
+		}
+		if whole := match(t, ctx, store, query, "", scope, 1, 10); sum != want || len(whole) != 1 || whole[0].EventCount != uint64(want) {
+			t.Errorf("%s: 그룹 %d, 전체 %+v, want %d", query, sum, whole, want)
+		}
+	}
+	// 그룹 값이 있어야 한다는 조건도 식 전체에 붙는다.
+	if got := match(t, ctx, store, "host=a OR host=b", "src_ip", scope, 1, 10); len(got) != 1 || got[0].EventCount != 20 {
+		t.Errorf("src_ip로 묶음 = %+v", got)
+	}
+}

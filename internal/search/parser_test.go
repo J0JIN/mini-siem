@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/netip"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -66,16 +67,85 @@ func TestParse(t *testing.T) {
 	}
 }
 
+// 괄호를 모두 쓴 것과 같은 AST가 되어 우선순위를 보인다.
+func TestParseBoolean(t *testing.T) {
+	a, b, c, d := text("a"), text("b"), text("c"), Condition{field("host"), OpEqual, "x y"}
+	or := func(alternatives ...[]Condition) Condition { return Condition{Op: OpOr, Value: alternatives} }
+	not := func(all ...Condition) Condition { return Condition{Op: OpNot, Value: all} }
+	type all = []Condition
+	for input, want := range map[string]all{
+		"a OR b":                           {or(all{a}, all{b})},
+		"a or b Or c":                      {or(all{a}, all{b}, all{c})},
+		"a OR b c":                         {or(all{a}, all{b, c})},
+		"a b OR c AND b":                   {or(all{a, b}, all{c, b})},
+		"(a OR b) c":                       {or(all{a}, all{b}), c},
+		"a (b OR c)":                       {a, or(all{b}, all{c})},
+		"(a) (b c)":                        {a, b, c}, // 묶은 단어도 text index를 쓴다.
+		"((a))":                            {a},
+		"NOT a b":                          {not(a), b},
+		"not a OR b":                       {or(all{not(a)}, all{b})},
+		"NOT (a b)":                        {not(a, b)},
+		"NOT (a OR b)":                     {not(or(all{a}, all{b}))},
+		"a AND NOT b":                      {a, not(b)},
+		"NOT NOT a":                        {a},
+		"NOT NOT NOT a":                    {not(a)},
+		"NOT (NOT a)":                      {not(not(a))},
+		`NOT(a)OR(b)AND(c)`:                {or(all{not(a)}, all{b, c})},
+		`(host="x y")or(NOT host = "x y")`: {or(all{d}, all{not(d)})},
+		`"OR" "(a" OR "NOT"`:               {or(all{text("OR"), text("(a")}, all{text("NOT")})},
+		strings.Repeat("(a) ", MaxDepth+1): slices.Repeat(all{a}, MaxDepth+1), // 나란한 괄호는 깊이가 아니다.
+		"( a OR b ) | stats count":         {or(all{a}, all{b})},
+		strings.Repeat("(", MaxDepth) + "a" + strings.Repeat(")", MaxDepth): {a},
+	} {
+		got, err := Parse(input)
+		if err != nil || !reflect.DeepEqual(got.Filter, want) {
+			t.Errorf("Parse(%q)\n got %+v, %v\nwant %+v", input, got.Filter, err, want)
+		}
+	}
+}
+
 func TestParseErrors(t *testing.T) {
 	for _, tc := range []struct {
 		input    string
 		position int
 		message  string
 	}{
-		{"a OR b", 3, "OR and NOT"},
-		{"로그인 not b", 5, "OR and NOT"},
-		{"!failed", 1, "NOT is not supported"},
-		{"(a b)", 1, "parentheses"},
+		{"!failed", 1, "use NOT"},
+		{"OR a", 1, "OR needs a condition on both sides"},
+		{"로그인 or", 5, "OR needs a condition on both sides"},
+		{"a OR | stats count", 3, "OR needs"},
+		{"a OR OR b", 6, "OR needs"},
+		{"a OR AND b", 6, "AND needs"},
+		{"a AND OR b", 7, "OR needs"},
+		{"(a OR) b", 4, "OR needs"},
+		{"(a AND) b", 4, "AND needs"},
+		{"NOT", 1, "NOT needs a condition after it"},
+		{"a NOT NOT", 7, "NOT needs"},
+		{"a (NOT ) b", 4, "NOT needs"},
+		{"NOT OR a", 5, "OR needs"},
+		{"로그인 (a OR (b)", 5, "no matching )"},
+		{"a (", 3, "no matching )"},
+		{"a) b", 2, "no matching ("},
+		{") a", 1, "no matching ("},
+		{"a OR )", 3, "OR needs"},
+		{"(a OR b)) c", 9, "no matching ("},
+		{"a ()", 3, "no condition inside"},
+		{"NOT ( )", 5, "no condition inside"},
+		{"count(host)", 6, "separated by a space; use double quotes"},
+		{"(a)(b)", 4, "separated by a space"},
+		{"(a)b", 4, "separated by a space"},
+		{`(a)"b"`, 4, "separated by a space"},
+		{"(severity=9)b", 11, "between 1 and 5"}, // 앞에 있는 오류를 알린다.
+		{"a or=x", 3, "unknown field"},
+		{"username= OR host=x", 11, "double quotes if the value"},
+		{"(username=) a", 11, "write a value here"},
+		{"host=(a OR b)", 6, "write a value here"},
+		{"(a | stats count)", 17, "write a value here"},
+		{"a | (stats count)", 5, "write a value here"},
+		{strings.Repeat("(", MaxDepth+1) + "a", MaxDepth + 1, "more than 32 levels"},
+		{strings.Repeat("(", MaxQueryBytes), MaxDepth + 1, "more than 32 levels"},
+		{strings.Repeat("NOT ", MaxQueryBytes/4), MaxQueryBytes - 3, "NOT needs"},
+		{strings.Repeat("(a OR b) ", MaxConditions/2) + "c", 9*MaxConditions/2 + 1, "conditions"},
 		{"action=fail*", 12, "wildcards"},
 		{"username=~root", 10, "wildcards"},
 		{"action='x'", 8, "straight double quotes"},
@@ -196,7 +266,7 @@ func TestParseFilter(t *testing.T) {
 		t.Errorf("ParseFilter = %+v, %v, want %+v", filter, err, want)
 	}
 	for query, position := range map[string]int{
-		"host=a | limit 5": 10, "| stats count": 3, "host=a |": 9, `한글 | sort host asc`: 6, "host=(": 6,
+		"host=a | limit 5": 10, "| stats count": 3, "host=a |": 9, `한글 | sort host asc`: 6, "host=(": 6, "a OR (b) | limit 5": 12,
 	} {
 		var syntax *SyntaxError
 		if _, err := ParseFilter(query); !errors.As(err, &syntax) || syntax.Position != position {
