@@ -9,8 +9,6 @@ import (
 	"math"
 	"net/http"
 	"os"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"minisiem/internal/bulk"
@@ -36,7 +34,15 @@ type collector struct {
 
 	state   state
 	file    *os.File // 읽는 중인 파일. 이름이 바뀌어도 끝까지 읽을 수 있게 열어 둔다.
+	opened  bool     // file을 새로 열어 아직 교체된 파일과 비교하지 않았다.
 	problem string   // 마지막으로 알린 파일 문제. 같은 문제를 매초 알리지 않는다.
+
+	unreadable map[string]int // 교체된 파일일 수 있지만 읽지 못한 횟수
+}
+
+// ownFiles는 collector가 만드는 파일이다.
+func (c *collector) ownFiles() []string {
+	return []string{c.statePath, c.statePath + tmpSuffix, c.statePath + lockSuffix}
 }
 
 // run은 ctx가 끝날 때까지 파일을 읽어 보낸다. 상태 파일을 쓸 수 없거나 API가 요청을 거부할 때만 오류로 끝난다.
@@ -50,7 +56,10 @@ func (c *collector) run(ctx context.Context, fromEnd bool) error {
 
 	c.state, err = loadState(c.statePath, c.path)
 	if errors.Is(err, os.ErrNotExist) {
-		c.state = newState(c.path)
+		c.state = newState(c.path, time.Now().UTC())
+		if info, err := os.Stat(c.path); err == nil {
+			c.state.ReadAt = unreadSince(info, c.state.ReadAt)
+		}
 		if fromEnd {
 			err = c.skipExisting()
 		}
@@ -102,6 +111,7 @@ func (c *collector) skipExisting() error {
 		return err
 	}
 	c.state.Offset, c.state.End, c.state.Skipping = size, size, last[0] != '\n'
+	c.state.EndSkipping = c.state.Skipping
 	c.state.Fingerprint, err = fingerprint(f, size)
 	return err
 }
@@ -113,13 +123,14 @@ func (c *collector) step(ctx context.Context) (bool, error) {
 			return false, err
 		}
 	}
+	started := time.Now().UTC()
 	next := c.state
 	resend := next.End > next.Offset
 	limit := int64(math.MaxInt64) - next.Offset
 	if resend {
 		limit = next.End - next.Offset
 	} else {
-		next.ReadAt, next.Text = time.Now().UTC().Truncate(time.Millisecond), c.text
+		next.ReadAt, next.Text = started, c.text
 	}
 	b, err := readBatch(c.file, next, limit, resend, c.logger)
 	if err != nil {
@@ -127,6 +138,7 @@ func (c *collector) step(ctx context.Context) (bool, error) {
 	}
 
 	var replacement *os.File
+	var read os.FileInfo
 	if b.end == next.Offset {
 		if replacement = c.replacement(); replacement != nil {
 			defer func() {
@@ -134,6 +146,9 @@ func (c *collector) step(ctx context.Context) (bool, error) {
 					replacement.Close()
 				}
 			}()
+			if read, err = c.file.Stat(); err != nil {
+				return false, err
+			}
 			// 새 파일에 내용이 있는 것을 본 뒤에 다시 읽어야 이전 파일에 마지막으로 쓴 줄을 놓치지 않는다.
 			// 이전 파일의 마지막 줄에는 더 붙지 않으므로 줄바꿈이 없어도 읽는다.
 			if b, err = readBatch(c.file, next, limit, true, c.logger); err != nil {
@@ -142,7 +157,7 @@ func (c *collector) step(ctx context.Context) (bool, error) {
 		}
 	}
 	if !resend {
-		next.End = b.end
+		next.End, next.EndSkipping = b.end, b.skipping
 		// 읽는 사이 파일이 잘렸으면 EOF다. 아래의 matches도 같은 이유로 실패한다.
 		if next.Fingerprint, err = fingerprint(c.file, b.end); err != nil && !errors.Is(err, io.EOF) {
 			return false, err
@@ -157,15 +172,34 @@ func (c *collector) step(ctx context.Context) (bool, error) {
 		c.closeFile()
 		return err == nil, err
 	}
+	if c.opened || b.end > next.Offset {
+		if moved, err := c.checkRotated(); moved || err != nil {
+			return moved, err
+		}
+		c.opened = false
+		if !resend {
+			c.state.ReadAt = started // 같은 파일을 다시 알리지 않는다.
+		}
+	}
 
 	if b.end == next.Offset {
 		if replacement == nil {
 			return false, nil
 		}
 		c.logger.Info("file replaced, reading the new file", "offset", next.Offset)
+		seen := c.warnMissed(read.ModTime(), replacement)
 		c.closeFile()
 		c.file = replacement
-		return c.save(ctx, newState(c.path)), nil
+		info, err := replacement.Stat()
+		if err != nil {
+			return false, err
+		}
+		// 이전 파일은 seen까지 읽었다. 이 뒤에 더 쓴 줄이 있으면 새 파일의 첫 batch에서 알린다.
+		since := unreadSince(info, started)
+		if seen.After(since) {
+			since = seen.UTC()
+		}
+		return c.save(ctx, newState(c.path, since)), nil
 	}
 	if len(b.offsets) > 0 {
 		if !resend && !c.save(ctx, next) {
@@ -175,9 +209,8 @@ func (c *collector) step(ctx context.Context) (bool, error) {
 			return false, err
 		}
 	}
-	return c.save(ctx, state{
-		File: next.File, ID: next.ID, Offset: b.end, End: b.end, Skipping: b.skipping, Fingerprint: next.Fingerprint,
-	}), nil
+	next.ReadAt = started
+	return c.save(ctx, next.confirmed()), nil
 }
 
 // replacement는 읽는 중인 파일 대신 같은 이름으로 생긴 파일을 연다. 내용이 없으면 이전 파일에 아직 쓰고 있을 수 있어 기다린다.
@@ -196,73 +229,6 @@ func (c *collector) replacement() *os.File {
 		return nil
 	}
 	return f
-}
-
-// locate는 상태에 맞는 파일을 찾아 연다. 이름이 바뀌었거나 복사된 뒤 잘렸으면 같은 폴더의 이전 파일을 먼저 읽는다.
-func (c *collector) locate(ctx context.Context) (bool, error) {
-	f, err := openFile(c.path)
-	if err == nil {
-		same, err := c.state.matches(f)
-		if same {
-			c.file = f
-			return true, nil
-		}
-		defer func() {
-			if c.file != f {
-				f.Close()
-			}
-		}()
-		if err != nil {
-			return false, err
-		}
-	}
-	if c.state.End > 0 {
-		if old := c.findRotated(); old != nil {
-			c.logger.Info("reading the rest of the rotated file", "file", old.Name(), "offset", c.state.Offset)
-			c.file = old
-			return true, nil
-		}
-	}
-	if err != nil {
-		return false, err
-	}
-	c.logger.Warn("file was truncated or replaced, lines after the offset may be lost",
-		"offset", c.state.Offset, "unconfirmed_bytes", c.state.End-c.state.Offset)
-	c.file = f
-	return c.save(ctx, newState(c.path)), nil
-}
-
-// findRotated는 app.log 옆의 app.log.1, app-2026-12-25.log 같은 파일에서 상태와 내용이 맞는 것을 찾는다.
-// 여러 개면 가장 큰 것을 고른다.
-func (c *collector) findRotated() *os.File {
-	dir, base := filepath.Split(c.path)
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
-	}
-	var found *os.File
-	var size int64
-	for _, entry := range entries {
-		if entry.Name() == base || !entry.Type().IsRegular() ||
-			!strings.HasPrefix(entry.Name(), strings.TrimSuffix(base, filepath.Ext(base))) {
-			continue
-		}
-		f, err := openFile(filepath.Join(dir, entry.Name()))
-		if err != nil {
-			continue
-		}
-		same, _ := c.state.matches(f)
-		info, err := f.Stat()
-		if !same || err != nil || info.Size() <= size {
-			f.Close()
-			continue
-		}
-		if found != nil {
-			found.Close()
-		}
-		found, size = f, info.Size()
-	}
-	return found
 }
 
 // save는 저장될 때까지 다시 시도한다. ctx가 먼저 끝나면 false이며, 상태 파일에는 이전 상태가 남는다.

@@ -43,7 +43,7 @@ func (o textOptions) line(at time.Time, message []byte) []byte {
 		Timestamp time.Time `json:"timestamp"`
 		textOptions
 		Message string `json:"message"`
-	}{at, o, string(message)})
+	}{at.Truncate(time.Millisecond), o, string(message)})
 	if err != nil {
 		panic(err) // 고정된 타입이라 실패하지 않는다.
 	}

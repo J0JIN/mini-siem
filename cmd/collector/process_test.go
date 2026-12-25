@@ -199,12 +199,44 @@ func TestCollectorDatabase(t *testing.T) {
 	check("꺼진 동안 이름 변경")
 	_ = child.Process.Kill()
 	_ = child.Wait()
+	if strings.Contains(logs.String(), "may be lost") {
+		t.Errorf("빠진 줄이 없는데 경고했다: %s", logs.String())
+	}
+
+	// 꺼져 있는 동안 두 번 바뀌면 가운데 파일은 읽지 않고 알린다. 실제 파일 시스템의 수정 시각을 쓴다.
+	add(path, 10)
+	if err := os.Rename(path, path+".4"); err != nil {
+		t.Fatal(err)
+	}
+	older, err := os.Stat(path + ".4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for { // 수정 시각의 눈금이 거친 파일 시스템에서는 같은 시각이 될 수 있다.
+		if err := os.WriteFile(path, []byte("line-missed\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if info, err := os.Stat(path); err != nil || info.ModTime().After(older.ModTime()) {
+			break
+		}
+	}
+	if err := os.Rename(path, path+".5"); err != nil {
+		t.Fatal(err)
+	}
+	add(path, 10)
+	child = start()
+	check("꺼진 동안 두 번 변경")
+	_ = child.Process.Kill()
+	_ = child.Wait()
+	if n := strings.Count(logs.String(), "may be lost"); n != 1 || !strings.Contains(logs.String(), `app.log.5"`) {
+		t.Errorf("가운데 파일 경고 %d번: %s", n, logs.String())
+	}
 
 	var total uint64
 	if err := conn.QueryRow(ctx, "SELECT sum(events) FROM events_per_minute").Scan(&total); err != nil || total != uint64(len(want)) {
 		t.Errorf("분 집계 %d건, %v, want %d", total, err, len(want))
 	}
-	if strings.Contains(logs.String(), "line-0") || strings.Contains(logs.String(), "may be lost") {
+	if strings.Contains(logs.String(), "line-0") {
 		t.Errorf("로그: %s", logs.String())
 	}
 	t.Logf("%d줄 저장, 중복과 빠짐 없음\n%s", len(want), logs.String())

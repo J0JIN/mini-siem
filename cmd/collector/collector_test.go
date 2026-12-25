@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -61,6 +62,7 @@ type fixture struct {
 	api         http.Handler
 	intercept   func(w http.ResponseWriter, r *http.Request) error // nil이면 api가 응답한다.
 	logs        bytes.Buffer
+	touched     int
 	mu          sync.Mutex // 단계와 요청이 아래 값과 store, intercept를 번갈아 쓴다.
 	keys        []string
 	bodies      []string
@@ -132,6 +134,31 @@ func (f *fixture) append(path, text string) {
 		err = errors.Join(err, file.Close())
 	}
 	f.must(err)
+	f.touch(path)
+}
+
+// write는 파일의 내용을 통째로 바꾼다.
+func (f *fixture) write(path, text string) {
+	f.t.Helper()
+	f.must(os.WriteFile(path, []byte(text), 0o600))
+	f.touch(path)
+}
+
+// touch는 수정 시각을 가짜 시계에 맞춘다. 같은 시각에 바꾼 파일도 순서대로 조금씩 늦다.
+func (f *fixture) touch(path string) {
+	f.t.Helper()
+	f.touched++
+	at := time.Now().Add(-time.Millisecond + time.Duration(f.touched)*time.Microsecond)
+	f.must(os.Chtimes(path, at, at))
+}
+
+// rotate는 app.log.1을 app.log.2로 밀고 app.log를 app.log.1로 바꾼다.
+func (f *fixture) rotate() {
+	f.t.Helper()
+	if err := os.Rename(f.path+".1", f.path+".2"); !errors.Is(err, os.ErrNotExist) {
+		f.must(err)
+	}
+	f.must(os.Rename(f.path, f.path+".1"))
 }
 
 func (f *fixture) must(err error) {
@@ -368,6 +395,22 @@ func TestRefusingAPI(t *testing.T) {
 	}
 }
 
+// skipBatch는 상태 파일의 offset을 end로 바꾼다.
+func (f *fixture) skipBatch() {
+	f.t.Helper()
+	data, err := os.ReadFile(f.statePath())
+	f.must(err)
+	var s map[string]any
+	f.must(json.Unmarshal(data, &s))
+	if s["offset"] == s["end"] {
+		f.t.Fatalf("보내는 중인 batch가 없다: %s", data)
+	}
+	s["offset"] = s["end"]
+	data, err = json.Marshal(s)
+	f.must(err)
+	f.must(os.WriteFile(f.statePath(), data, 0o600))
+}
+
 // README에 적은 대로 상태 파일의 offset을 end로 바꾸면 저장할 수 없는 batch만 건너뛴다.
 func TestSkipRefusedBatch(t *testing.T) {
 	inBubble(t, "건너뛰기", func(t *testing.T, f *fixture) {
@@ -381,13 +424,7 @@ func TestSkipRefusedBatch(t *testing.T) {
 		if err := stop(); !errors.Is(err, errRefused) {
 			t.Fatal(err)
 		}
-		data, err := os.ReadFile(f.statePath())
-		f.must(err)
-		end := len("저장할 수 없음\n")
-		if !strings.Contains(string(data), fmt.Sprintf(`"offset":0,"end":%d`, end)) {
-			t.Fatalf("%s", data)
-		}
-		f.must(os.WriteFile(f.statePath(), bytes.Replace(data, []byte(`"offset":0`), fmt.Appendf(nil, `"offset":%d`, end), 1), 0o600))
+		f.skipBatch()
 		f.intercept = nil
 		f.append(f.path, "다음\n")
 		f.during()
@@ -400,8 +437,11 @@ func (f *fixture) copyTruncate() {
 	f.t.Helper()
 	data, err := os.ReadFile(f.path)
 	f.must(err)
-	f.must(os.WriteFile(f.path+".1", data, 0o600))
-	f.must(os.Truncate(f.path, 0))
+	if err := os.Rename(f.path+".1", f.path+".2"); !errors.Is(err, os.ErrNotExist) {
+		f.must(err)
+	}
+	f.write(f.path+".1", string(data))
+	f.write(f.path, "")
 }
 
 func TestReplacedFile(t *testing.T) {
@@ -441,7 +481,7 @@ func TestReplacedFile(t *testing.T) {
 	})
 	inBubble(t, "잘린 뒤 더 커짐", func(t *testing.T, f *fixture) {
 		f.append(f.path, "하나\n")
-		f.during(func() { f.must(os.WriteFile(f.path, []byte("전보다 긴 내용\n둘\n"), 0o600)) })
+		f.during(func() { f.write(f.path, "전보다 긴 내용\n둘\n") })
 		f.want("하나", "전보다 긴 내용", "둘")
 		f.wantLog("may be lost", true)
 	})
@@ -449,7 +489,7 @@ func TestReplacedFile(t *testing.T) {
 		f.append(f.path, "하나\n")
 		f.intercept = func(w http.ResponseWriter, r *http.Request) error {
 			f.intercept = nil
-			f.must(os.WriteFile(f.path, []byte("새 내용\n"), 0o600))
+			f.write(f.path, "새 내용\n")
 			f.api.ServeHTTP(w, r)
 			return nil
 		}
@@ -584,7 +624,7 @@ func TestParseFlags(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{}, {"-file=a"}, {"-state=s"}, {"-file=a", "-state=a"}, {"-file=a.tmp", "-state=a"}, {"-file=a.lock", "-state=a"},
-		{"-file=a", "-state=s", "-url=127.0.0.1:8080"}, {"-file=a", "-state=s", "-severity=0"}, {"-file=a", "-state=s", "-severity=6"},
+		{"-file=a", "-state=s", "-url=127.0.0.1:8080"}, {"-file=a", "-state=s", "-url=http://user:secret@127.0.0.1"}, {"-file=a", "-state=s", "-severity=0"}, {"-file=a", "-state=s", "-severity=6"},
 		{"-file=a", "-state=s", "-source-type="}, {"-file=a", "-state=s", "-host=" + strings.Repeat("x", 1025)}, {"-file=a", "-state=s", "extra"},
 	} {
 		if _, _, err := parseFlags(args, io.Discard); err == nil {

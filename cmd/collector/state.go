@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 )
 
@@ -26,13 +28,22 @@ type state struct {
 	ID          string      `json:"id"` // 파일마다 새로 만든다. 위치와 합쳐 Idempotency-Key가 된다.
 	Offset      int64       `json:"offset"`
 	End         int64       `json:"end"`
-	Skipping    bool        `json:"skipping"` // Offset이 건너뛰는 중인 줄의 가운데다.
-	Fingerprint string      `json:"fingerprint"`
-	ReadAt      time.Time   `json:"read_at"`
+	Skipping    bool        `json:"skipping"`     // Offset이 건너뛰는 중인 줄의 가운데다.
+	EndSkipping bool        `json:"end_skipping"` // End가 건너뛰는 중인 줄의 가운데다.
+	Fingerprint string      `json:"fingerprint"`  // [0, End)의 지문
+	ReadAt      time.Time   `json:"read_at"`      // 이 뒤에 바뀐 교체 파일에는 읽지 않은 줄이 있을 수 있다.
 	Text        textOptions `json:"text"`
 }
 
-func newState(file string) state { return state{File: file, ID: rand.Text()} }
+func newState(file string, readAt time.Time) state {
+	return state{File: file, ID: rand.Text(), ReadAt: readAt}
+}
+
+// confirmed는 End까지 확인된 상태다.
+func (s state) confirmed() state {
+	s.Offset, s.Skipping = s.End, s.EndSkipping
+	return s
+}
 
 // loadState는 상태 파일을 읽는다. 없으면 os.ErrNotExist다. 내용이 이상하면 처음부터 다시 읽는 대신 오류를 반환한다.
 func loadState(statePath, file string) (state, error) {
@@ -46,10 +57,13 @@ func loadState(statePath, file string) (state, error) {
 	}
 	switch {
 	case s.ID == "" || s.Offset < 0 || s.End < s.Offset || (s.End > 0) != (s.Fingerprint != ""),
-		s.End > s.Offset && (s.ReadAt.IsZero() || s.Text == textOptions{}):
+		s.ReadAt.IsZero(), s.End > s.Offset && s.Text == textOptions{}:
 		return state{}, errors.New("상태 파일이 손상됐습니다")
-	case s.File != file:
+	case fold(s.File) != fold(file):
 		return state{}, errors.New("상태 파일이 다른 로그 파일의 것입니다")
+	}
+	if s.Offset == s.End {
+		s = s.confirmed() // 사용자가 offset을 end로 바꿔 batch를 건너뛰었을 수 있다.
 	}
 	return s, nil
 }
@@ -103,6 +117,23 @@ func (s state) matches(f *os.File) (bool, error) {
 		return false, nil
 	}
 	return got == s.Fingerprint, err
+}
+
+// startsWith는 f가 앞에서부터 size바이트까지 part와 같은지 지문으로 확인한다.
+func startsWith(f, part *os.File, size int64) (bool, error) {
+	want, err := fingerprint(part, size)
+	if err != nil {
+		return false, err
+	}
+	return state{End: size, Fingerprint: want}.matches(f)
+}
+
+// fold는 Windows에서 대소문자만 다른 경로를 같게 만든다.
+func fold(path string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(path)
+	}
+	return path
 }
 
 // openFile은 일반 파일만 연다. FIFO는 여는 것만으로 멈출 수 있다.

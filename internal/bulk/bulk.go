@@ -20,6 +20,8 @@ const (
 	// DefaultRetryAfter는 응답을 받지 못했을 때 다시 보내기까지 기다리는 시간이다.
 	// DB가 아직 저장 중일 수 있어 API가 503에 주는 값과 같게 둔다.
 	DefaultRetryAfter = 5 * time.Second
+	// 다른 서버가 Retry-After에 0이나 아주 큰 값을 줘도 쉬지 않고 보내거나 멈춰 있지 않게 한다.
+	minRetryAfter, maxRetryAfter = 1, 3600 // 초
 	// API는 본문을 5초 안에 받고 10초 안에 응답한다.
 	requestTimeout = 20 * time.Second
 )
@@ -67,6 +69,10 @@ func URL(base string) (string, error) {
 	if err != nil || target.Scheme != "http" && target.Scheme != "https" || target.Host == "" {
 		return "", errors.New("-url은 http:// 또는 https:// 주소여야 합니다")
 	}
+	// 연결 오류의 내용에 주소가 들어가므로 비밀이 있을 수 있는 부분은 받지 않는다.
+	if target.User != nil || strings.ContainsAny(base, "?#") {
+		return "", errors.New("-url에 계정, 쿼리, #을 넣을 수 없습니다")
+	}
 	return strings.TrimRight(base, "/") + "/api/v1/events/bulk", nil
 }
 
@@ -101,7 +107,7 @@ func Post(client *http.Client, url, key string, body []byte) (Reply, error) {
 	}
 	rep.Status, rep.RetryAfter = resp.StatusCode, DefaultRetryAfter
 	if sec, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && sec >= 0 {
-		rep.RetryAfter = time.Duration(sec) * time.Second
+		rep.RetryAfter = time.Duration(min(max(sec, minRetryAfter), maxRetryAfter)) * time.Second
 	}
 	return rep, nil
 }

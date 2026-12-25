@@ -75,7 +75,7 @@ func parseFlags(args []string, output io.Writer) (c *collector, fromEnd bool, er
 		return nil, false, err
 	}
 	// 상태를 저장하면서 로그 파일을 덮어쓰면 안 된다.
-	if slices.Contains([]string{c.statePath, c.statePath + tmpSuffix, c.statePath + lockSuffix}, c.path) {
+	if slices.ContainsFunc(c.ownFiles(), func(own string) bool { return fold(own) == fold(c.path) }) {
 		return nil, false, errors.New("-state는 -file과 다른 파일이어야 합니다")
 	}
 	if c.text.Source == "" {
