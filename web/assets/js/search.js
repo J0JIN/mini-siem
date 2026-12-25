@@ -180,7 +180,11 @@
 		$("#export-cancel").on("click", function () { stopExport("받기를 취소했습니다. 파일을 만들지 않았습니다."); });
 
 		// 펼칠 때마다 읽는다. 다른 브라우저에서 저장한 것이 보이고, 쓰지 않으면 요청도 없다.
-		$saved.on("toggle", function () { if (this.open) readSaved(); });
+		$saved.on("toggle", function () {
+			if (!this.open) return;
+			$savedError.empty();
+			readSaved();
+		});
 		$("#saved-form").on("submit", function (event) { event.preventDefault(); saveSearch($(this)); });
 		$("#saved-delete-cancel").on("click", function () { $savedDialog[0].close(); });
 		$("#saved-delete-confirm").on("click", removeSaved);
@@ -380,7 +384,7 @@
 		const here = $form[0].isConnected; // 화면을 떠났어도 저장은 계속된다.
 		if (!failed) {
 			if (!here) return;
-			$form[0].reset();
+			if ($("#saved-name").val() === name) $form[0].reset(); // 기다리는 동안 다음 이름을 입력했을 수 있다.
 			readSaved("'" + saved.name + "' 검색을 저장했습니다.");
 			return;
 		}

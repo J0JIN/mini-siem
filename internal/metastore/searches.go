@@ -68,12 +68,14 @@ func (s *Store) CreateSavedSearch(ctx context.Context, spec SearchSpec) (SavedSe
 		RETURNING `+searchColumns, spec.Name, spec.Query, spec.Range, spec.From, spec.To, MaxSavedSearches)
 	saved, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[SavedSearch])
 	if errors.Is(err, pgx.ErrNoRows) {
-		var taken bool
-		err = s.pool.QueryRow(ctx, "SELECT EXISTS (SELECT FROM saved_searches WHERE name = $1)", spec.Name).Scan(&taken)
+		// 그사이 같은 이름이 지워졌을 수 있다. 지금도 가득 찼고 그 이름이 없을 때만 상한이다.
+		var full bool
+		err = s.pool.QueryRow(ctx, "SELECT count(*) >= $2 AND count(*) FILTER (WHERE name = $1) = 0 FROM saved_searches",
+			spec.Name, MaxSavedSearches).Scan(&full)
 		if err == nil {
-			err = ErrSearchLimit
-			if taken {
-				err = ErrNameTaken
+			err = ErrNameTaken
+			if full {
+				err = ErrSearchLimit
 			}
 		}
 	}

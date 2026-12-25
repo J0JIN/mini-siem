@@ -792,6 +792,29 @@ QUnit.module("search.js", function (hooks) {
 			assert.equal($("#saved-error strong").length, 1);
 		});
 
+		QUnit.test("다시 펼치면 앞의 읽기 오류를 지운다", async function (assert) {
+			await begin();
+			await take(LIST).reply(503, DOWN);
+			for (const status of [503, 200]) {
+				$("#search-saved").prop("open", false);
+				await new Promise(function (resolve) { $("#search-saved").one("toggle", resolve); });
+				await unfold();
+				assert.equal($("#saved-error").children().length, 0);
+				await take(LIST).reply(status, status === 200 ? { items: [ONE] } : DOWN);
+				assert.equal($("#saved-error").children().length, status === 200 ? 0 : 1);
+			}
+		});
+
+		QUnit.test("저장을 기다리는 동안 새로 입력한 이름은 남긴다", async function (assert) {
+			await begin([]);
+			save("first");
+			$("#saved-name").val("second");
+			await take(SAVE).reply(201, { ...ONE, name: "first" });
+			await take(LIST).reply(200, { items: [ONE] });
+			assert.equal($("#saved-name").val(), "second");
+			assert.equal($("#saved-status").text(), "'first' 검색을 저장했습니다.");
+		});
+
 		QUnit.test("화면을 떠난 뒤의 저장 실패도 알리고, 목록을 읽는 요청은 취소한다", async function (assert) {
 			await begin([]);
 			save("x");

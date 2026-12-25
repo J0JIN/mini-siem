@@ -124,3 +124,15 @@ func TestSavedSearchConcurrency(t *testing.T) {
 	_, err = s.CreateSavedSearch(ctx, SearchSpec{Name: "n1", Range: "1h"})
 	expectErr(t, "상한에서 같은 이름", err, ErrNameTaken)
 }
+
+// 넣지 못한 뒤 확인하기 전에 그 이름이 지워져도 자리가 있으면 상한이라고 하지 않는다.
+// 그 틈은 만들 수 없어, 넣지 않고 넘어가는 트리거로 같은 상태를 만든다.
+func TestSavedSearchNameDeletedMeanwhile(t *testing.T) {
+	s, ctx := openStore(t)
+	if _, err := s.pool.Exec(ctx, `CREATE FUNCTION skip() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END';
+		CREATE TRIGGER skip BEFORE INSERT ON saved_searches FOR EACH ROW EXECUTE FUNCTION skip()`); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.CreateSavedSearch(ctx, SearchSpec{Name: "a", Range: "1h"})
+	expectErr(t, "자리가 있음", err, ErrNameTaken)
+}

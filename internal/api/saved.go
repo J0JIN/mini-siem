@@ -91,6 +91,11 @@ func (h *saver) create(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
+		// 검색할 수 없는 연도도 거부한다. JSON에 쓸 수 없는 연도가 하나라도 저장되면 목록 전체를 응답하지 못한다.
+		if _, err := search.CompileFilter(nil, scope); err != nil {
+			writeRangeError(w, r)
+			return
+		}
 		spec.From, spec.To = &scope.From, &scope.To
 	} else if req.From != "" || req.To != "" {
 		writeInvalidSavedSearch(w, r, event.ValidationError{{Field: "range", Message: "must be custom when from or to is given"}})

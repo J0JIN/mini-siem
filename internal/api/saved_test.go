@@ -101,12 +101,36 @@ func TestSavedSearchAPI(t *testing.T) {
 		{"끝 시각 없음", with(fields{"to": nil}), 400, `"details":{"field":"to"}`},
 		{"뒤집힌 기간", with(fields{"to": "2026-12-23T00:00:00Z"}), 400, `"code":"invalid_time_range"`},
 		{"30일 초과", with(fields{"to": "2027-01-23T00:00:00.124Z"}), 400, `"code":"invalid_time_range"`},
+		// UTC로 바꾸면 JSON에 쓸 수 없는 연도가 된다. 저장되면 모두의 목록을 읽을 수 없다.
+		{"UTC로 10000년", with(fields{"from": "9999-12-31T23:00:00-05:00", "to": "9999-12-31T23:30:00-05:00"}), 400, `"code":"invalid_time_range"`},
+		{"UTC로 기원전", with(fields{"from": "0000-01-01T00:00:00+09:00", "to": "0000-01-01T01:00:00+09:00"}), 400, `"code":"invalid_time_range"`},
+		{"0001년", with(fields{"from": "0001-01-01T00:00:00Z", "to": "0001-01-01T01:00:00Z"}), 400, `"code":"invalid_time_range"`},
+		{"1900년 전", with(fields{"from": "1899-12-31T23:59:59.999Z", "to": "1900-01-01T01:00:00Z"}), 400, `"code":"invalid_time_range"`},
+		{"2299년 뒤", with(fields{"from": "2299-12-31T23:00:00Z", "to": "2300-01-01T00:00:00Z"}), 400, `"code":"invalid_time_range"`},
 		{"모르는 필드", savedBody(fields{"name": "x", "secret-value": 1}), 400, `"code":"invalid_request"`},
 		{"타입", savedBody(fields{"name": 1}), 400, `"code":"invalid_request"`},
 		{"큰 본문", savedBody(fields{"query": strings.Repeat("q", maxJSONBody)}), 413, `"code":"body_too_large"`},
 	} {
 		expect(tt.name, callSaved(env, "POST", "", tt.body), tt.status, tt.want)
 	}
+	if got := list(); len(got) != len(saved) {
+		t.Errorf("거부한 뒤의 목록 = %+v", got)
+	}
+	// 검색할 수 있는 양쪽 끝은 저장되고 다시 읽힌다.
+	for name, change := range map[string]fields{
+		"1900": {"from": "1900-01-01T00:00:00Z", "to": "1900-01-01T01:00:00Z"}, "2299": {"from": "2299-12-31T23:00:00Z", "to": "2299-12-31T23:59:59.999Z"},
+	} {
+		change["name"] = name
+		rec := callSaved(env, "POST", "", with(change))
+		expect(name, rec, 201, fmt.Sprintf(`"from":"%s","to":"%s"`, change["from"], change["to"]))
+		var created savedSearchResponse
+		_ = json.Unmarshal(rec.Body.Bytes(), &created)
+		if got := list(); len(got) != len(saved)+1 {
+			t.Errorf("%s: 목록 = %+v", name, got)
+		}
+		expect(name+" 삭제", callSaved(env, "DELETE", "/"+created.ID, ""), 204, "")
+	}
+
 	// 다른 사이트의 화면이 사전 요청 없이 보낼 수 있는 형식은 모두 거부하고, 사전 요청은 허용하지 않는다.
 	for _, contentType := range []string{"text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x", ""} {
 		expect("Content-Type "+contentType, do(env, newRequest("saved-searches", contentType, strings.NewReader(savedBody(fields{"name": "x"})))), 415, "unsupported_media_type")
