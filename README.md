@@ -222,6 +222,108 @@ go run ./cmd/generator -count 100000 -batch 10000 -range 24h -rate 5000
 - Ctrl+C를 누르면 보낸 요청의 응답만 기다린 뒤 결과를 출력한다. 한 번 더 누르면 바로 끝난다.
 - 종료 코드는 `count`건이 모두 저장된 것을 확인했을 때만 0이다. 옵션이 잘못되면 2, 나머지는 1이다. `go run`은 0이 아니면 항상 1로 끝난다.
 
+### 로그 파일 수집
+
+`cmd/collector`는 로그 파일 하나에 붙는 줄을 1초마다 읽어 bulk API로 보낸다. Ctrl+C를 누를 때까지 계속 돈다. Compose에는 들어 있지 않아 Go로 실행한다.
+
+> [!WARNING]
+> 줄 전체가 그대로 저장되고 인증 없이 검색된다. 개인정보, 비밀번호, 토큰이 든 로그에는 쓰지 않는다. collector는 가리지 않는다.
+
+```sh
+go run ./cmd/collector -file app.log -state app.state.json -source-type application -source my-app
+```
+
+| 옵션 | 기본값 | 설명 |
+|---|---|---|
+| `-file` | 필수 | 읽을 파일. 아직 없으면 생길 때까지 기다린다 |
+| `-state` | 필수 | 읽은 위치를 남길 파일. 지우면 처음부터 다시 읽어 중복 저장된다. 옆에 `.lock`, `.tmp` 파일도 만든다 |
+| `-from-end` | 꺼짐 | 상태 파일이 없을 때 이미 있는 내용을 건너뛴다. 기본은 처음부터 읽는다 |
+| `-format` | `text` | 줄의 형식. `linux-auth`와 `windows-security`는 [인증 로그](#인증-로그)를 해석한다 |
+| `-url` | `http://127.0.0.1:8080` | API 주소. 계정이나 쿼리는 넣을 수 없다 |
+| `-source-type`, `-source`, `-host`, `-severity` | `application`, 파일 이름, 없음, 1 | 일반 텍스트 줄에만 넣는 값. `-source`는 해석한 인증 이벤트에도 넣는다 |
+
+- JSON 객체인 줄은 그대로 보내므로 [수집 API의 형식](#이벤트-수집)이어야 한다. 나머지는 일반 텍스트로 보고 줄을 `message`에, **읽은 시각**을 `timestamp`에 넣는다. 오래된 로그를 처음부터 읽으면 모두 지금 일어난 일이 되어 탐지 규칙에 걸릴 수 있다. 같은 묶음의 줄은 시각이 같아 검색에서 순서가 섞인다.
+- 빈 줄은 건너뛰고, 줄바꿈이 없는 마지막 줄은 줄바꿈이 올 때까지 기다린다. 256KiB를 넘는 줄과 API가 거부한 줄은 위치와 이유를 로그에 남기고 넘어간다. 로그에 줄의 내용은 남기지 않는다.
+- 텍스트 줄은 JSON으로 감싼 크기가 256KiB를 넘거나, 이 PC의 시계가 API보다 24시간 넘게 빠르면 거부된다. UTF-8이 아닌 글자는 텍스트 줄에서는 `U+FFFD`로 바꾸고, JSON 줄은 그대로 보내 거부된다. UTF-16 파일은 읽지 못한다.
+- 저장이 확인된 위치만 상태 파일에 남긴다. 보내다 꺼져도 다음에 같은 이벤트로 다시 보내므로 중복 저장되지 않는다. [재시도](#재시도)의 드문 예외는 같다. Windows에서는 정전으로 상태 파일이 이전 내용으로 돌아가면 중복될 수 있다. 상태 파일이 손상됐거나 다른 collector가 쓰고 있으면 시작하지 않는다.
+- 연결 오류, 408, 429, 5xx는 끝없이 다시 보낸다. 다시 보내도 소용없는 응답(404, 422 등)이면 위치를 남기고 종료 코드 1로 끝난다. 원인을 고치고 다시 실행하면 이어서 보낸다. 고칠 수 없으면 collector를 끝낸 뒤 상태 파일의 `offset`을 `end` 값으로 바꿔 그 묶음(최대 10,000줄)을 건너뛴다. 같은 묶음에서 5xx가 끝없이 이어질 때도 같다.
+
+파일이 바뀌면(이름을 바꾸고 새 파일을 만들거나, 복사한 뒤 자르는 `copytruncate`) 이전 파일의 남은 줄을 읽고 새 파일을 처음부터 읽는다. 꺼져 있던 동안 바뀌었으면 같은 폴더에서 이전 파일을 이름과 내용으로 찾는다. `app.log`이면 `app.log`로 시작하는 이름(`app.log.1`, `app.log.old`)과 `app` 뒤에 `.`, `-`, `_`와 숫자가 오는 이름(`app-20261225.log`), 확장자가 없는 `syslog`면 `syslog.1`, `syslog-20261225` 같은 이름이 대상이다. 읽지 못한 줄이 있을 수 있으면 `may be lost` 경고를 남긴다. `was not read` 경고에 나온 파일은 자동으로 읽지 않으므로 직접 확인한다.
+
+- **경고가 나오는 경우:** 이전 파일을 찾지 못했거나 1분쯤 다시 시도해도 읽지 못했다. 내용이 맞는 파일이 여럿이라 그중 하나만 골라 읽었다. 꺼져 있거나 밀린 동안 두 번 이상 바뀌어 가운데 파일을 읽지 않았다. 확인한 줄이 하나도 없는 상태로 꺼진 동안 바뀌었다. 새 파일이 잠겨 30초쯤 다시 여는 사이에 이전 파일이 지워져(압축 등) 나머지를 읽지 못했다.
+- **같은 머리말로 시작하는 로그:** 머리말까지만 읽은 상태로 꺼져 있거나 API 응답과 상태 저장을 기다리는 동안 바뀌면, 새 파일을 읽던 파일로 보고 머리말 뒤부터 읽는다. 이전 파일의 나머지와 새 파일의 머리말은 읽지 않고 경고만 한다.
+- **빠지지 않았는데 나올 수 있는 경우:** 읽는 중이거나 이미 다 읽은 파일을 `app.log.1`, `app.log.bak` 같은 이름으로 복사해 두었다. 이름이 위의 규칙에 맞는 다른 로그(`app-2.log`)가 있다. 압축한 뒤 원본의 수정 시각을 압축본에 남기지 않는 도구를 쓴다(logrotate와 gzip은 남긴다).
+- **경고 없이 빠질 수 있는 경우:** 가운데 파일의 수정 시각이 앞 파일과 거의 같거나 더 이르다. 가운데 파일이 지워졌거나, 다른 폴더로 옮겨졌거나, 이름이 위의 규칙과 다르다. 머리말까지만 읽은 뒤 요청을 재시도하지 않고 3초 안에 같은 머리말로 시작하는 파일로 바뀐다(재시도가 있었으면 확인한다). 새 파일에 내용이 생긴 뒤 다른 프로세스가 이전 파일에 더 쓴다. `copytruncate`가 복사하고 자르는 사이에 쓴다. 잘린 파일이 전과 같은 내용으로 다시 커진다. 파일 서버의 시계가 이 PC와 다르다.
+- **중복될 수 있는 경우:** 파일이 있는데 열 수 없으면(백신이나 백업이 잠갔을 때) 30초쯤 다시 연 뒤 옆에서 이전 파일을 찾는다. 그보다 오래 잠겨 있고 옆에 복사본이 있으면 복사본을 이전 파일로 읽고, 잠금이 풀린 파일을 처음부터 다시 보낸다. 이때 `may be stored twice` 경고를 남긴다. 파일이 잠시 없어졌다가(다른 이름으로 옮겼다가) 돌아오고 옆에 복사본이 있어도 전체가 중복되며, 이때는 경고가 없다.
+- 편집기로 저장하면 새 파일로 보아 처음부터 다시 읽을 수 있다.
+
+#### 인증 로그
+
+`-format`을 지정하면 인증 줄을 `source_type=auth`, `category=authentication`인 이벤트로 바꾼다. 줄에 있는 시각, `host`, `username`, `src_ip`, `process_name`을 채우고 원래 줄은 `message`에 남긴다. 성공은 `action=success`(심각도 1), 실패는 `action=failure`(심각도 3)라 기본 규칙 "반복 로그인 실패"가 그대로 센다.
+
+```sh
+go run ./cmd/collector -format linux-auth -file /var/log/auth.log -state auth.state.json -source web-1
+go run ./cmd/collector -format windows-security -file "$HOME/security.xml" -state security.state.json -source pc-1
+```
+
+해석하지 못했거나 아래에서 세지 않는 줄은 버리지 않고 일반 텍스트로 보낸다. 이때 시각은 읽은 시각이다. JSON 줄도 일반 텍스트로 보낸다.
+
+**`linux-auth`**는 rsyslog가 쓰는 `Dec 25 13:00:01 host sshd[1]: ...`와 RFC 3339 시각의 줄을 읽는다. 비밀번호를 한 번 틀리면 여러 줄이 남으므로 한 종류만 센다.
+
+| 프로그램 | 세는 줄 | 세지 않는 줄 |
+|---|---|---|
+| sshd | `Accepted ...`, `Failed password ...`, `error: PAM: ... for ... from ...`(keyboard-interactive) | `pam_unix(sshd:auth)`, `Failed publickey`, `Failed none`, `Failed keyboard-interactive/pam`, `Invalid user`, `Connection closed by ...` |
+| su | `(to root) alice on ...`, `FAILED SU ...`, `+`나 `-`로 시작하는 줄. `username`은 바꿀 대상이다 | `pam_unix(su:auth)`, `Successful su for ...`, `FAILED su for ...` |
+| sudo | 실행한 명령(성공), `N incorrect password attempts`(실패 N건) | `pam_unix(sudo:auth)`, `NOT in sudoers`, `a password is required` |
+| 그 밖 | `pam_unix(...:auth): authentication failure`(1건), `PAM N more authentication failures`(N건) | 다른 PAM 모듈과 프로그램의 줄 |
+
+- 공개 키 거부는 가진 키를 차례로 내보는 정상 로그인에서도 남아 세지 않는다. 비밀번호를 시도하지 않고 끊은 접속도 세지 않는다.
+- `message repeated N times: [ ... ]`는 N건으로 보낸다. 줄 하나는 최대 100건이며, 넘으면 `repeated line counted only up to the limit` 경고를 남긴다.
+- 연도가 없는 시각은 읽은 시각에서 가장 가까운 지난 시각으로 본다. 24시간까지는 앞선 시계로 보아 미래도 받는다. 시간대는 collector를 실행한 PC의 것이므로 로그를 쓴 장비와 다르면 RFC 3339 시각을 쓴다. 30일보다 오래된 줄은 거부되고 위치와 이유가 로그에 남는다.
+
+**`windows-security`**는 한 줄에 이벤트 하나인 XML을 읽는다. 4624는 성공, 4625는 실패다. 4634, 4647, 4648, 4740, 4768, 4771, 4776은 `event_code`와 필드만 채우고 `action`은 비워 둔다. 한 번의 실패가 4625와 4776처럼 함께 남기 때문이다. 관리자 PowerShell에 다음을 붙여 넣으면 그때부터 생긴 이벤트를 5초마다 파일에 붙인다.
+
+```powershell
+& {
+  $ErrorActionPreference = 'Stop'
+  $out = "$HOME\security.xml"
+  $ids = (4624, 4625, 4634, 4647, 4648, 4740, 4768, 4771, 4776 | ForEach-Object { "EventID=$_" }) -join ' or '
+  $last = (Get-WinEvent -LogName Security -MaxEvents 1).RecordId
+  while ($true) {
+    try {
+      Get-WinEvent -LogName Security -FilterXPath "*[System[($ids) and EventRecordID>$last]]" -Oldest |
+        ForEach-Object { $last = $_.RecordId; $_.ToXml() -replace '[\r\n]+', ' ' } |
+        Out-File -Append $out -Encoding utf8
+    } catch {
+      if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw }
+    }
+    Start-Sleep 5
+  }
+}
+```
+
+권한이 없거나 파일이 잠깐 잠긴 것 같은 오류가 나면 보여 주고 끝나므로 다시 붙여 넣는다. 꺼져 있던 동안의 이벤트는 모으지 않는다. 보안 로그를 지우면 번호가 처음으로 돌아갈 수 있으므로 다시 시작한다. `wevtutil qe Security /f:xml`의 출력은 이벤트 사이에 줄바꿈이 없고 UTF-8이 아닐 수 있어 읽지 못한다.
+
+기본 규칙은 `src_ip`로 묶으므로 IP가 없는 실패를 세지 않는다. 필요하면 [규칙](#탐지-규칙)을 더 만든다.
+
+| 세지 않는 실패 | `query` | `group_by` |
+|---|---|---|
+| Windows NTLM 로그온처럼 `IpAddress`가 `-`인 4625 | `category=authentication action=failure event_code=4625 src_ip=""` | `attributes.workstation`이나 `username` |
+| Linux의 su, sudo, 콘솔 로그인 | `category=authentication action=failure event_code="" src_ip=""` | `username` |
+| IP 대신 호스트 이름만 남은 줄 | `category=authentication action=failure attributes.src_host!=""` | `attributes.src_host` |
+| 도메인 컨트롤러에만 남은 실패: Kerberos의 틀린 비밀번호 | `category=authentication event_code=4771` | `src_ip` |
+| 도메인 컨트롤러에만 남은 실패: Kerberos의 없는 계정 등 | `category=authentication event_code=4768 attributes.status!=0x0` | `src_ip` |
+| 도메인 컨트롤러에만 남은 실패: NTLM | `category=authentication event_code=4776 attributes.status!=0x0` | `attributes.workstation`이나 `username` |
+
+4768과 4776은 성공도 같은 번호라 `status`로 고른다. `attributes.workstation`은 접속한 쪽이 보낸 이름이라 바꿀 수 있다.
+
+그 밖의 한계:
+
+- **세지 못하는 실패:** 공개 키 전용 서버의 접속 시도, PAM이 안내 문구를 함께 낸 keyboard-interactive, sudo에서 틀린 뒤 맞게 입력했거나 권한이 없는 사용자가 틀린 비밀번호, 옛 syslogd의 `last message repeated N times`. sudo-rs는 실패 횟수를 남기지 않아 비밀번호 실패를 모두 세지 못한다.
+- **잘못 셀 수 있는 것:** sshd, su, sudo가 아닌 프로그램이 여러 PAM 모듈을 쓰면 다음 모듈로 성공해도 `pam_unix`의 실패를 센다. 4624에는 서비스의 로그온도 있다(`attributes.logon_type`으로 구분한다). `logger -t sshd`로 만든 줄은 구분할 수 없다.
+- **자르는 값:** 1,024바이트를 넘는 필드. 이벤트가 256KiB를 넘거나 4KiB보다 긴 반복 줄이면 `message`도 자른다.
+- **이전 버전으로 되돌리기:** 먼저 상태 파일의 `offset`과 `end`가 같은지 확인한다. 다르면 남은 묶음을 일반 텍스트로 다시 보내 중복된다.
+
 ## 이벤트 검색
 
 브라우저에서 `http://127.0.0.1:8080/#/search`를 연다. 검색식과 기간은 주소에 남아 새로고침, 뒤로 가기, 링크 공유에 쓸 수 있다. 시각은 브라우저의 시간대로 보인다. 이벤트의 시각을 누르면 상세가 열리고, 상세나 분포의 값을 누르면 검색 조건에 더해진다. "최근 1시간" 같은 기간은 이때도 현재를 기준으로 다시 잡는다.
