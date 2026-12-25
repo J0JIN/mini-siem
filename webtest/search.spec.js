@@ -1,4 +1,5 @@
 const { randomUUID } = require("node:crypto");
+const { readFile } = require("node:fs/promises");
 const { test, expect } = require("@playwright/test");
 
 // 실제 API와 DB에 합성 이벤트를 넣는다. source가 실행마다 달라 다른 데이터가 있어도 결과가 같다.
@@ -252,6 +253,78 @@ test("키보드만으로 검색, 상세, 히스토그램, 페이지 이동을 �
 	await expect(status(page)).toHaveText(/중 101~121번째/);
 	await expect(status(page)).toBeFocused();
 });
+
+// RFC 4180을 읽는다. 모든 칸이 따옴표 안에 있다.
+function parseCSV(text) {
+	const rows = [[]];
+	for (const [, value, end] of text.matchAll(/"((?:[^"]|"")*)"(,|\r\n)/g)) {
+		rows.at(-1).push(value.replaceAll('""', '"'));
+		if (end !== ",") rows.push([]);
+	}
+	return rows.slice(0, -1);
+}
+
+for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 800 }, mobile: { width: 375, height: 812 } })) {
+	test(`받은 파일은 API의 결과와 같다 (${name})`, async ({ page, request }) => {
+		await page.setViewportSize(viewport);
+		// 수식이 될 값과 여러 줄인 값
+		const formula = event({ message: `\t=HYPERLINK("http://example.invalid","가,나")\r\n끝`, username: "-1", host: "+x" });
+		const only = "export-" + randomUUID();
+		const lines = [formula, event({ message: "plain", attributes: { n: "BIG" } })].map((ev) => JSON.stringify({ ...ev, source: only }).replace('"BIG"', BIG));
+		const sent = await request.post("/api/v1/events/bulk", { headers: { "Content-Type": "application/x-ndjson" }, data: lines.join("\n") });
+		expect(await sent.json()).toMatchObject({ accepted: 2, rejected: 0 });
+		const query = `source=${source} OR source=${only}`;
+		await openSearch(page, query);
+		await expect(status(page)).toHaveText(/^이벤트 123건/);
+		await expectNoSideScroll(page);
+
+		// 페이지를 작게 만들어 커서로 잇게 한다.
+		const pages = [];
+		await page.route("**/events/search", (route) => {
+			const body = route.request().postDataJSON();
+			pages.push(body);
+			return route.continue({ postData: JSON.stringify({ ...body, page_size: 50 }) });
+		});
+		const save = async (kind) => {
+			const waiting = page.waitForEvent("download");
+			await page.getByRole("button", { name: kind + " 받기" }).press("Enter");
+			const download = await waiting;
+			await expect(page.locator("#export-result")).toHaveText("이벤트 123건을 모두 저장했습니다.");
+			await expect(page.locator("#export-result")).toBeFocused();
+			await expectNoSideScroll(page);
+			expect(download.suggestedFilename()).toMatch(new RegExp(`^minisiem-\\d{8}T\\d{6}-\\d{8}T\\d{6}\\.${kind.toLowerCase()}$`));
+			return readFile(await download.path(), "utf8");
+		};
+		const json = await save("JSON");
+		expect(pages).toHaveLength(3);
+		const { from, to } = pages[0];
+		const response = await (await request.post("/api/v1/events/search", { data: { query, from, to, page_size: 1000 } })).text();
+		// 원문까지 같아야 큰 수가 바뀌지 않은 것이다.
+		expect(json.replaceAll(/,\n(?=\{)/g, ",")).toBe(response.slice(response.indexOf("["), response.indexOf(',"total":')) + "\n");
+		expect(json).toContain(`"n":${BIG}`);
+
+		const csv = await save("CSV");
+		expect(csv.startsWith("\ufeff")).toBe(true);
+		const [header, ...rows] = parseCSV(csv.slice(1));
+		const { items } = JSON.parse(response);
+		expect(rows).toHaveLength(items.length);
+		for (const [i, item] of items.entries()) {
+			const got = Object.fromEntries(header.map((field, j) => [field, rows[i][j]]));
+			for (const field of header) {
+				let want = item[field] ?? "";
+				if (field === "tags" && want) want = JSON.stringify(want);
+				if (field === "attributes") {
+					expect(JSON.parse(got[field])).toEqual(want);
+					continue;
+				}
+				// 수식이 될 값에만 작은따옴표가 붙는다.
+				if (item.source === only && item.username && ["message", "username", "host"].includes(field)) want = "'" + want;
+				expect(got[field], field).toBe(String(want));
+			}
+		}
+		expect(csv).toContain(`{""n"":${BIG}}`);
+	});
+}
 
 test("직접 지정한 기간은 다음 페이지와 새로고침에서 그대로다", async ({ page }) => {
 	const sent = [];

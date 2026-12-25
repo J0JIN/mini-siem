@@ -19,7 +19,7 @@ window.MiniSIEM = { views: {} };
 		503: "서버가 처리하지 못함",
 	};
 
-	// 화면이 받는 오류는 title, message, status, code, details, requestId, unsure를 항상 갖는다. body는 응답의 원래 JSON이다.
+	// 화면이 받는 오류는 title, message, status, code, details, requestId, unsure를 항상 갖는다. body는 응답의 원래 JSON이다. 429에는 retryAfter도 있다.
 	function toError(xhr, reason) {
 		const body = xhr.responseJSON || {};
 		const error = {
@@ -41,8 +41,8 @@ window.MiniSIEM = { views: {} };
 		} else if (!error.message) {
 			error.message = "API의 응답을 해석하지 못했습니다. 주소와 API 로그를 확인하세요.";
 		} else if (xhr.status === 429) {
-			const seconds = Number(xhr.getResponseHeader("Retry-After")) || 1;
-			error.message = "처리 중인 요청이 많습니다. " + seconds + "초 뒤에 다시 시도하세요.";
+			error.retryAfter = Number(xhr.getResponseHeader("Retry-After")) || 1; // 초
+			error.message = "처리 중인 요청이 많습니다. " + error.retryAfter + "초 뒤에 다시 시도하세요.";
 		}
 		return error;
 	}
@@ -96,6 +96,9 @@ window.MiniSIEM = { views: {} };
 		summary: summary,
 
 		search: function (body, signal) { return request("POST", "/events/search", { body: body, signal: signal }); },
+
+		// 검색 응답을 { data, text }로 돌려준다. text는 아래와 같은 이유로 쓰는 원문이다.
+		searchText: function (body, signal) { return send("POST", "/events/search", { body: body, signal: signal }); },
 
 		// 이벤트의 응답 원문을 돌려준다. JSON.parse를 거치면 2^53을 넘는 수와 이름이 겹치는 키가 달라진다.
 		// timestamp가 없으면 보관 기간 전체에서 찾으므로 항상 넘긴다.

@@ -1,5 +1,5 @@
 QUnit.module("format.js", function () {
-	const { condition, addCondition, groupQuery, splitQuery, prettyJSON, jsonMembers, time, clip, link } = MiniSIEM.format;
+	const { condition, addCondition, groupQuery, splitQuery, prettyJSON, jsonMembers, jsonItems, csvRow, time, clip, link } = MiniSIEM.format;
 
 	QUnit.test.each("값에서 조건을 만든다", [
 		["source_type", "auth", "source_type=auth"],
@@ -107,6 +107,25 @@ QUnit.module("format.js", function () {
 		assert.deepEqual(jsonMembers(raw), [["n", "9007199254740993"], ["f", "1.0"], ["n", "2"], ["s", '"a\\"{,\\\\"'],
 			["e", "{}"], ["l", "[]"], ["o", '{"x":[1,{"y":null}]}']]);
 		assert.deepEqual(jsonMembers("{}"), []);
+	});
+
+	QUnit.test("배열 원문을 값마다 나눈다", function (assert) {
+		assert.deepEqual(jsonItems('[{"a":[1,{"b":"],"}],"n":9007199254740993,"n":1.0}, 2 ,"x,y",[],{}]'),
+			['{"a":[1,{"b":"],"}],"n":9007199254740993,"n":1.0}', "2", '"x,y"', "[]", "{}"]);
+		assert.deepEqual(jsonItems("[]"), []);
+	});
+
+	QUnit.test.each("CSV의 칸", [
+		["a", '"a"'], [3, '"3"'], ["", '""'], [null, '""'], [undefined, '""'],
+		['a,"b"\r\n;c', '"a,""b""\r\n;c"'],
+		// 수식으로 읽힐 값
+		["=1+1", `"'=1+1"`], ["+1", `"'+1"`], ["-1", `"'-1"`], ["@SUM(A1)", `"'@SUM(A1)"`], ['="x"', `"'=""x"""`],
+		[" =1", `"' =1"`], ["\t=1", `"'\t=1"`], ["\r\n=1", `"'\r\n=1"`], ["\u00a0\ufeff\u200b\u0000=1", `"'\u00a0\ufeff\u200b\u0000=1"`], ["＝1", `"'＝1"`],
+		// 수식이 아닌 값은 바꾸지 않는다.
+		["a=1", '"a=1"'], ["  a", '"  a"'], ["'=1", `"'=1"`], ['{"a":"=1"}', '"{""a"":""=1""}"'], ["2001:db8::1", '"2001:db8::1"'],
+	], function (assert, [value, want]) {
+		assert.equal(csvRow([value]), want + "\r\n");
+		assert.equal(csvRow(["x", value]), '"x",' + want + "\r\n");
 	});
 
 	QUnit.test("이벤트의 최대 크기인 문자열도 처리한다", function (assert) {

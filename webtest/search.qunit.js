@@ -349,4 +349,291 @@ QUnit.module("search.js", function (hooks) {
 		assert.true($("#search-error").text().includes("시각 오류"));
 		assert.true($("#time-range").text().includes(HTML));
 	});
+
+	QUnit.module("내보내기", function (hooks) {
+		const { createObjectURL } = URL;
+		const { click } = HTMLAnchorElement.prototype;
+		let files;
+		hooks.beforeEach(function () {
+			files = [];
+			URL.createObjectURL = function (blob) { files.push({ blob: blob }); return "blob:test"; };
+			HTMLAnchorElement.prototype.click = function () { files.at(-1).name = this.download; };
+		});
+		hooks.afterEach(function () {
+			URL.createObjectURL = createObjectURL;
+			HTMLAnchorElement.prototype.click = click;
+		});
+
+		const HEADER = "timestamp,ingested_at,id,tenant_id,source_type,source,host,severity,category,action,message,src_ip,dst_ip,username,process_name,event_code,tags,attributes"
+			.split(",").map(function (name) { return '"' + name + '"'; }).join(",") + "\r\n";
+		const FILE = "minisiem-20261224T000000-20261224T000200";
+
+		async function begin(query, kind, items, fields) {
+			await (await start(query)).reply(200, result(items || [event(1)], fields));
+			$("#export-" + kind).trigger("click");
+			return network.take();
+		}
+		// Blob.text는 BOM을 버린다.
+		async function text(file) { return new TextDecoder("utf-8", { ignoreBOM: true }).decode(await file.blob.arrayBuffer()); }
+		function message() { return $("#export-result").text(); }
+		async function next() {
+			while (!network.count()) await new Promise(function (resolve) { setTimeout(resolve, 20); });
+			return network.take();
+		}
+
+		QUnit.test("JSON은 페이지를 이어도 원문과 같다", async function (assert) {
+			const one = '{"id":"1","attributes":{"n":9007199254740993,"f":1.0,"n":2,"s":"],[\\"\\u0000"}}', two = '{"id":"2","attributes":{}}';
+			const page = function (items, cursor) { return '{"items":[' + items + '],"total":3,"took_ms":1,"next_cursor":' + JSON.stringify(cursor) + ',"histogram":{},"facets":{}}'; };
+			const first = await begin("source=x", "json", null, { total: 3, next_cursor: "화면" });
+			assert.deepEqual(first.body, { query: "source=x", ...RANGE, page_size: 1000 }, "처음부터 읽는다");
+			assert.true($("#export-csv").prop("disabled") && $("#export-json").prop("disabled"));
+			assert.equal(document.activeElement.id, "export-cancel");
+			await first.reply(200, page(one + "," + two, "c1"));
+			assert.equal($("#export-progress").text(), "2 / 3건");
+			const second = network.take();
+			assert.deepEqual(second.body, { query: "source=x", ...RANGE, page_size: 1000, cursor: "c1" });
+			assert.equal(files.length, 0);
+			await second.reply(200, page(one, null));
+			assert.equal(await text(files[0]), "[" + one + "," + two + ",\n" + one + "]\n");
+			assert.equal(files[0].name, FILE + ".json");
+			assert.equal(message(), "이벤트 3건을 모두 저장했습니다.");
+			assert.equal(document.activeElement.id, "export-result");
+			assert.false($("#export-csv").prop("disabled"));
+			assert.true($("#export-cancel").prop("hidden"));
+		});
+
+		QUnit.test("CSV는 머리글과 BOM이 한 번이고, 수식을 막고, attributes의 수를 바꾸지 않는다", async function (assert) {
+			const first = await begin("", "csv");
+			const body = result([event(1, { message: "=1", tags: ["a", "b,c"], attributes: { n: "BIG" } })], { total: 2, next_cursor: "c1" });
+			await first.reply(200, JSON.stringify(body).replace('"BIG"', "9007199254740993"));
+			await network.take().reply(200, result([event(2, { host: 'a"b\n' })], { total: 2 }));
+			const row = function (i, host, message, tags, attributes) {
+				return `"2026-12-24T00:01:00.12Z","2026-12-24T00:01:01Z","${event(i).id}","default","auth","sshd","${host}","3","","","${message}","","","","","","${tags}","${attributes}"\r\n`;
+			};
+			assert.equal(await text(files[0]), "\ufeff" + HEADER + row(1, "", "'=1", '[""a"",""b,c""]', '{""n"":9007199254740993}') + row(2, 'a""b\n', "m2", "", "{}"));
+			assert.equal(files[0].name, FILE + ".csv");
+			assert.equal(message(), "이벤트 2건을 모두 저장했습니다.");
+		});
+
+		QUnit.test("받는 동안 이벤트가 들어와 빠졌으면 경고하고, 파일 이름으로도 알린다", async function (assert) {
+			await (await begin("", "json", null, { total: 2 })).reply(200, result([event(1)], { total: 2, next_cursor: "c1" }));
+			await network.take().reply(200, result([event(2)], { total: 5 }));
+			assert.equal(message(), "이벤트 5건 중 2건을 저장했습니다. 받는 동안 들어온 이벤트가 빠졌습니다. " +
+				"이벤트가 계속 들어오는 기간이면 다시 받아도 빠지니, 기간을 직접 지정해 끝 시각을 몇 분 앞으로 잡으세요.");
+			assert.equal($("#export-result .state-warning").length, 1);
+			assert.equal(files[0].name, FILE + "-partial.json");
+		});
+
+		QUnit.test.each("집계와 이어 읽을 수 없는 목록은 받은 만큼과 잘렸는지를 알린다", {
+			"그룹 전체": ["| stats count by src_ip", [{ key: "::1", count: 2 }, { key: null, count: 1 }], 3, "그룹 2개를 저장했습니다.", ""],
+			"그룹 limit": ["| stats count by host | limit 1", [{ key: "a", count: 2 }], 3, "그룹 1개를 저장했습니다. 1개까지만 받아 그룹이 더 있을 수 있습니다. 더 있는지는 API가 알려 주지 않습니다.", ""],
+			"그룹 1,000개": ["| stats count by host", Array(1000).fill({ key: "a", count: 1 }), 1000, "그룹 1,000개를 저장했습니다. 1,000개까지만 받아 그룹이 더 있을 수 있습니다. 더 있는지는 API가 알려 주지 않습니다.", ""],
+			"건수 하나": ["| stats count", [{ count: 7 }], 7, "집계 결과를 저장했습니다.", ""],
+			"limit": ["x | limit 1", [event(1)], 5, "이벤트 5건 중 검색식의 limit에 따라 앞 1건을 저장했습니다.", ""],
+			"limit보다 적음": ["x | limit 9", [event(1)], 1, "이벤트 1건을 모두 저장했습니다.", ""],
+			"다른 정렬": ["| sort host asc", [event(1)], 5, "이벤트 5건 중 앞 1건만 저장했습니다. 이 정렬은 이어 받을 수 없습니다. 시각으로 정렬하거나 조건을 더하세요.", "-partial"],
+			"다른 정렬 전체": ["| sort host asc", [event(1)], 1, "이벤트 1건을 모두 저장했습니다.", ""],
+			"시각 정렬": ["| sort timestamp asc", [event(1)], 1, "이벤트 1건을 모두 저장했습니다.", ""],
+		}, async function (assert, [query, items, total, want, suffix]) {
+			await (await begin(query, "csv", items)).reply(200, result(items, { total: total }));
+			assert.equal(message(), want);
+			assert.equal(files[0].name, FILE + suffix + ".csv");
+			assert.equal($("#export-result .state-warning").length, suffix ? 1 : 0);
+			const lines = (await text(files[0])).split("\r\n");
+			if (query.includes("src_ip")) assert.deepEqual(lines, ['\ufeff"src_ip","count"', '"::1","2"', '"","1"', ""]);
+			if (query === "| stats count") assert.deepEqual(lines, ['\ufeff"count"', '"7"', ""]);
+		});
+
+		QUnit.test("결과가 너무 크면 page_size를 줄여 같은 커서부터 잇고, 다시 늘린다", async function (assert) {
+			const large = { code: "result_too_large", message: "m", details: {}, request_id: "r" };
+			await (await begin("", "json")).reply(200, result([event(1)], { total: 3, next_cursor: "c1" }));
+			await network.take().reply(422, large);
+			const smaller = network.take();
+			assert.deepEqual([smaller.body.page_size, smaller.body.cursor], [250, "c1"]);
+			await smaller.reply(200, result([event(2)], { total: 3, next_cursor: "c2" }));
+			const larger = network.take();
+			assert.deepEqual([larger.body.page_size, larger.body.cursor], [500, "c2"]);
+			await larger.reply(503, { ...large, code: "search_memory_limit" });
+			for (const size of [125, 31, 7, 1]) {
+				const request = network.take();
+				assert.equal(request.body.page_size, size);
+				await request.reply(422, large);
+			}
+			assert.true(message().includes("m 파일은 만들지 않았습니다."), "한 건도 읽을 수 없으면 멈춘다");
+			// limit이 있으면 page_size를 줄여도 결과가 같다.
+			await (await begin("| limit 5", "json")).reply(422, large);
+			assert.true(message().includes("처리할 수 없는 결과"));
+			assert.equal(files.length, 0);
+		});
+
+		QUnit.test.each("시간이 초과돼도 page_size를 줄여 잇고, 1건에서도 실패하면 알린다", {
+			"서버의 상한": [503, { code: "search_timeout", message: "m", details: {}, request_id: "r" }],
+			"응답 없음": ["timeout"],
+		}, async function (assert, [status, body]) {
+			const fail = function (request) { return status === "timeout" ? request.expire() : request.reply(status, body); };
+			await (await begin("", "json")).reply(200, result([event(1)], { total: 2, next_cursor: "c1" }));
+			for (const size of [1000, 250, 62, 15, 3, 1]) {
+				const request = network.take();
+				assert.deepEqual([request.body.page_size, request.body.cursor], [size, "c1"]);
+				await fail(request);
+			}
+			assert.equal(network.count() + files.length, 0, "끝없이 반복하지 않는다");
+			assert.true(message().includes("파일은 만들지 않았습니다."));
+			button("다시 시도").trigger("click");
+			const again = network.take();
+			assert.deepEqual([again.body.page_size, again.body.cursor], [1, "c1"], "실패한 자리와 크기에서 잇는다");
+			await again.reply(200, result([event(2)], { total: 2 }));
+			assert.equal(message(), "이벤트 2건을 모두 저장했습니다.");
+
+			await fail(await begin("| limit 5", "json"));
+			assert.equal(network.count(), 0, "limit이 있으면 줄여도 같다");
+			assert.equal(button("다시 시도").length, 1);
+		});
+
+		QUnit.test.each("이어 읽을 수 없는 검색은 시간이 초과돼도 줄이지 않고, 다시 시도하면 처음 크기로 읽는다", {
+			"집계": ["| stats count by host", Array(600).fill({ key: "a", count: 1 }), "그룹 600개를 저장했습니다."],
+			"다른 정렬": ["| sort host asc", Array(600).fill(event(1)), "이벤트 600건을 모두 저장했습니다."],
+		}, async function (assert, [query, items, want]) {
+			const fail = { code: "search_timeout", message: "m", details: {}, request_id: "r" };
+			let request = await begin(query, "json", items);
+			for (const expire of [false, true, false]) { // 한 번 초과한 뒤에도, 이어서 초과한 뒤에도 같다.
+				assert.equal(request.body.page_size, 1000);
+				await (expire ? request.expire() : request.reply(503, fail));
+				assert.equal(network.count() + files.length, 0, "바로 알린다");
+				button("다시 시도").trigger("click");
+				request = network.take();
+			}
+			// 크기 때문에 줄이다가 끝내 실패해도 처음 크기로 돌아간다.
+			for (const size of [1000, 250, 62, 15, 3, 1]) {
+				assert.equal(request.body.page_size, size);
+				await request.reply(422, { ...fail, code: "result_too_large" });
+				if (size > 1) request = network.take();
+			}
+			button("다시 시도").trigger("click");
+			request = network.take();
+			assert.equal(request.body.page_size, 1000);
+			await request.reply(200, result(items));
+			assert.equal(message(), want);
+			assert.equal(files[0].name, FILE + ".json");
+		});
+
+		QUnit.test("크기를 줄여 받은 집계는 줄인 수까지라고 알린다", async function (assert) {
+			await (await begin("| stats count by host", "json")).reply(422, { code: "result_too_large", message: "m", details: {}, request_id: "r" });
+			await network.take().reply(200, result(Array(250).fill({ key: "a", count: 1 })));
+			assert.equal(message(), "그룹 250개를 저장했습니다. 250개까지만 받아 그룹이 더 있을 수 있습니다. 더 있는지는 API가 알려 주지 않습니다.");
+		});
+
+		QUnit.test("429는 기다렸다 같은 요청을 다시 보내고, 기다리는 중에도 취소한다", async function (assert) {
+			const busy = [429, { code: "too_many_requests", message: "m", details: {}, request_id: "r" }, "Retry-After: 1"];
+			const first = await begin("", "json");
+			await first.reply(...busy);
+			assert.equal($("#export-progress").text(), "서버가 바빠 1초 기다리는 중");
+			assert.equal(network.count(), 0);
+			const again = await next();
+			assert.deepEqual(again.body, first.body);
+			await again.reply(...busy);
+			$("#export-cancel").trigger("click");
+			assert.equal(message(), "받기를 취소했습니다. 파일을 만들지 않았습니다.");
+			assert.equal($("#export-progress").text(), "");
+			await new Promise(function (resolve) { setTimeout(resolve, 1100); });
+			assert.equal(network.count() + files.length, 0);
+		});
+
+		QUnit.test("429가 30번 이어지면 멈추고 알린다", async function (assert) {
+			const { setTimeout } = window;
+			window.setTimeout = function (run, ms) { return setTimeout(run, ms === 1000 ? 0 : ms); }; // 요청의 제한 시간은 그대로 둔다.
+			try {
+				let request = await begin("", "json");
+				for (let i = 1; i <= 30; i++) {
+					await request.reply(429, { code: "too_many_requests", message: "m", details: {}, request_id: "r" });
+					if (i < 30) request = await next();
+				}
+			} finally {
+				window.setTimeout = setTimeout;
+			}
+			assert.true(message().includes("요청이 몰림"));
+			assert.equal(network.count() + files.length, 0);
+			assert.equal(button("다시 시도").length, 1);
+		});
+
+		QUnit.test("중간에 실패하면 파일을 주지 않고, 다시 시도하면 이어 받는다", async function (assert) {
+			await (await begin("", "json")).reply(200, result([event(1)], { total: 2, next_cursor: "c1" }));
+			await network.take().reply(503, { code: "search_failed", message: HTML, details: {}, request_id: "r9" });
+			assert.equal(files.length, 0);
+			assert.true(message().includes(HTML + " 파일은 만들지 않았습니다.") && message().includes("r9"));
+			assert.false($("#export-json").prop("disabled"));
+			button("다시 시도").trigger("click");
+			const again = network.take();
+			assert.equal(again.body.cursor, "c1");
+			await again.reply(200, result([event(2)], { total: 2 }));
+			assert.deepEqual(JSON.parse(await text(files[0])), [event(1), event(2)]);
+			assert.equal(message(), "이벤트 2건을 모두 저장했습니다.");
+		});
+
+		QUnit.test("취소하거나 검색이 바뀌거나 화면을 떠나면 요청을 멈추고 파일을 주지 않는다", async function (assert) {
+			const canceled = await begin("", "csv");
+			$("#export-cancel").trigger("click");
+			assert.true(canceled.aborted);
+			assert.equal(document.activeElement.id, "export-result");
+			await canceled.reply(200, result([event(1)]));
+
+			$("#export-csv").trigger("click");
+			const changed = network.take();
+			const searching = await start("other");
+			assert.true(changed.aborted);
+			assert.true(message().includes("검색이 바뀌어"));
+			assert.true($("#export-csv").prop("disabled"), "새 결과가 오기 전");
+			await searching.reply(200, result([event(1)]));
+
+			$("#export-csv").trigger("click");
+			const left = network.take();
+			await visit("#/blank");
+			assert.true(left.aborted);
+			await left.reply(200, result([event(1)]));
+			assert.equal(files.length, 0);
+		});
+
+		QUnit.test("결과가 없거나 검색이 실패하면 받을 수 없고, 페이지를 넘겨도 받기는 이어진다", async function (assert) {
+			await (await start("none")).reply(200, result([], { facets: {} }));
+			assert.true($("#export-csv").prop("disabled"));
+			await (await start("fail")).reply(503, {});
+			assert.true($("#export-csv").prop("disabled"));
+			const request = await begin("many", "csv", null, { total: 101, next_cursor: "c1" });
+			button("다음").trigger("click");
+			await network.take().reply(200, result([event(2)], { total: 101 }));
+			assert.false(request.aborted);
+			assert.true($("#export-csv").prop("disabled"));
+			await request.reply(200, result([event(1)]));
+			assert.equal(files.length, 1);
+		});
+
+		QUnit.test("건수의 상한에서 멈추고 전체와 저장한 건수를 알린다", async function (assert) {
+			let request = await begin("", "json");
+			const page = result(Array(999).fill({}), { total: 60000, next_cursor: "c" });
+			for (let i = 0; i < 50; i++) {
+				assert.equal(request.body.page_size, 1000);
+				await request.reply(200, page);
+				request = network.take();
+			}
+			assert.equal(request.body.page_size, 50, "상한까지 남은 만큼만 요청한다");
+			await request.reply(200, { ...page, items: Array(50).fill({}) });
+			assert.equal(JSON.parse(await text(files[0])).length, 50000);
+			assert.equal(files[0].name, FILE + "-partial.json");
+			assert.true(message().startsWith("이벤트 60,000건 중 앞 50,000건만 저장했습니다. 한 번에 50,000건, 100MiB까지"));
+			assert.equal($("#export-result .state-warning").length, 1);
+		});
+
+		QUnit.test("크기의 상한을 넘는 페이지는 버리고 멈춘다", async function (assert) {
+			let request = await begin("", "json");
+			const page = JSON.stringify(result(["가".repeat(14 << 20)], { total: 9, next_cursor: "c" })); // UTF-8로 42MiB
+			for (let i = 0; i < 2; i++) {
+				await request.reply(200, page);
+				request = network.take();
+			}
+			await request.reply(200, page);
+			assert.true(message().startsWith("이벤트 9건 중 앞 2건만"));
+			assert.true(files[0].blob.size > 84 << 20 && files[0].blob.size < 100 << 20);
+			assert.equal(files[0].name, FILE + "-partial.json");
+		});
+	});
 });

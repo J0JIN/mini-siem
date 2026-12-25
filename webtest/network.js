@@ -12,6 +12,11 @@ window.network = (function () {
 					complete(status, status ? "" : "error", { text: text }, responseHeaders);
 					await new Promise(function (resolve) { setTimeout(resolve); }); // 화면이 Promise로 받은 결과를 그린 뒤
 				};
+				// jQuery가 제한 시간을 넘겼을 때와 같은 결과다.
+				request.expire = async function () {
+					complete(0, "timeout");
+					await new Promise(function (resolve) { setTimeout(resolve); });
+				};
 				requests.push(request);
 			},
 			abort: function () { request.aborted = true; },
