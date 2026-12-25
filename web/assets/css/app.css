@@ -581,6 +581,18 @@ th {
 	font-variant-numeric: tabular-nums;
 }
 
+.export {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 0.35rem;
+}
+
+#export-progress {
+	color: var(--muted);
+	font-variant-numeric: tabular-nums;
+}
+
 #search-columns[open] {
 	order: 1;
 	flex-basis: 100%;

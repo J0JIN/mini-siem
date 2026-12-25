@@ -188,6 +188,37 @@
 		return members;
 	}
 
+	// 배열 원문을 값의 원문으로 나눈다.
+	function jsonItems(text) {
+		const items = [];
+		let depth = 0, start = 0;
+		for (const { 0: token, index } of text.matchAll(JSON_TOKEN)) {
+			if (depth === 1 && (token === "," || token === "]")) {
+				const item = text.slice(start, index).trim();
+				if (item) items.push(item);
+				start = index + 1;
+			}
+			if (token === "{" || token === "[") {
+				if (depth++ === 0) start = index + 1;
+			} else if (token === "}" || token === "]") depth--;
+		}
+		return items;
+	}
+
+	// ---- CSV ----
+
+	// 표 계산 프로그램이 수식으로 읽는 값이다. 앞의 공백과 제어 문자는 버리고 읽을 수 있고, 전각 기호도 수식이 된다.
+	const FORMULA = /^[\s\p{C}]*[=+\-@＝＋－＠]/u;
+
+	// RFC 4180의 한 줄. 구분자를 다르게 읽는 프로그램에서도 칸이 나뉘지 않게 모든 값을 따옴표로 감싼다.
+	// 수식이 될 값은 앞에 작은따옴표를 붙여 글자로 읽게 한다.
+	function csvRow(values) {
+		return values.map(function (value) {
+			const text = String(value ?? "");
+			return '"' + (FORMULA.test(text) ? "'" : "") + text.replace(/"/g, '""') + '"';
+		}).join(",") + "\r\n";
+	}
+
 	// ---- 검색 조건 ----
 
 	// attributes의 경로에 쓸 수 있는 이름만 받는다. 서버의 validPath와 같다.
@@ -261,6 +292,6 @@
 
 	MiniSIEM.format = {
 		time, utcOffset, range, readAt, count, clip, duration, interval, severity, alertStatus, valueText, errorBox, link, histogram,
-		prettyJSON, jsonMembers, condition, splitQuery, addCondition, markQuery, hashedGroup, groupQuery,
+		prettyJSON, jsonMembers, jsonItems, csvRow, condition, splitQuery, addCondition, markQuery, hashedGroup, groupQuery,
 	};
 })();
