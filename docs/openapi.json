@@ -7,7 +7,7 @@
   },
   "servers": [{"url": "http://127.0.0.1:8080"}],
   "security": [],
-  "tags": [{"name": "이벤트"}, {"name": "탐지 규칙"}, {"name": "Alert"}, {"name": "대시보드"}, {"name": "운영"}],
+  "tags": [{"name": "이벤트"}, {"name": "저장된 검색"}, {"name": "탐지 규칙"}, {"name": "Alert"}, {"name": "대시보드"}, {"name": "운영"}],
   "paths": {
     "/api/v1/health": {
       "get": {
@@ -481,6 +481,173 @@
                     {"properties": {"code": {"enum": ["search_failed", "search_memory_limit", "search_timeout"]}}}
                   ]
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/saved-searches": {
+      "get": {
+        "operationId": "listSavedSearches",
+        "tags": ["저장된 검색"],
+        "summary": "이름순의 모든 저장된 검색",
+        "description": "모든 사용자가 같은 목록을 쓴다. 저장한 뒤 문법이 바뀌어 틀리게 된 검색식도 그대로 나온다.",
+        "responses": {
+          "200": {
+            "description": "저장된 검색 목록",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["items"],
+                  "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/SavedSearch"}}}
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["saved_search_store_failed"]}}}]}
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createSavedSearch",
+        "tags": ["저장된 검색"],
+        "summary": "검색 저장",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/SavedSearchInput"},
+              "examples": {
+                "relative": {
+                  "value": {"name": "IP별 로그인 실패", "query": "category=authentication action=failure | stats count by src_ip", "range": "24h"}
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {"description": "저장된 검색", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SavedSearch"}}}},
+          "400": {
+            "description": "요청을 고친다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Error"},
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "incomplete_body",
+                            "invalid_query",
+                            "invalid_request",
+                            "invalid_saved_search",
+                            "invalid_time",
+                            "invalid_time_range"
+                          ]
+                        },
+                        "details": {
+                          "type": "object",
+                          "properties": {
+                            "errors": {
+                              "type": "array",
+                              "items": {"$ref": "#/components/schemas/FieldError"},
+                              "description": "`invalid_saved_search`에서 필드마다의 오류"
+                            },
+                            "position": {"type": "integer", "description": "`invalid_query`에서 1부터 세는 문자 위치"},
+                            "reason": {"type": "string", "description": "`invalid_query`의 이유"},
+                            "field": {"type": "string", "description": "`invalid_time`에서 잘못된 이름"},
+                            "max_days": {"type": "integer", "description": "`invalid_time_range`에서 최대 기간"}
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "408": {"$ref": "#/components/responses/BodyTimeout"},
+          "409": {
+            "description": "같은 이름이 있거나 이미 100개를 저장했다. 있던 것은 바뀌지 않는다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Error"},
+                    {
+                      "properties": {
+                        "code": {"enum": ["saved_search_exists", "saved_search_limit"]},
+                        "details": {
+                          "type": "object",
+                          "properties": {"max": {"type": "integer", "description": "`saved_search_limit`에서 저장할 수 있는 수"}}
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "413": {"$ref": "#/components/responses/BodyTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "503": {
+            "description": "PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["saved_search_store_failed"]}}}]}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/saved-searches/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "저장된 검색의 UUID",
+          "schema": {"type": "string", "format": "uuid"},
+          "example": "0197f0a0-0000-7000-8000-00000000000a"
+        }
+      ],
+      "delete": {
+        "operationId": "deleteSavedSearch",
+        "tags": ["저장된 검색"],
+        "summary": "저장된 검색 삭제",
+        "responses": {
+          "204": {"description": "지웠다."},
+          "400": {
+            "description": "id가 UUID가 아니다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["invalid_id"]}}}]}
+              }
+            }
+          },
+          "404": {
+            "description": "그 id의 저장된 검색이 없다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["saved_search_not_found"]}}}]}
+              }
+            }
+          },
+          "503": {
+            "description": "PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["saved_search_store_failed"]}}}]}
               }
             }
           }
@@ -1396,6 +1563,30 @@
         "type": "object",
         "required": ["value", "count"],
         "properties": {"value": {"type": ["string", "integer", "null"]}, "count": {"type": "integer"}}
+      },
+      "SavedSearchInput": {
+        "type": "object",
+        "required": ["name", "range"],
+        "properties": {
+          "name": {"type": "string", "description": "1~200바이트. 앞뒤 공백은 지운다. 같은 이름은 하나만 저장한다."},
+          "query": {"type": "string", "description": "검색식. `|` 뒤의 명령도 쓸 수 있다. 비우면 전체다. 4,096바이트까지"},
+          "range": {"type": "string", "enum": ["15m", "1h", "4h", "24h", "7d", "30d", "custom"], "description": "최근 15분부터 30일까지는 실행할 때의 시각에서 센다. `custom`은 `from`과 `to`로 정한 기간이다."},
+          "from": {"type": "string", "format": "date-time", "description": "`custom`에서만 쓰고 이때는 필수다. 포함한다."},
+          "to": {"type": "string", "format": "date-time", "description": "`custom`에서만 쓰고 이때는 필수다. 포함하지 않는다. 기간은 30일까지다."}
+        }
+      },
+      "SavedSearch": {
+        "type": "object",
+        "required": ["id", "name", "query", "range", "created_at"],
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "name": {"type": "string"},
+          "query": {"type": "string"},
+          "range": {"type": "string", "enum": ["15m", "1h", "4h", "24h", "7d", "30d", "custom"], "description": "최근 15분부터 30일까지는 실행할 때의 시각에서 센다. `custom`은 `from`과 `to`로 정한 기간이다."},
+          "from": {"type": "string", "format": "date-time", "description": "`custom`일 때만 있다."},
+          "to": {"type": "string", "format": "date-time", "description": "`custom`일 때만 있다."},
+          "created_at": {"type": "string", "format": "date-time"}
+        }
       },
       "RuleInput": {
         "type": "object",

@@ -1,8 +1,9 @@
-// Search 화면. 검색식(q)과 기간(range 또는 from, to)은 주소에, 열과 페이지 크기는 브라우저에 저장한다.
+// Search 화면. 검색식(q)과 기간(range 또는 from, to)은 주소에, 열과 페이지 크기는 브라우저에, 이름을 붙인 검색은 서버에 저장한다.
 (function () {
 	const { api, format } = MiniSIEM;
 
 	const HOUR = 3600 * 1000;
+	// 서버의 저장된 검색도 이 이름을 쓴다. 바꾸면 internal/metastore의 searchRanges와 DB의 제약도 바꾼다.
 	const RANGES = { "15m": HOUR / 4, "1h": HOUR, "4h": 4 * HOUR, "24h": 24 * HOUR, "7d": 7 * 24 * HOUR, "30d": 30 * 24 * HOUR };
 	const DEFAULT_RANGE = "1h";
 	const PAGE_SIZES = [50, 100, 200, 500, 1000];
@@ -65,6 +66,17 @@
 				<li>기간의 시작은 포함하고 끝은 포함하지 않습니다. 최대 30일입니다.</li>
 			</ul>
 		</details>
+		<details id="search-saved">
+			<summary>저장된 검색</summary>
+			<form id="saved-form" class="filters">
+				<label>이름 <input id="saved-name" type="text" required autocomplete="off" aria-describedby="saved-note"></label>
+				<button type="submit">지금 입력한 검색 저장</button>
+			</form>
+			<p id="saved-note" class="note">위의 검색식과 기간을 저장합니다. "최근 1시간" 같은 기간은 열 때의 시각에서 다시 셉니다. 이 서버를 쓰는 모두가 같은 목록을 보고 지울 수 있습니다.</p>
+			<div id="saved-error" role="alert"></div>
+			<p id="saved-status" class="notice" role="status" tabindex="-1"></p>
+			<ul id="saved-list" class="plain-list" aria-label="저장된 검색"></ul>
+		</details>
 		<div id="search-error" role="alert"></div>
 		<div class="search-bar">
 			<p id="search-status" role="status" tabindex="-1"></p>
@@ -84,9 +96,16 @@
 				<header><h2 id="event-title">이벤트 상세</h2><button type="button" id="event-close">닫기</button></header>
 				<div id="event-body"></div>
 			</div>
+		</dialog>
+		<dialog id="saved-delete-dialog" aria-labelledby="saved-delete-title">
+			<h2 id="saved-delete-title">저장된 검색을 삭제할까요?</h2>
+			<p id="saved-delete-name"></p>
+			<p>다른 사람의 목록에서도 사라지며 되돌릴 수 없습니다.</p>
+			<div id="saved-delete-error" role="alert"></div>
+			<div class="actions"><button type="button" id="saved-delete-cancel" autofocus>취소</button><button type="button" id="saved-delete-confirm" class="danger">삭제</button></div>
 		</dialog>`;
 
-	let $results, $status, $error, $drawer;
+	let $results, $status, $error, $drawer, $saved, $savedStatus, $savedError, $savedDialog;
 	let prefs;
 	let search;      // 지금 주소의 검색. { params, query, from, to }
 	let shown;       // 폼에 넣은 값. 사용자가 고쳤는지 비교한다.
@@ -94,6 +113,8 @@
 	let current;     // 화면에 있는 페이지. { page, data }. 응답을 기다리는 동안은 null이다.
 	let searching, reading; // 진행 중인 검색과 상세 조회의 AbortController
 	let exporting;   // 진행 중인 내보내기의 AbortController. 없으면 null이다.
+	let listing;     // 저장된 검색의 목록을 읽는 요청의 AbortController
+	let doomed;      // 삭제할지 묻고 있는 저장된 검색
 	let refocus;     // 다시 그리면서 사라질 요소에 focus가 있었다.
 
 	function loadPrefs() {
@@ -120,6 +141,10 @@
 		$status = $("#search-status");
 		$error = $("#search-error");
 		$drawer = $("#event-drawer");
+		$saved = $("#search-saved");
+		$savedStatus = $("#saved-status");
+		$savedError = $("#saved-error");
+		$savedDialog = $("#saved-delete-dialog");
 		prefs = loadPrefs();
 		search = current = exporting = null;
 		refocus = false;
@@ -154,6 +179,16 @@
 		$("#export-json").on("click", function () { startExport("json"); });
 		$("#export-cancel").on("click", function () { stopExport("받기를 취소했습니다. 파일을 만들지 않았습니다."); });
 
+		// 펼칠 때마다 읽는다. 다른 브라우저에서 저장한 것이 보이고, 쓰지 않으면 요청도 없다.
+		$saved.on("toggle", function () {
+			if (!this.open) return;
+			$savedError.children(".unread").remove(); // 접은 동안 실패한 저장과 삭제의 안내는 남긴다.
+			readSaved();
+		});
+		$("#saved-form").on("submit", function (event) { event.preventDefault(); saveSearch($(this)); });
+		$("#saved-delete-cancel").on("click", function () { $savedDialog[0].close(); });
+		$("#saved-delete-confirm").on("click", removeSaved);
+
 		$("#event-close").on("click", closeDrawer);
 		$drawer.on("click", function (event) { if (event.target === this) closeDrawer(); }) // 바깥을 누름
 			.on("close", function () { if (!this.open) reading.abort(); }); // 이 이벤트는 늦게 온다. 그사이 다시 열었을 수 있다.
@@ -162,7 +197,13 @@
 	function close() {
 		searching.abort();
 		if (exporting) exporting.abort();
+		if (listing) listing.abort();
+		closeDialogs();
+	}
+
+	function closeDialogs() {
 		closeDrawer();
+		if ($savedDialog[0].open) $savedDialog[0].close();
 	}
 
 	function closeDrawer() {
@@ -174,7 +215,7 @@
 	function showCustom() { $(".search-custom").toggle($("#search-range").val() === "custom"); }
 
 	function update(params) {
-		closeDrawer();
+		closeDialogs();
 		$("#export-result").empty();
 		if (exporting) stopExport("검색이 바뀌어 받기를 취소했습니다. 파일을 만들지 않았습니다.");
 		const query = params.get("q") || "";
@@ -201,7 +242,8 @@
 		run(0);
 	}
 
-	function submit() {
+	// 폼에 입력한 검색을 주소의 조건으로 바꾼다. 기간을 읽을 수 없으면 알리고 null을 돌려준다.
+	function typedParams() {
 		const typed = $("#search-q")[0].value;
 		const params = { q: typed === shown.query ? search.query : typed };
 		const range = $("#search-range").val();
@@ -214,12 +256,17 @@
 				if (isNaN(at)) {
 					showError({ title: "기간을 읽을 수 없음", message: "시작과 끝의 날짜와 시각을 모두 입력하세요. 연도는 네 자리입니다." });
 					$("#search-" + name).trigger("focus");
-					return;
+					return null;
 				}
 				params[name] = value === shown[name] ? search[name] : at.toISOString();
 			}
 		}
-		MiniSIEM.go("search", params);
+		return params;
+	}
+
+	function submit() {
+		const params = typedParams();
+		if (params) MiniSIEM.go("search", params);
 	}
 
 	function searchFor(query) { MiniSIEM.go("search", { q: query, ...search.params }); }
@@ -263,16 +310,127 @@
 
 	function showError(error, retry) {
 		// 검색식과 요청의 오류는 그대로 다시 보내도 결과가 같다.
-		const $box = format.errorBox(error, error.status === 400 ? null : retry);
+		$error.empty().append(queryErrorBox(error, search.query, error.status === 400 ? null : retry));
+	}
+
+	// query를 보낸 요청의 오류 상자. 검색식 오류면 틀린 자리를 상자와 입력란에 표시한다.
+	function queryErrorBox(error, query, retry) {
+		const $box = format.errorBox(error, retry);
 		if (error.code === "invalid_query") {
-			const marked = format.markQuery(search.query, error.details.position);
+			const marked = format.markQuery(query, error.details.position);
 			$box.children("strong").text("검색식 오류");
 			$box.children("p").text(error.details.position + "번째 글자: " + error.details.reason);
 			$box.children("p").after(marked.$el);
 			const input = $("#search-q").attr("aria-invalid", "true")[0];
-			if (input.value === search.query) input.setSelectionRange(marked.start, marked.end);
+			if (input.value === query) input.setSelectionRange(marked.start, marked.end);
 		}
-		$error.empty().append($box);
+		return $box;
+	}
+
+	// ---- 저장된 검색 ----
+	// 검색과 따로 읽고 쓴다. 여기서 실패해도 검색은 그대로 된다.
+
+	// message가 있으면 읽은 뒤에도 그 글을 남긴다.
+	function readSaved(message) {
+		if (listing) listing.abort();
+		const { signal } = listing = new AbortController();
+		$savedStatus.text(message || "불러오는 중…");
+		api.request("GET", "/saved-searches", { signal: signal }).then(function ({ items }) {
+			if (signal.aborted) return;
+			$("#saved-list").empty().append(items.map(savedRow));
+			if (!message) $savedStatus.text(items.length ? format.count(items.length) + "개" : "저장된 검색이 없습니다.");
+		}, function (error) {
+			if (signal.aborted) return;
+			$("#saved-list").empty();
+			$savedStatus.text(message || "");
+			$savedError.append(format.errorBox({ ...error, title: "저장된 검색을 읽지 못함" }, function () {
+				$savedError.empty();
+				$savedStatus.trigger("focus"); // 누른 버튼은 사라졌다.
+				readSaved();
+			}).addClass("unread"));
+		});
+	}
+
+	function savedRow(item) {
+		const custom = item.range === "custom";
+		const params = { q: item.query, ...(custom ? { from: item.from, to: item.to } : { range: item.range }) };
+		const period = custom ? format.range(item.from, item.to) : $("#search-range option").filter(function () { return this.value === item.range; }).text();
+		return $("<li>").append(
+			$("<div>").append(
+				$("<a>").attr("href", format.link("search", params)).text(item.name).on("click", function (event) {
+					if (event.ctrlKey || event.metaKey || event.shiftKey) return; // 새 탭이나 창에서 연다.
+					$saved.prop("open", false).children("summary").trigger("focus"); // 결과가 바로 보이게 접는다.
+					if (this.hash === location.hash) MiniSIEM.go("search", params); // 주소가 같으면 링크만으로는 다시 찾지 않는다.
+				}),
+				$("<small>").text(period + " · " + (item.query.trim() ? format.clip(item.query) : "모든 이벤트"))),
+			button("삭제").attr("aria-label", "'" + item.name + "' 삭제").on("click", function () { askDelete(item); }));
+	}
+
+	async function saveSearch($form) {
+		if ($form.attr("aria-busy")) return; // 두 번 눌렀다. 버튼을 끄면 focus를 잃는다.
+		const params = typedParams();
+		if (!params) return;
+		const { q, ...period } = params;
+		const name = $("#saved-name").val();
+		$form.attr("aria-busy", "true");
+		$savedError.empty();
+		$("#search-q").removeAttr("aria-invalid");
+		$savedStatus.text("저장하는 중…");
+		let saved, failed;
+		try {
+			saved = await api.request("POST", "/saved-searches", { body: { name: name, query: q, ...period, range: period.range || "custom" } });
+		} catch (error) { failed = error; }
+		$form.removeAttr("aria-busy");
+		const here = $form[0].isConnected; // 화면을 떠났어도 저장은 계속된다.
+		if (!failed) {
+			if (!here) return;
+			if ($("#saved-name").val() === name) $form[0].reset(); // 기다리는 동안 다음 이름을 입력했을 수 있다.
+			readSaved("'" + saved.name + "' 검색을 저장했습니다.");
+			return;
+		}
+		const title = "'" + name + "' 검색" + (failed.unsure ? "이 저장됐는지 알 수 없음" : "을 저장하지 못함");
+		const $box = here ? queryErrorBox({ ...failed, title: title }, q) : format.errorBox({ ...failed, title: title });
+		for (const { field, message } of failed.details.errors || []) $box.append($("<p>").text((field === "name" ? "이름" : field) + ": " + message));
+		if (!here) return MiniSIEM.report($box);
+		$savedError.append($box);
+		if (failed.unsure) readSaved(); // 저장됐으면 목록에 보인다.
+		else $savedStatus.empty();
+	}
+
+	function askDelete(item) {
+		doomed = item;
+		$("#saved-delete-name").text("'" + item.name + "'");
+		$("#saved-delete-error").empty();
+		$("#saved-delete-confirm").prop("disabled", false);
+		$savedDialog[0].showModal();
+	}
+
+	async function removeSaved() {
+		const item = doomed, dialog = $savedDialog[0];
+		$("#saved-delete-error").empty();
+		$("#saved-delete-cancel").trigger("focus");
+		$("#saved-delete-confirm").prop("disabled", true);
+		let failed;
+		try {
+			await api.request("DELETE", "/saved-searches/" + encodeURIComponent(item.id));
+		} catch (error) {
+			if (error.status !== 404) failed = error; // 404면 다른 곳에서 이미 지웠다.
+		}
+		const asking = dialog.open && doomed === item; // 기다리는 동안 창을 닫거나 다른 것을 골랐을 수 있다.
+		if (failed) {
+			const $box = format.errorBox({ ...failed, title: "'" + item.name + "' 검색" + (failed.unsure ? "이 삭제됐는지 알 수 없음" : "을 삭제하지 못함") });
+			if (failed.unsure) $box.append($("<p>").text("다시 삭제하세요. 이미 지워졌으면 그대로 끝납니다."));
+			if (!dialog.isConnected) return MiniSIEM.report($box);
+			(asking ? $("#saved-delete-error") : $savedError.empty()).append($box);
+			if (asking) $("#saved-delete-confirm").prop("disabled", false).trigger("focus");
+			return;
+		}
+		if (!dialog.isConnected) return;
+		if (asking) dialog.close();
+		$savedError.empty();
+		// 창을 닫으면 브라우저가 누른 삭제 버튼으로 focus를 돌려주는데, 그 줄은 곧 사라진다.
+		if ($("#saved-list")[0].contains(document.activeElement)) $savedStatus.trigger("focus");
+		readSaved("'" + item.name + "' 검색을 삭제했습니다.");
 	}
 
 	// ---- 결과 ----

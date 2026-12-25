@@ -91,7 +91,7 @@ func TestDistinctCountMigration(t *testing.T) {
 			}
 			const others = " WHERE name NOT LIKE '여러 IP%'"
 			before, rest := read(columns), read(columns+others)
-			if applied, err := Migrate(ctx, pool); err != nil || !slices.Equal(applied, []string{"0003_distinct_count.sql"}) {
+			if applied, err := Migrate(ctx, pool); err != nil || !slices.Equal(applied, []string{"0003_distinct_count.sql", "0004_saved_searches.sql"}) {
 				t.Fatalf("applied %v, err %v", applied, err)
 			}
 			if got := read(columns + others); got != rest {
@@ -143,7 +143,7 @@ func TestMigrateConcurrently(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if got := slices.Concat(applied[:]...); !slices.Equal(got, []string{"0001_detection.sql", "0002_default_rules.sql", "0003_distinct_count.sql"}) {
+	if got := slices.Concat(applied[:]...); !slices.Equal(got, []string{"0001_detection.sql", "0002_default_rules.sql", "0003_distinct_count.sql", "0004_saved_searches.sql"}) {
 		t.Errorf("applied = %v, want each file once", got)
 	}
 }

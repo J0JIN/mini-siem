@@ -101,6 +101,16 @@ func (s stubRules) SetAlertStatus(ctx context.Context, _, _ string) (metastore.A
 	return s.alert(ctx, "set status")
 }
 
+func (s stubRules) ListSavedSearches(ctx context.Context) ([]metastore.SavedSearch, error) {
+	return nil, s.call(ctx, "list searches")
+}
+func (s stubRules) CreateSavedSearch(ctx context.Context, spec metastore.SearchSpec) (metastore.SavedSearch, error) {
+	return metastore.SavedSearch{ID: testID, SearchSpec: spec}, s.call(ctx, "create search")
+}
+func (s stubRules) DeleteSavedSearch(ctx context.Context, _ string) error {
+	return s.call(ctx, "delete search")
+}
+
 func (s stubRules) CountOpenAlerts(ctx context.Context) ([]metastore.SeverityCount, error) {
 	return nil, s.call(ctx, "count alerts")
 }

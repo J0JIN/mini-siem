@@ -314,7 +314,7 @@ func testOpenAPIRoutes(t *testing.T, doc openAPI, ops map[string]apiOperation) {
 	if !slices.Equal(documented, actual) {
 		t.Errorf("문서  %v\n라우터 %v", documented, actual)
 	}
-	for name, body := range map[string]any{"SearchRequest": searchRequest{}, "RuleInput": ruleRequest{}} {
+	for name, body := range map[string]any{"SearchRequest": searchRequest{}, "RuleInput": ruleRequest{}, "SavedSearchInput": savedSearchRequest{}} {
 		var fields []string
 		for f := range reflect.TypeOf(body).Fields() {
 			fields = append(fields, f.Tag.Get("json"))
@@ -548,10 +548,12 @@ func testOpenAPIResponses(t *testing.T, doc openAPI, ops map[string]apiOperation
 		"dashboard": {eventstore.ErrTimeout, eventstore.ErrMemoryLimit, other},
 		"list":      {other}, "create": {other}, "list alerts": {other}, "count alerts": {other},
 		"get": {metastore.ErrNotFound, other}, "update": {metastore.ErrNotFound, other}, "delete": {metastore.ErrNotFound, other},
-		"claim":      {metastore.ErrNotFound, metastore.ErrRuleBusy, other},
-		"complete":   {metastore.ErrLeaseLost, other},
-		"get alert":  {metastore.ErrNotFound, other},
-		"set status": {metastore.ErrNotFound, metastore.ErrTransition, other},
+		"claim":         {metastore.ErrNotFound, metastore.ErrRuleBusy, other},
+		"complete":      {metastore.ErrLeaseLost, other},
+		"get alert":     {metastore.ErrNotFound, other},
+		"set status":    {metastore.ErrNotFound, metastore.ErrTransition, other},
+		"list searches": {other}, "create search": {metastore.ErrNameTaken, metastore.ErrSearchLimit, other},
+		"delete search": {metastore.ErrNotFound, other},
 	}
 	huge := strings.Repeat(" ", 16<<20+1)
 	bodies := []func() io.Reader{
@@ -559,7 +561,9 @@ func testOpenAPIResponses(t *testing.T, doc openAPI, ops map[string]apiOperation
 		func() io.Reader { return iotest.ErrReader(os.ErrDeadlineExceeded) },
 	}
 	for _, body := range []string{"", "[", "{}", huge, strings.Repeat("{}\n", event.MaxBulkEvents+1), `{"x":1}`, `{"name":1}`, `{"status":"x"}`,
-		searchBody(fields{"page_size": 0}), searchBody(fields{"cursor": "x"}), searchBody(fields{"query": "("}), searchBody(fields{"to": testFrom})} {
+		searchBody(fields{"page_size": 0}), searchBody(fields{"cursor": "x"}), searchBody(fields{"query": "("}), searchBody(fields{"to": testFrom}),
+		savedBody(fields{"name": ""}), savedBody(fields{"query": "("}), savedBody(fields{"range": "custom"}),
+		savedBody(fields{"range": "custom", "from": testTo, "to": testFrom})} {
 		bodies = append(bodies, func() io.Reader { return strings.NewReader(body) })
 	}
 
@@ -676,6 +680,7 @@ func testOpenAPIExamples(t *testing.T, doc openAPI, ops map[string]apiOperation)
 		"GET /api/v1/rules", "GET /api/v1/rules/{id}",
 		"GET /api/v1/alerts", "GET /api/v1/alerts/{id}", "PATCH /api/v1/alerts/{id}/status", "GET /api/v1/dashboard/summary",
 		"DELETE /api/v1/rules/{id}",
+		"POST /api/v1/saved-searches", "GET /api/v1/saved-searches", "DELETE /api/v1/saved-searches/{id}",
 	} {
 		op, ok := ops[name]
 		if !ok {

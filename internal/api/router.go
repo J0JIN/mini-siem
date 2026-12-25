@@ -14,10 +14,11 @@ import (
 	"minisiem/web"
 )
 
-// MetaStore는 규칙과 Alert를 함께 두는 저장소다.
+// MetaStore는 규칙, Alert, 저장된 검색을 함께 두는 저장소다.
 type MetaStore interface {
 	RuleStore
 	AlertStore
+	SavedSearchStore
 	RuleStats(ctx context.Context, window time.Duration) (metastore.RuleStats, error)
 }
 
@@ -33,7 +34,7 @@ func routes(logger *slog.Logger, clickhouse, postgres Pinger, store EventStore, 
 	ingest, search := newIngester(logger, m, store), newSearcher(logger, m, events)
 	m.pools = []namedPool{{"clickhouse", clickhouse}, {"postgres", postgres}}
 	m.slots = []namedSlots{{slotStore, ingest.storing}, {slotSearch, search.searching}, {slotResponse, search.responding}}
-	rule, alert := &ruler{logger, meta, search}, &alerter{logger, meta, search}
+	rule, alert, saved := &ruler{logger, meta, search}, &alerter{logger, meta, search}, &saver{logger, meta}
 	return []route{
 		{"/api/v1/health", []string{"GET", "HEAD"}, healthHandler(logger, map[string]Pinger{
 			"clickhouse": clickhouse,
@@ -44,6 +45,8 @@ func routes(logger *slog.Logger, clickhouse, postgres Pinger, store EventStore, 
 		{"/api/v1/events/bulk", []string{"POST"}, m.countIngest(ingest.handler(bulkRoute))},
 		{"/api/v1/events/search", []string{"POST"}, countResults(m.searchRequests.addResult, search.search)},
 		{"/api/v1/events/{id}", []string{"GET", "HEAD"}, search.detail},
+		{"/api/v1/saved-searches", []string{"GET", "HEAD", "POST"}, saved.collection},
+		{"/api/v1/saved-searches/{id}", []string{"DELETE"}, saved.remove},
 		{"/api/v1/rules", []string{"GET", "HEAD", "POST"}, rule.collection},
 		{"/api/v1/rules/{id}", []string{"GET", "HEAD", "PUT", "DELETE"}, rule.item},
 		{"/api/v1/rules/{id}/preview", []string{"POST"}, rule.preview},

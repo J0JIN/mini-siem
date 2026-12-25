@@ -1,4 +1,4 @@
-// Package metastore는 탐지 규칙, 실행 이력, Alert를 PostgreSQL에 저장한다.
+// Package metastore는 탐지 규칙, 실행 이력, Alert, 저장된 검색을 PostgreSQL에 저장한다.
 //
 // 메서드의 오류에는 접속 정보, SQL, 입력값을 담지 않는다. 입력이 잘못되면 event.ValidationError를 반환한다.
 package metastore
@@ -25,6 +25,10 @@ var (
 	ErrRuleBusy = errors.New("rule is busy")
 	// ErrTransition은 Alert의 현재 상태에서 요청한 상태로 바꿀 수 없다는 뜻이다.
 	ErrTransition = errors.New("alert status transition not allowed")
+	// ErrNameTaken은 같은 이름의 저장된 검색이 있다는 뜻이다.
+	ErrNameTaken = errors.New("saved search name is taken")
+	// ErrSearchLimit는 저장된 검색이 이미 MaxSavedSearches개라는 뜻이다.
+	ErrSearchLimit = errors.New("too many saved searches")
 )
 
 // Store는 동시에 사용해도 된다.
@@ -47,7 +51,7 @@ func safeError(ctx context.Context, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
-	for _, known := range []error{ErrNotFound, ErrLeaseLost, ErrTransition} {
+	for _, known := range []error{ErrNotFound, ErrLeaseLost, ErrTransition, ErrNameTaken, ErrSearchLimit} {
 		if errors.Is(err, known) {
 			return known
 		}
