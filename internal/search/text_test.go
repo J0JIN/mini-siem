@@ -104,24 +104,38 @@ func TestTextSearchOnClickHouse(t *testing.T) {
 		}
 		return args
 	}
-	for _, tc := range textCases {
-		filter, err := CompileFilter(mustParse(t, tc.query).Filter, scope)
+	check := func(query, settings string, want []string) {
+		t.Helper()
+		filter, err := CompileFilter(mustParse(t, query).Filter, scope)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var got []string
-		if err := conn.QueryRow(ctx, "SELECT groupArray(message) FROM events WHERE "+filter.SQL, args(filter.Params)...).Scan(&got); err != nil {
-			t.Errorf("%.40q: %v", tc.query, err)
-			continue
+		if err := conn.QueryRow(ctx, "SELECT groupArray(message) FROM events WHERE "+filter.SQL+settings, args(filter.Params)...).Scan(&got); err != nil {
+			t.Errorf("%.40q: %v", query, err)
+			return
 		}
 		slices.Sort(got)
-		if want := slices.Sorted(slices.Values(tc.want)); !slices.Equal(got, want) {
-			t.Errorf("%.40q: got %.80q, want %.80q", tc.query, got, want)
+		if want := slices.Sorted(slices.Values(want)); !slices.Equal(got, want) {
+			t.Errorf("%.40q%s: got %.80q, want %.80q", query, settings, got, want)
+		}
+	}
+	for _, tc := range textCases {
+		check(tc.query, "", tc.want)
+		if tc.query == `"`+longPhrase+`"` {
+			continue // 더 쓸 자리가 없다.
+		}
+		// OR와 NOT 안에서는 text index를 쓰지 않아도 결과가 같다.
+		others := slices.DeleteFunc(slices.Clone(textMessages), func(m string) bool { return slices.Contains(tc.want, m) })
+		for _, settings := range []string{"", " SETTINGS use_skip_indexes = 0"} {
+			check("("+tc.query+") OR host=none", settings, tc.want)
+			check("NOT "+tc.query, settings, others)
 		}
 	}
 
 	// 단어와 문구 모두 text index로 읽을 범위를 줄인다.
-	for _, query := range []string{"failed", `"login failed"`, `"login failed" | sort host asc`, "failed | stats count by host"} {
+	for _, query := range []string{"failed", `"login failed"`, `"login failed" | sort host asc`, "failed | stats count by host",
+		`(failed) NOT accepted (root OR "login failed")`} {
 		stmt, err := Compile(mustParse(t, query), scope, testPage)
 		if err != nil {
 			t.Fatal(err)

@@ -126,6 +126,7 @@ func (c *compiler) after(p Position, desc bool) string {
 // CompileFilter는 같은 조건으로 전체 건수나 히스토그램을 구할 때 WHERE 뒤에 넣을 식을 만든다.
 // hasAllTokens가 대소문자를 무시하는 것은 text index의 전처리가 적용될 때뿐이다. 그래서 이 식은 WHERE에서만 쓰고
 // use_skip_indexes를 끄지 않아야 한다. 끄면 failed로 Failed를 찾지 못한다. Compile의 SQL도 같다.
+// OR와 NOT 안의 단어는 이 전제에 기대지 않는다.
 func CompileFilter(filter []Condition, scope Scope) (Statement, error) {
 	c := compiler{params: map[string]string{}}
 	where, err := c.where(filter, scope)
@@ -152,7 +153,7 @@ func CompileGroup(filter []Condition, by Field, scope Scope) (where Statement, c
 		if kind == kindIP {
 			present.Value = netip.Addr{}
 		}
-		part, err := c.condition(present)
+		part, err := c.condition(present, false)
 		if err != nil {
 			return Statement{}, "", err
 		}
@@ -169,7 +170,8 @@ var ErrTimeRange = errors.New("search: time range must be non-empty and between 
 var errInvalidQuery = errors.New("search: query was not validated by Parse")
 
 type compiler struct {
-	params map[string]string
+	params     map[string]string
+	conditions int // 지금까지 바꾼 조건 수. 묶음은 세지 않는다.
 }
 
 func (c *compiler) bind(typ, value string) string {
@@ -189,21 +191,33 @@ func (c *compiler) where(filter []Condition, scope Scope) (string, error) {
 		return "", errors.New("search: tenant is required")
 	case !storableTime(from) || !storableTime(to) || !from.Before(to):
 		return "", ErrTimeRange
-	case len(filter) > MaxConditions:
+	}
+	sql := "tenant_id = " + c.bind("String", scope.TenantID) +
+		" AND timestamp >= " + c.bindTime(from) + " AND timestamp < " + c.bindTime(to)
+	if len(filter) == 0 {
+		return sql, nil
+	}
+	part, err := c.all(filter, false)
+	if err != nil {
+		return "", err
+	}
+	if c.conditions > MaxConditions {
 		return "", errInvalidQuery
 	}
+	return sql + " AND " + part, nil
+}
 
-	parts := []string{
-		"tenant_id = " + c.bind("String", scope.TenantID),
-		"timestamp >= " + c.bindTime(from),
-		"timestamp < " + c.bindTime(to),
+// all은 conds를 AND로 잇는다. nested는 OR나 NOT의 안쪽이라는 뜻이다.
+func (c *compiler) all(conds []Condition, nested bool) (string, error) {
+	if len(conds) == 0 {
+		return "", errInvalidQuery
 	}
-	for _, cond := range filter {
-		part, err := c.condition(cond)
-		if err != nil {
+	parts := make([]string, len(conds))
+	for i, cond := range conds {
+		var err error
+		if parts[i], err = c.condition(cond, nested); err != nil {
 			return "", err
 		}
-		parts = append(parts, part)
 	}
 	return strings.Join(parts, " AND "), nil
 }
@@ -218,14 +232,35 @@ func (c *compiler) column(f Field) string {
 }
 
 // condition은 AND로 이을 수 있는 식 하나를 만든다. != 는 값이 없는 이벤트도 포함해 =의 정확한 여집합이 된다.
-func (c *compiler) condition(cond Condition) (string, error) {
+func (c *compiler) condition(cond Condition, nested bool) (string, error) {
+	switch cond.Op {
+	case OpOr:
+		alternatives, _ := cond.Value.([][]Condition)
+		if len(alternatives) == 0 {
+			return "", errInvalidQuery
+		}
+		parts := make([]string, len(alternatives))
+		for i, conds := range alternatives {
+			var err error
+			if parts[i], err = c.all(conds, true); err != nil {
+				return "", err
+			}
+		}
+		return "(" + strings.Join(parts, " OR ") + ")", nil
+	case OpNot:
+		conds, _ := cond.Value.([]Condition)
+		part, err := c.all(conds, true)
+		// IP가 없으면 비교가 NULL이다. 거짓으로 바꿔 두지 않으면 NOT을 붙여도 NULL이라 양쪽에서 빠진다.
+		return "NOT ifNull(" + part + ", 0)", err
+	}
+	c.conditions++
 	kind := cond.Field.kind()
 	if cond.Op == OpText {
 		text, ok := cond.Value.(string)
 		if !ok || kind != kindMessage || !hasToken(text) {
 			return "", errInvalidQuery
 		}
-		return c.text(text), nil
+		return c.text(text, nested), nil
 	}
 
 	// 연산자는 AST의 문자열을 옮기지 않고 여기 적힌 것만 SQL에 쓴다.
@@ -297,7 +332,11 @@ func (c *compiler) condition(cond Condition) (string, error) {
 }
 
 // text는 message에서 단어나 문구를 찾는다. 대소문자는 ASCII에서만 무시한다.
-func (c *compiler) text(text string) string {
+func (c *compiler) text(text string, nested bool) string {
+	if nested {
+		// 인덱스의 전처리가 적용되는지는 실행 계획이 정한다. 빠지면 NOT에서는 이벤트가 오히려 늘어나므로, 인덱스 없이도 맞는 식만 쓴다.
+		return "match(lower(message), " + c.bind("String", phrasePattern(text)) + ")"
+	}
 	// text index로 모든 단어가 든 행만 남긴다. 인덱스의 전처리가 적용되도록 message를 그대로 넘긴다.
 	expr := "hasAllTokens(message, " + c.bind("String", text) + ")"
 	if !strings.ContainsFunc(text, func(r rune) bool { return !isTokenRune(r) }) {

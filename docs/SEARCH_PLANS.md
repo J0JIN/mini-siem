@@ -40,6 +40,21 @@ Skip
   Granules: 4/29
 ```
 
+## OR와 NOT
+
+단어 검색 `hasAllTokens(message, ...)`가 대소문자를 무시하는 것은 실행 계획이 text index의 전처리를 적용할 때뿐이다. `use_skip_indexes`를 끄면 `Failed`가 빠지고, `NOT`에서는 반대로 `Failed`가 결과에 더해진다. 그래서 `OR`와 `NOT` 안의 단어와 문구는 인덱스와 관계없이 맞는 `match(lower(message), ...)`로 찾는다. 이 부분은 인덱스로 범위를 줄이지 못하지만, 바깥에 AND로 이은 단어가 있으면 그 단어의 인덱스를 쓴다.
+
+위 표와 같은 방식으로 다른 합성 이벤트 200,000건(30일, `failed` 5,000건)에서 쟀다. 위 표의 값과 직접 비교할 수 없다.
+
+| 검색 | 쓰인 인덱스 | granule | 건수 쿼리 읽기 / 메모리 / 시간 | 목록 쿼리 읽기 / 메모리 / 시간 |
+|---|---|---|---|---|
+| `failed` | `message_text` | 2/29 | 0.1MiB / 1.0MiB / 22ms | 0.9MiB / 0.9MiB / 11ms |
+| `failed (user7 OR user8)` | `message_text` | 2/29 | 0.7MiB / 1.4MiB / 33ms | 1.3MiB / 0.9MiB / 12ms |
+| `failed NOT user7` | `message_text` | 2/29 | 0.8MiB / 1.4MiB / 32ms | 1.3MiB / 1.0MiB / 12ms |
+| `"failed password" OR "connection reset"` | 없음 | 29/29 | 11.2MiB / 1.4MiB / 38ms | 18.1MiB / 0.6MiB / 22ms |
+| `NOT accepted` | 없음 | 29/29 | 11.2MiB / 1.4MiB / 39ms | 18.1MiB / 0.6MiB / 23ms |
+| `NOT src_ip=10.0.0.8` | 없음 | 29/29 | 5.5MiB / 3.9MiB / 26ms | 5.7MiB / 2.9MiB / 13ms |
+
 ## 건수 쿼리의 방식
 
 이벤트를 25배로 늘린 500만 행에서 세 방식을 비교했다. `GROUPING SETS`가 가장 빠르고, 한 쿼리라 히스토그램과 facet이 같은 데이터를 센다.
