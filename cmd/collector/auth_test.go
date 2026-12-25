@@ -282,7 +282,7 @@ func FuzzAuthLine(f *testing.F) {
 	for _, line := range []string{
 		"Dec 25 13:00:01 h sshd[1]: " + failedLogin, "Feb 29 13:00:01 h sshd[1]: message repeated 9 times: [ " + failedLogin + "]",
 		"2026-12-25T13:00:01+24:00 h sshd: error: PAM: x for \xff from ::1%a", "Dec 25 13:00:01 h su: FAILED SU (to a) b on c",
-		"Dec 25 13:00:01 h sudo: a : 3 incorrect password attempts ; TTY=x", "Dec 25 13:00:01 h x: pam_unix(x:auth): 2 more authentication failures; logname= rhost=h  user=u",
+		"Dec 25 13:00:01 h sudo: a : 3 incorrect password attempts ; TTY=x", "Dec 25 13:00:01 h x: PAM 2 more authentication failures; logname= rhost=h  user=u",
 		xmlLine,
 	} {
 		f.Add(line)

@@ -19,7 +19,8 @@ import (
 //     비밀번호가 없거나 이미 센 시도의 뒷이야기다. 세지 않는다.
 //   - su: util-linux log_syslog()의 "(to root) alice on pts/0"과 shadow의 "+ pts/0 alice:root". 실패는 "FAILED SU"와 "-"다.
 //   - sudo: 명령 한 줄이 성공, "N incorrect password attempts"가 실패 N번이다.
-//   - 그 밖의 프로그램: pam_unix의 "authentication failure" 한 번과 "N more authentication failures" N번.
+//   - 그 밖의 프로그램: pam_unix의 "authentication failure" 한 번과 "PAM N more authentication failures" N번. 뒤의 것은 pam_end()가
+//     정리하면서 남기므로 모듈 이름 없이 "PAM"으로 시작한다(pam_syslog.c).
 //
 // 사용자 이름처럼 공격자가 정하는 값은 공백과 이 문구들을 담을 수 있다. 형식이 고정된 쪽에서부터 맞춘다.
 var (
@@ -36,9 +37,10 @@ var (
 	suShadow    = regexp.MustCompile(`(?s)^([+-]) \S+ ([^\s:]*):(.*)$`)
 
 	// 이유가 있는 줄(NOT in sudoers, command not allowed, a password is required)은 비밀번호 실패가 아니다.
-	sudoLine = regexp.MustCompile(`^([^:]+?) : (?:(\d+) incorrect password attempts? ; )?(?:HOST|TTY|CHROOT|PWD|USER)=`)
+	// sudo-rs는 TTY가 없으면 콜론 뒤에 공백을 두 칸 쓴다.
+	sudoLine = regexp.MustCompile(`^([^:]+?) : +(?:(\d+) incorrect password attempts? ; )?(?:HOST|TTY|CHROOT|PWD|USER)=`)
 
-	pamUnix = regexp.MustCompile(`(?s)^pam_unix\([^()\s]+:auth\): (?:(\d+) more )?authentication failures?; logname=.* rhost=(\S*) *(?:user=(.*))?$`)
+	pamUnix = regexp.MustCompile(`(?s)^(?:pam_unix\([^()\s]+:auth\): authentication failure|PAM (\d+) more authentication failures?); logname=.* rhost=(\S*) *(?:user=(.*))?$`)
 )
 
 // Linux는 rsyslog가 파일에 쓰는 줄을 해석한다. 시각은 "Dec 25 13:00:01"이나 RFC 3339다. 연도와 시간대가 없으면

@@ -262,7 +262,7 @@ go run ./cmd/collector -file app.log -state app.state.json -source-type applicat
 
 ```sh
 go run ./cmd/collector -format linux-auth -file /var/log/auth.log -state auth.state.json -source web-1
-go run ./cmd/collector -format windows-security -file security.xml -state security.state.json -source pc-1
+go run ./cmd/collector -format windows-security -file "$HOME/security.xml" -state security.state.json -source pc-1
 ```
 
 해석하지 못했거나 아래에서 세지 않는 줄은 버리지 않고 일반 텍스트로 보낸다. 이때 시각은 읽은 시각이다. JSON 줄도 일반 텍스트로 보낸다.
@@ -274,35 +274,54 @@ go run ./cmd/collector -format windows-security -file security.xml -state securi
 | sshd | `Accepted ...`, `Failed password ...`, `error: PAM: ... for ... from ...`(keyboard-interactive) | `pam_unix(sshd:auth)`, `Failed publickey`, `Failed none`, `Failed keyboard-interactive/pam`, `Invalid user`, `Connection closed by ...` |
 | su | `(to root) alice on ...`, `FAILED SU ...`, `+`나 `-`로 시작하는 줄. `username`은 바꿀 대상이다 | `pam_unix(su:auth)`, `Successful su for ...`, `FAILED su for ...` |
 | sudo | 실행한 명령(성공), `N incorrect password attempts`(실패 N건) | `pam_unix(sudo:auth)`, `NOT in sudoers`, `a password is required` |
-| 그 밖 | `pam_unix(...:auth)`의 `authentication failure`(1건), `N more authentication failures`(N건) | 다른 PAM 모듈과 프로그램의 줄 |
+| 그 밖 | `pam_unix(...:auth): authentication failure`(1건), `PAM N more authentication failures`(N건) | 다른 PAM 모듈과 프로그램의 줄 |
 
 - 공개 키 거부는 가진 키를 차례로 내보는 정상 로그인에서도 남아 세지 않는다. 비밀번호를 시도하지 않고 끊은 접속도 세지 않는다.
 - `message repeated N times: [ ... ]`는 N건으로 보낸다. 줄 하나는 최대 100건이며, 넘으면 `repeated line counted only up to the limit` 경고를 남긴다.
 - 연도가 없는 시각은 읽은 시각에서 가장 가까운 지난 시각으로 본다. 24시간까지는 앞선 시계로 보아 미래도 받는다. 시간대는 collector를 실행한 PC의 것이므로 로그를 쓴 장비와 다르면 RFC 3339 시각을 쓴다. 30일보다 오래된 줄은 거부되고 위치와 이유가 로그에 남는다.
 
-**`windows-security`**는 한 줄에 이벤트 하나인 XML을 읽는다. 4624는 성공, 4625는 실패다. 4634, 4647, 4648, 4740, 4771, 4776은 `event_code`와 필드만 채우고 `action`은 비워 둔다. 한 번의 실패가 4625와 4776처럼 함께 남기 때문이다. 관리자 PowerShell에서 다음을 실행해 두면 그때부터 생긴 이벤트를 5초마다 파일에 붙인다.
+**`windows-security`**는 한 줄에 이벤트 하나인 XML을 읽는다. 4624는 성공, 4625는 실패다. 4634, 4647, 4648, 4740, 4768, 4771, 4776은 `event_code`와 필드만 채우고 `action`은 비워 둔다. 한 번의 실패가 4625와 4776처럼 함께 남기 때문이다. 관리자 PowerShell에 다음을 붙여 넣으면 그때부터 생긴 이벤트를 5초마다 파일에 붙인다.
 
 ```powershell
-$last = (Get-WinEvent -LogName Security -MaxEvents 1 -ErrorAction Stop).RecordId
-while ($true) {
-  Get-WinEvent -LogName Security -FilterXPath "*[System[(EventID=4624 or EventID=4625 or EventID=4634 or EventID=4647 or EventID=4648 or EventID=4740 or EventID=4771 or EventID=4776) and EventRecordID>$last]]" -Oldest -ErrorAction SilentlyContinue |
-    ForEach-Object { $last = $_.RecordId; $_.ToXml() -replace '[\r\n]+', ' ' } |
-    Out-File -Append security.xml -Encoding utf8
-  Start-Sleep 5
+& {
+  $ErrorActionPreference = 'Stop'
+  $out = "$HOME\security.xml"
+  $ids = (4624, 4625, 4634, 4647, 4648, 4740, 4768, 4771, 4776 | ForEach-Object { "EventID=$_" }) -join ' or '
+  $last = (Get-WinEvent -LogName Security -MaxEvents 1).RecordId
+  while ($true) {
+    try {
+      Get-WinEvent -LogName Security -FilterXPath "*[System[($ids) and EventRecordID>$last]]" -Oldest |
+        ForEach-Object { $last = $_.RecordId; $_.ToXml() -replace '[\r\n]+', ' ' } |
+        Out-File -Append $out -Encoding utf8
+    } catch {
+      if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw }
+    }
+    Start-Sleep 5
+  }
 }
 ```
 
-`wevtutil qe Security /f:xml > security.xml`의 결과는 읽지 못한다. XML은 같지만 이벤트 사이에 줄바꿈이 없고 UTF-8이 아닐 수 있다.
+권한이 없는 것 같은 오류가 나면 보여 주고 끝난다. 꺼져 있던 동안의 이벤트는 모으지 않는다. 보안 로그를 지우면 번호가 처음으로 돌아갈 수 있으므로 다시 시작한다. `wevtutil qe Security /f:xml`의 출력은 이벤트 사이에 줄바꿈이 없고 UTF-8이 아닐 수 있어 읽지 못한다.
 
-한계:
+기본 규칙은 `src_ip`로 묶으므로 IP가 없는 실패를 세지 않는다. 필요하면 [규칙](#탐지-규칙)을 더 만든다.
 
-- `src_ip`가 없는 실패(su, sudo, 콘솔 로그인, IP 대신 호스트 이름만 남은 줄)는 IP별로 묶는 기본 규칙에서 세지 않는다. 호스트 이름은 `attributes.src_host`에 있다.
-- 비밀번호를 시도할 수 없는 서버(공개 키 전용)의 접속 시도와, PAM이 안내 문구를 함께 낸 keyboard-interactive 실패는 세지 못할 수 있다. sudo에서 틀린 뒤 맞게 입력한 것도 세지 않는다.
-- 여러 PAM 모듈을 쓰는 서버에서는 다음 모듈로 성공한 로그인에도 `pam_unix`의 실패가 남아 실패로 셀 수 있다. sshd, su, sudo는 자기 줄로 세므로 관계없다.
-- 도메인 컨트롤러의 로그만 모으면 다른 컴퓨터에서 실패한 로그인은 4771과 4776에만 있어 세지 않는다. `category=authentication event_code=4771`처럼 직접 규칙을 만든다. 4624에는 서비스의 로그온도 들어 있다. `attributes.logon_type`으로 구분한다.
-- 옛 syslogd의 `last message repeated N times`는 원래 줄을 알 수 없어 세지 않는다. 로그에 쓸 수 있는 사용자가 `logger -t sshd`로 만든 줄은 구분할 수 없다.
-- 1,024바이트를 넘는 값은 자른다. 이벤트가 256KiB를 넘거나 4KiB보다 긴 반복 줄이면 `message`도 자른다.
-- `-format`이 없는 이전 버전으로 되돌리려면 먼저 상태 파일의 `offset`과 `end`가 같은지 확인한다. 보내던 묶음이 남아 있으면 이전 버전이 일반 텍스트로 다시 보내 중복된다.
+| 세지 않는 실패 | `query` | `group_by` |
+|---|---|---|
+| Windows NTLM 로그온처럼 `IpAddress`가 `-`인 4625 | `category=authentication action=failure event_code=4625 src_ip=""` | `attributes.workstation`이나 `username` |
+| Linux의 su, sudo, 콘솔 로그인 | `category=authentication action=failure event_code="" src_ip=""` | `username` |
+| IP 대신 호스트 이름만 남은 줄 | `category=authentication action=failure attributes.src_host!=""` | `attributes.src_host` |
+| 도메인 컨트롤러에만 남은 실패: Kerberos의 틀린 비밀번호 | `category=authentication event_code=4771` | `src_ip` |
+| 도메인 컨트롤러에만 남은 실패: Kerberos의 없는 계정 등 | `category=authentication event_code=4768 attributes.status!=0x0` | `src_ip` |
+| 도메인 컨트롤러에만 남은 실패: NTLM | `category=authentication event_code=4776 attributes.status!=0x0` | `attributes.workstation`이나 `username` |
+
+4768과 4776은 성공도 같은 번호라 `status`로 고른다. `attributes.workstation`은 접속한 쪽이 보낸 이름이라 바꿀 수 있다.
+
+그 밖의 한계:
+
+- **세지 못하는 실패:** 공개 키 전용 서버의 접속 시도, PAM이 안내 문구를 함께 낸 keyboard-interactive, sudo에서 틀린 뒤 맞게 입력했거나 권한이 없는 사용자가 틀린 비밀번호, 옛 syslogd의 `last message repeated N times`. sudo-rs는 실패 횟수를 남기지 않아 비밀번호 실패를 모두 세지 못한다.
+- **잘못 셀 수 있는 것:** sshd, su, sudo가 아닌 프로그램이 여러 PAM 모듈을 쓰면 다음 모듈로 성공해도 `pam_unix`의 실패를 센다. 4624에는 서비스의 로그온도 있다(`attributes.logon_type`으로 구분한다). `logger -t sshd`로 만든 줄은 구분할 수 없다.
+- **자르는 값:** 1,024바이트를 넘는 필드. 이벤트가 256KiB를 넘거나 4KiB보다 긴 반복 줄이면 `message`도 자른다.
+- **이전 버전으로 되돌리기:** 먼저 상태 파일의 `offset`과 `end`가 같은지 확인한다. 다르면 남은 묶음을 일반 텍스트로 다시 보내 중복된다.
 
 ## 이벤트 검색
 
