@@ -41,6 +41,23 @@ QUnit.module("format.js", function () {
 		['m="\\"|"', "b=2", 'm="\\"|" b=2'],
 		['"see b=2 there"', "b=2", '"see b=2 there" b=2'], // 문구 안의 같은 글자는 조건이 아니다.
 		["a".repeat(4093), "b=2", null],
+		// OR가 괄호 밖에 있으면 식 전체를 묶어 뜻을 지킨다.
+		["a=1 OR c=3", "b=2", "(a=1 OR c=3) b=2"],
+		[" a=1 or c=3 d=4 | stats count by x", "b=2", "(a=1 or c=3 d=4) b=2 | stats count by x"],
+		["(a=1 OR c=3)OR(d=4)", "b=2", "((a=1 OR c=3)OR(d=4)) b=2"],
+		["(a=1 OR c=3) b=2", "d=4", "(a=1 OR c=3) b=2 d=4"],
+		["NOT (a=1 OR c=3)", "b=2", "NOT (a=1 OR c=3) b=2"],
+		["NOT a=1", "b=2", "NOT a=1 b=2"],
+		// 따옴표 안의 글자는 문법이 아니다.
+		['"a OR b" "OR" m="(" n=")"', "b=2", '"a OR b" "OR" m="(" n=")" b=2'],
+		['m="(\\"" OR n=")"', "b=2", '(m="(\\"" OR n=")") b=2'],
+		// 이미 모든 결과에 걸린 조건만 더하지 않는다.
+		["(a=1 OR c=3) b=2", "b=2", "(a=1 OR c=3) b=2"],
+		["a=1 OR b=2", "b=2", "(a=1 OR b=2) b=2"],
+		["(a=1 OR b=2)", "b=2", "(a=1 OR b=2) b=2"],
+		["not b=2 a=1", "b=2", "not b=2 a=1 b=2"],
+		["a=1 OR " + "(".repeat(31) + "c" + ")".repeat(31), "b=2", "(a=1 OR " + "(".repeat(31) + "c" + ")".repeat(31) + ") b=2"],
+		["a=1 OR " + "(".repeat(32) + "c" + ")".repeat(32), "b=2", null], // 서버는 괄호를 32겹까지 받는다.
 	], function (assert, [query, extra, want]) {
 		assert.equal(addCondition(query, extra), want);
 	});
@@ -57,6 +74,10 @@ QUnit.module("format.js", function () {
 		[Array(50).fill("a").join(" "), "b=1", null], // 서버는 조건을 50개까지 받는다.
 		[Array(50).fill("a").join(" "), "", Array(50).fill("a").join(" ")],
 		["a".repeat(4093), "b=1", null],
+		["a=1 OR c=3", "b=1", "(a=1 OR c=3) b=1"],
+		["a=1 OR c=3", "", "a=1 OR c=3"],
+		[Array(49).fill("(a)").join(" OR "), "b=1", "(" + Array(49).fill("(a)").join(" OR ") + ") b=1"], // 괄호와 OR는 조건이 아니다.
+		[Array(50).fill("a").join(" OR "), "b=1", null],
 	], function (assert, [query, key, want]) {
 		assert.equal(groupQuery(query, key), want);
 	});

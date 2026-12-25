@@ -7,6 +7,7 @@
 		"message", "src_ip", "dst_ip", "username", "process_name", "event_code", "tags"];
 	const MAX_QUERY_BYTES = 4096;
 	const MAX_CONDITIONS = 50;
+	const MAX_DEPTH = 32;
 	const MAX_PATH_DEPTH = 32;
 
 	function pad(n, width) { return String(n).padStart(width || 2, "0"); }
@@ -208,21 +209,31 @@
 		return tooLong(result) ? null : result;
 	}
 
-	// 검색식을 조건 부분과 | 뒤의 명령으로 나눈다. 따옴표 안의 공백과 |는 값이다.
+	// 검색식을 조건 부분과 | 뒤의 명령으로 나눈다. 따옴표 안의 공백, 괄호, |는 값이다. terms에는 괄호와 AND, OR, NOT도 하나씩 들어간다.
 	function splitQuery(query) {
 		const terms = [];
-		for (const match of query.matchAll(/\||(?:"[^"\\]*(?:\\[\s\S][^"\\]*)*"|[^\s"|])+/g)) {
+		for (const match of query.matchAll(/[|()]|(?:"[^"\\]*(?:\\[\s\S][^"\\]*)*"|[^\s"|()])+/g)) {
 			if (match[0] === "|") return { terms: terms, filter: query.slice(0, match.index).trimEnd(), commands: query.slice(match.index) };
 			terms.push(match[0]);
 		}
 		return { terms: terms, filter: query.trimEnd(), commands: "" };
 	}
 
-	// 조건을 명령 앞에 더한다. 이미 있으면 그대로 두고, 검색식이 너무 길어지면 null이다.
+	// 조건을 명령 앞에 더한다. 괄호 밖에 OR가 있으면 지금 식을 괄호로 묶어, 더한 조건이 식 전체에 걸리게 한다.
+	// 모든 결과에 이미 걸린 조건이면 그대로 두고, 검색식의 한도를 넘으면 null이다.
 	function addCondition(query, extra) {
 		const { terms, filter, commands } = splitQuery(query);
-		if (terms.includes(extra)) return query;
-		const result = [filter, extra, commands].filter(Boolean).join(" ");
+		let depth = 0, deepest = 0, either = false, present = false;
+		terms.forEach(function (term, i) {
+			if (term === "(") deepest = Math.max(deepest, ++depth);
+			else if (term === ")") depth--;
+			else if (depth > 0) return;
+			else if (/^or$/i.test(term)) either = true;
+			else if (term === extra && !/^not$/i.test(terms[i - 1])) present = true;
+		});
+		if (present && !either) return query;
+		if (either && deepest >= MAX_DEPTH) return null;
+		const result = [either ? "(" + filter.trim() + ")" : filter, extra, commands].filter(Boolean).join(" ");
 		return tooLong(result) ? null : result;
 	}
 
@@ -243,7 +254,8 @@
 	// 규칙의 검색식에 탐지한 그룹(group_key)을 더한다. 검색식의 한도를 넘거나 검색할 수 없는 그룹이면 null이다.
 	function groupQuery(query, key) {
 		if (key === "") return query;
-		if (hashedGroup(key) || splitQuery(query).terms.length >= MAX_CONDITIONS) return null;
+		const conditions = splitQuery(query).terms.filter(function (term) { return !/^([()]|and|or|not)$/i.test(term); });
+		if (hashedGroup(key) || conditions.length >= MAX_CONDITIONS) return null;
 		return addCondition(query, key);
 	}
 

@@ -195,6 +195,28 @@ test("집계의 그룹을 누르면 그 그룹의 이벤트가 나온다", async
 	await expect(rows(page).locator("td")).toHaveText(["121"]);
 });
 
+test("OR가 있는 검색에서 값과 묶음을 눌러도 조건이 식 전체에 걸린다", async ({ page }) => {
+	// 뒤쪽만 묶이면 앞쪽의 40건이 함께 나온다.
+	const either = `source=${source} src_ip=198.51.100.0 OR source=${source} "E2E special"`;
+	await openSearch(page, either);
+	await expect(status(page)).toHaveText(/^이벤트 41건/);
+	await page.locator("#search-facets").getByRole("button", { name: "4 높음" }).click();
+	await expect(page.getByLabel("검색식")).toHaveValue(`(${either}) severity=4`);
+	await expect(status(page)).toHaveText(/^이벤트 1건/);
+
+	await openSearch(page, `${either} | stats count by src_ip`);
+	await expect(status(page)).toHaveText(/^이벤트 41건 · 그룹 2개/);
+	await page.locator("#search-table").getByRole("button", { name: "192.0.2.10" }).click();
+	await expect(page.getByLabel("검색식")).toHaveValue(`(${either}) src_ip=192.0.2.10`);
+	await expect(status(page)).toHaveText(/^이벤트 1건/);
+
+	await openSearch(page, `source=${source} NOT (src_ip=198.51.100.0 OR special)`);
+	await expect(status(page)).toHaveText(/^이벤트 80건/);
+	await search(page, `source=${source} (special OR`);
+	await expect(page.locator("#search-error")).toContainText("OR needs a condition on both sides");
+	await expect(page.locator("#search-error mark")).toHaveText("O");
+});
+
 test("키보드만으로 검색, 상세, 히스토그램, 페이지 이동을 한다", async ({ page }) => {
 	const tabTo = async (locator) => {
 		for (let i = 0; i < 200; i++) {

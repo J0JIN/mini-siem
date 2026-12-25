@@ -32,10 +32,12 @@ type rawQuery struct {
 	Commands []rawCommand `parser:"( Pipe @@ )*"`
 }
 
+// rawTerm은 괄호 하나이거나, 단어나 문구 또는 비교 하나다. 괄호의 짝은 Parse가 맞춘다.
 type rawTerm struct {
-	Left  word      `parser:"@@"`
+	Paren *paren    `parser:"  @@"`
+	Left  *word     `parser:"| @@"`
 	Op    *operator `parser:"( @@"`
-	Value *word     `parser:"@@ )?"`
+	Value *word     `parser:"  @@ )?"`
 }
 
 type rawCommand struct {
@@ -52,6 +54,11 @@ type word struct {
 type operator struct {
 	Pos   lexer.Position
 	Value string `parser:"@Op"`
+}
+
+type paren struct {
+	Pos   lexer.Position
+	Value string `parser:"@Paren"`
 }
 
 type name struct {
@@ -71,6 +78,7 @@ var (
 			{Name: "String", Pattern: `"(\\[\s\S]|[^"\\])*"`},
 			{Name: "Op", Pattern: `!=|>=|<=|=|>|<`},
 			{Name: "Pipe", Pattern: `\|`},
+			{Name: "Paren", Pattern: `[()]`},
 			{Name: "Word", Pattern: "[^\\s\\p{Z}\\p{Cc}\\p{Cf}\"“”‘’'`=!<>|()\\[\\]{}*?^~\\\\;,]+"},
 			{Name: "Illegal", Pattern: `[\s\S]`},
 		})),
@@ -78,6 +86,7 @@ var (
 	)
 	illegalToken = parser.Lexer().Symbols()["Illegal"]
 	pipeToken    = parser.Lexer().Symbols()["Pipe"]
+	parenToken   = parser.Lexer().Symbols()["Paren"]
 
 	uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 	fieldNames  = strings.Join(slices.Sorted(maps.Keys(fields)), ", ")
@@ -143,6 +152,8 @@ func describeUnexpected(tok lexer.Token) *offsetError {
 		message = "the query ends where a value or a command is expected"
 	} else if tok.Type == pipeToken {
 		message = "a value or a command is expected before |"
+	} else if tok.Type == parenToken {
+		message = "parentheses can only group whole conditions; write a value here, in double quotes if it contains one"
 	} else if strings.HasPrefix(tok.Value, `"`) {
 		message = "a command name is expected after |"
 	}
@@ -153,12 +164,10 @@ func describeIllegal(tok word) error {
 	switch tok.Value {
 	case `"`:
 		return errorAt(tok, "the quoted text has no closing quote")
-	case "(", ")":
-		return errorAt(tok, "parentheses and functions are not supported")
 	case "*", "?", "^", "~", "[", "]", "{", "}":
 		return errorAt(tok, "wildcards and regular expressions are not supported; use double quotes to search for this character")
 	case "!":
-		return errorAt(tok, "NOT is not supported; use field!=value")
+		return errorAt(tok, "! is only allowed in field!=value; use NOT before a condition")
 	case "'", "`", "“", "”", "‘", "’":
 		return errorAt(tok, `only straight double quotes (") can quote text`)
 	}
@@ -203,57 +212,193 @@ func parse(input string, filterOnly bool) (Query, error) {
 
 func quoted(tok word) bool { return strings.HasPrefix(tok.Value, `"`) }
 
+// parseTerms는 우선순위가 NOT, AND, OR 순인 조건을 읽는다.
 func parseTerms(terms []rawTerm) ([]Condition, error) {
-	var filter []Condition
-	var and *word // 뒤에 조건이 와야 하는 AND
-	end := -1     // 앞 조건이 끝난 위치
-	for _, t := range terms {
-		if t.Left.Pos.Offset == end {
-			return nil, errorAt(t.Left, `conditions must be separated by a space; write a quote inside quoted text as \"`)
-		}
-		last := t.Left
-		if t.Value != nil {
-			last = *t.Value
-		}
-		end = last.Pos.Offset + len(last.Value)
-
-		if t.Op == nil {
-			switch strings.ToUpper(t.Left.Value) {
-			case "AND":
-				if len(filter) == 0 || and != nil {
-					return nil, errorAt(t.Left, "AND needs a condition on both sides")
-				}
-				and = &t.Left
-				continue
-			case "OR", "NOT":
-				return nil, errorAt(t.Left, "OR and NOT are not supported; use double quotes to search for the word")
-			}
-		}
-		if len(filter) == MaxConditions {
-			return nil, errorAt(t.Left, "the query exceeds %d conditions", MaxConditions)
-		}
-		c, err := parseCondition(t)
-		if err != nil {
-			return nil, err
-		}
-		filter = append(filter, c)
-		and = nil
+	if len(terms) == 0 {
+		return nil, nil
 	}
-	if and != nil {
-		return nil, errorAt(*and, "AND needs a condition on both sides")
+	p := termParser{terms: terms}
+	filter, err := p.or()
+	if err == nil && len(p.terms) > 0 { // 짝이 없는 )에서만 먼저 멈춘다.
+		err = errorAt(p.terms[0].first(), "this ) has no matching (")
+	}
+	// 오류가 여럿이면 앞에 있는 것을 알린다.
+	var at, spacing *offsetError
+	if errors.As(checkSpacing(terms), &spacing) && (!errors.As(err, &at) || spacing.offset <= at.offset) {
+		err = spacing
+	}
+	if err != nil {
+		return nil, err
 	}
 	return filter, nil
 }
 
+func (t rawTerm) first() word {
+	if t.Paren != nil {
+		return word(*t.Paren)
+	}
+	return *t.Left
+}
+
+// keyword는 AND, OR, NOT, (, ) 중 하나이며, 조건이면 빈 문자열이다.
+func (t rawTerm) keyword() string {
+	if t.Paren != nil {
+		return t.Paren.Value
+	}
+	if upper := strings.ToUpper(t.Left.Value); t.Op == nil && slices.Contains([]string{"AND", "OR", "NOT"}, upper) {
+		return upper
+	}
+	return ""
+}
+
+// checkSpacing은 붙여 쓴 조건을 거부한다. 괄호는 안쪽과 AND, OR, NOT에는 붙여 쓸 수 있다.
+func checkSpacing(terms []rawTerm) error {
+	end, previous := -1, "" // 앞 항목이 끝난 위치와 종류
+	for _, t := range terms {
+		tok, kind := t.first(), t.keyword()
+		if tok.Pos.Offset == end {
+			switch {
+			case previous == "(" || kind == ")":
+			case kind == "(" && previous != "" && previous != ")", previous == ")" && kind != "" && kind != "(":
+			case kind == "(" || previous == ")":
+				return errorAt(tok, "conditions must be separated by a space; use double quotes to search for ( or )")
+			default:
+				return errorAt(tok, `conditions must be separated by a space; write a quote inside quoted text as \"`)
+			}
+		}
+		if t.Value != nil {
+			tok = *t.Value
+		}
+		end, previous = tok.Pos.Offset+len(tok.Value), kind
+	}
+	return nil
+}
+
+type termParser struct {
+	terms      []rawTerm // 아직 읽지 않은 항목
+	conditions int
+	depth      int // 열려 있는 괄호 수
+}
+
+// peek은 다음 항목의 종류다. 끝이면 ")"와 같이 다룬다.
+func (p *termParser) peek() string {
+	if len(p.terms) == 0 {
+		return ")"
+	}
+	return p.terms[0].keyword()
+}
+
+func (p *termParser) next() rawTerm {
+	t := p.terms[0]
+	p.terms = p.terms[1:]
+	return t
+}
+
+// or는 끝이나 )까지 읽는다. 결과는 AND로 잇는 조건이라, 괄호로 묶은 AND는 바깥의 AND와 합쳐진다.
+func (p *termParser) or() ([]Condition, error) {
+	var alternatives [][]Condition
+	for {
+		conds, err := p.and()
+		if err != nil {
+			return nil, err
+		}
+		alternatives = append(alternatives, conds)
+		if p.peek() != "OR" {
+			break
+		}
+		if tok := p.next().first(); p.peek() == ")" {
+			return nil, errorAt(tok, "OR needs a condition on both sides")
+		}
+	}
+	if len(alternatives) == 1 {
+		return alternatives[0], nil
+	}
+	return []Condition{{Op: OpOr, Value: alternatives}}, nil
+}
+
+func (p *termParser) and() ([]Condition, error) {
+	var all []Condition
+	for {
+		conds, err := p.not()
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, conds...)
+		switch p.peek() {
+		case "OR", ")":
+			return all, nil
+		case "AND":
+			if tok := p.next().first(); p.peek() == ")" {
+				return nil, errorAt(tok, "AND needs a condition on both sides")
+			}
+		}
+	}
+}
+
+// not은 조건 하나나 괄호 하나를 앞의 NOT과 함께 읽는다. 거듭 쓴 NOT은 홀수 번일 때만 뜻이 있어 깊어지지 않는다.
+func (p *termParser) not() ([]Condition, error) {
+	negated := false
+	for p.peek() == "NOT" {
+		if tok := p.next().first(); p.peek() == ")" {
+			return nil, errorAt(tok, "NOT needs a condition after it")
+		}
+		negated = !negated
+	}
+	conds, err := p.primary()
+	if err != nil || !negated {
+		return conds, err
+	}
+	return []Condition{{Op: OpNot, Value: conds}}, nil
+}
+
+// primary는 읽을 항목이 있을 때만 부른다.
+func (p *termParser) primary() ([]Condition, error) {
+	t := p.next()
+	tok := t.first()
+	switch kind := t.keyword(); kind {
+	case "AND", "OR":
+		return nil, errorAt(tok, "%s needs a condition on both sides", kind)
+	case ")":
+		return nil, errorAt(tok, "this ) has no matching (")
+	case "(":
+		if p.depth == MaxDepth {
+			return nil, errorAt(tok, "parentheses are nested more than %d levels deep", MaxDepth)
+		}
+		if len(p.terms) == 0 {
+			return nil, errorAt(tok, "this ( has no matching )")
+		}
+		if p.peek() == ")" {
+			return nil, errorAt(tok, "there is no condition inside the parentheses")
+		}
+		p.depth++
+		conds, err := p.or()
+		if err != nil {
+			return nil, err
+		}
+		if len(p.terms) == 0 {
+			return nil, errorAt(tok, "this ( has no matching )")
+		}
+		p.next()
+		p.depth--
+		return conds, nil
+	}
+	if p.conditions == MaxConditions {
+		return nil, errorAt(tok, "the query exceeds %d conditions", MaxConditions)
+	}
+	p.conditions++
+	c, err := parseCondition(t)
+	return []Condition{c}, err
+}
+
 func parseCondition(t rawTerm) (Condition, error) {
 	if t.Op == nil {
-		text, err := tokenText(t.Left)
+		text, err := tokenText(*t.Left)
 		if err == nil && !hasToken(text) {
-			err = errorAt(t.Left, "the search text needs at least one letter or digit")
+			err = errorAt(*t.Left, "the search text needs at least one letter or digit")
 		}
 		return Condition{Field{Name: "message"}, OpText, text}, err
 	}
-	field, err := parseField(t.Left)
+	field, err := parseField(*t.Left)
 	if err != nil {
 		return Condition{}, err
 	}

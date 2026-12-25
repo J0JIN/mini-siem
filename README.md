@@ -331,7 +331,7 @@ curl -X POST http://127.0.0.1:8080/api/v1/rules/<id>/preview
 | 404 | `rule_not_found` | 그 id의 규칙이 없다 |
 | 409 | `rule_running` | 다른 곳에서 실행 중이다 |
 | 409 | `rule_changed` | 실행하는 동안 규칙이 바뀌거나 지워져 결과를 버렸다 |
-| 422 | `stored_rule_invalid` | DB에서 직접 고친 규칙처럼 저장된 내용을 해석할 수 없다 |
+| 422 | `stored_rule_invalid` | DB에서 직접 고쳤거나 더 새로운 버전의 문법을 쓴 규칙처럼 저장된 내용을 해석할 수 없다 |
 | 429 | `too_many_requests` | `preview`와 `run`은 검색과 같은 동시 실행 상한을 쓴다. `Retry-After` 뒤에 보낸다 |
 | 503 | `evaluation_timeout`, `evaluation_memory_limit`, `evaluation_failed` | 평가가 요청을 받은 뒤 6.5초 안에 끝나지 않았거나, 쿼리의 메모리 상한 256MiB를 넘었거나, ClickHouse 오류다. `run`이면 실패한 실행으로 기록된다 |
 | 503 | `rule_store_failed` | PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다. `run`의 결과를 기록하지 못했으면 규칙이 최대 20초 동안 `rule_running`일 수 있다 |
