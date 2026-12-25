@@ -480,12 +480,47 @@ QUnit.module("search.js", function (hooks) {
 			assert.equal(network.count() + files.length, 0, "끝없이 반복하지 않는다");
 			assert.true(message().includes("파일은 만들지 않았습니다."));
 			button("다시 시도").trigger("click");
-			await network.take().reply(200, result([event(2)], { total: 2 }));
+			const again = network.take();
+			assert.deepEqual([again.body.page_size, again.body.cursor], [1, "c1"], "실패한 자리와 크기에서 잇는다");
+			await again.reply(200, result([event(2)], { total: 2 }));
 			assert.equal(message(), "이벤트 2건을 모두 저장했습니다.");
 
 			await fail(await begin("| limit 5", "json"));
 			assert.equal(network.count(), 0, "limit이 있으면 줄여도 같다");
 			assert.equal(button("다시 시도").length, 1);
+		});
+
+		QUnit.test.each("이어 읽을 수 없는 검색은 시간이 초과돼도 줄이지 않고, 다시 시도하면 처음 크기로 읽는다", {
+			"집계": ["| stats count by host", Array(600).fill({ key: "a", count: 1 }), "그룹 600개를 저장했습니다."],
+			"다른 정렬": ["| sort host asc", Array(600).fill(event(1)), "이벤트 600건을 모두 저장했습니다."],
+		}, async function (assert, [query, items, want]) {
+			const fail = { code: "search_timeout", message: "m", details: {}, request_id: "r" };
+			let request = await begin(query, "json", items);
+			for (const expire of [false, true, false]) { // 한 번 초과한 뒤에도, 이어서 초과한 뒤에도 같다.
+				assert.equal(request.body.page_size, 1000);
+				await (expire ? request.expire() : request.reply(503, fail));
+				assert.equal(network.count() + files.length, 0, "바로 알린다");
+				button("다시 시도").trigger("click");
+				request = network.take();
+			}
+			// 크기 때문에 줄이다가 끝내 실패해도 처음 크기로 돌아간다.
+			for (const size of [1000, 250, 62, 15, 3, 1]) {
+				assert.equal(request.body.page_size, size);
+				await request.reply(422, { ...fail, code: "result_too_large" });
+				if (size > 1) request = network.take();
+			}
+			button("다시 시도").trigger("click");
+			request = network.take();
+			assert.equal(request.body.page_size, 1000);
+			await request.reply(200, result(items));
+			assert.equal(message(), want);
+			assert.equal(files[0].name, FILE + ".json");
+		});
+
+		QUnit.test("크기를 줄여 받은 집계는 줄인 수까지라고 알린다", async function (assert) {
+			await (await begin("| stats count by host", "json")).reply(422, { code: "result_too_large", message: "m", details: {}, request_id: "r" });
+			await network.take().reply(200, result(Array(250).fill({ key: "a", count: 1 })));
+			assert.equal(message(), "그룹 250개를 저장했습니다. 250개까지만 받아 그룹이 더 있을 수 있습니다. 더 있는지는 API가 알려 주지 않습니다.");
 		});
 
 		QUnit.test("429는 기다렸다 같은 요청을 다시 보내고, 기다리는 중에도 취소한다", async function (assert) {

@@ -22,7 +22,8 @@
 	const EXPORT_MIB = 100;
 	const EXPORT_PAGE = 1000; // 서버가 받는 가장 큰 page_size
 	// page_size를 줄이면 나을 수 있는 오류. timeout은 브라우저가 기다리다 끊은 것이다.
-	const EXPORT_SHRINK = ["result_too_large", "search_memory_limit", "search_timeout", "timeout"];
+	const EXPORT_LARGE = ["result_too_large", "search_memory_limit"];
+	const EXPORT_SLOW = ["search_timeout", "timeout"];
 	const EXPORT_BUSY = 30;   // 429를 이만큼 이어서 받으면 멈추고 알린다.
 
 	const PREFS_KEY = "minisiem.search";
@@ -461,10 +462,14 @@
 					$progress.text("서버가 바빠 " + error.retryAfter + "초 기다리는 중");
 					await new Promise(function (resolve) { setTimeout(resolve, error.retryAfter * 1000); });
 					if (signal.aborted) return;
-				} else if (EXPORT_SHRINK.includes(error.code) && asked > 1 && !job.limit) {
+				} else if (asked > 1 && !job.limit && (EXPORT_LARGE.includes(error.code) || job.paged && EXPORT_SLOW.includes(error.code))) {
 					job.size = Math.floor(asked / 4) || 1; // 커서는 그대로 쓸 수 있다.
 					return;
-				} else throw error;
+				} else {
+					// 이어 읽을 수 없으면 줄인 크기가 곧 결과의 크기다. 다시 시도할 때는 처음 크기로 읽는다.
+					if (!job.paged) job.size = EXPORT_PAGE;
+					throw error;
+				}
 			}
 		}
 		if (signal.aborted) return;
