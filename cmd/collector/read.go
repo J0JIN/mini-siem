@@ -38,9 +38,12 @@ const (
 	formatText    = "text"
 	formatLinux   = "linux-auth"
 	formatWindows = "windows-security"
+	formatECS     = "ecs"
 )
 
-func validFormat(s string) bool { return s == formatText || s == formatLinux || s == formatWindows }
+func validFormat(s string) bool {
+	return s == formatText || s == formatLinux || s == formatWindows || s == formatECS
+}
 
 var bom = []byte("\ufeff")
 
@@ -159,9 +162,8 @@ func (b *batch) add(line []byte, s state, logger *slog.Logger) bool {
 	if len(trimmed) == 0 {
 		return true
 	}
-	auth := s.Format == formatLinux || s.Format == formatWindows
-	// 인증 로그에는 JSON 줄이 없다. 그대로 보내면 로그에 끼어든 줄이 모든 필드를 정할 수 있다.
-	if !auth && trimmed[0] == '{' && json.Valid(trimmed) {
+	// 인증 로그에는 JSON 줄이 없다. 그대로 보내면 로그에 끼어든 줄이 모든 필드를 정할 수 있다. ECS 줄은 아래에서 바꾼다.
+	if (s.Format == "" || s.Format == formatText) && trimmed[0] == '{' && json.Valid(trimmed) {
 		b.offsets = append(b.offsets, b.end)
 		b.body = append(append(b.body, trimmed...), '\n')
 		return true
@@ -169,6 +171,14 @@ func (b *batch) add(line []byte, s state, logger *slog.Logger) bool {
 	valid := utf8.Valid(line)
 	line = bytes.TrimPrefix(bytes.TrimSuffix(bytes.TrimSuffix(line, []byte("\n")), []byte("\r")), bom)
 	encoded, count := authLine(s, line)
+	if s.Format == formatECS {
+		if out, lost, ok := ecsLine(s.Text, trimmed); ok {
+			encoded, count = out, 1
+			if lost != "" {
+				logger.Warn("event cannot be stored as is, parts dropped", "offset", b.end, "dropped", lost)
+			}
+		}
+	}
 	if count == 0 {
 		encoded, count = s.Text.line(s.ReadAt, line), 1
 	}

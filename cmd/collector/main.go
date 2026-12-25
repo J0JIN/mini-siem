@@ -49,9 +49,9 @@ func parseFlags(args []string, output io.Writer) (c *collector, fromEnd bool, er
 	fs.StringVar(&c.path, "file", "", "읽을 로그 파일(필수)")
 	fs.StringVar(&c.statePath, "state", "", "읽은 위치를 남길 상태 파일(필수)")
 	fs.BoolVar(&fromEnd, "from-end", false, "상태 파일이 없을 때 이미 있는 내용을 건너뛴다")
-	fs.StringVar(&c.format, "format", formatText, "줄의 형식: text, linux-auth, windows-security")
+	fs.StringVar(&c.format, "format", formatText, "줄의 형식: text, linux-auth, windows-security, ecs")
 	base := fs.String("url", "http://127.0.0.1:8080", "수집 API 주소")
-	fs.StringVar(&c.text.SourceType, "source-type", "application", "일반 텍스트 줄의 source_type")
+	fs.StringVar(&c.text.SourceType, "source-type", "application", "일반 텍스트 줄과 인증이 아닌 ECS 이벤트의 source_type")
 	fs.StringVar(&c.text.Source, "source", "", "일반 텍스트 줄의 source(기본값은 파일 이름)")
 	fs.StringVar(&c.text.Host, "host", "", "일반 텍스트 줄의 host")
 	fs.IntVar(&c.text.Severity, "severity", 1, "일반 텍스트 줄의 severity(1~5)")
@@ -64,7 +64,7 @@ func parseFlags(args []string, output io.Writer) (c *collector, fromEnd bool, er
 	case c.path == "" || c.statePath == "":
 		return nil, false, errors.New("-file과 -state가 필요합니다")
 	case !validFormat(c.format):
-		return nil, false, errors.New("-format은 text, linux-auth, windows-security 중 하나여야 합니다")
+		return nil, false, errors.New("-format은 text, linux-auth, windows-security, ecs 중 하나여야 합니다")
 	}
 	if c.url, err = bulk.URL(*base); err != nil {
 		return nil, false, err
