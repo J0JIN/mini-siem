@@ -406,14 +406,12 @@ curl -H 'Content-Type: application/json' http://127.0.0.1:8080/api/v1/saved-sear
 
 - 100개까지 저장한다. 동시에 저장하면 그 요청 수만큼 조금 넘을 수 있다.
 - 검색식은 저장할 때만 검증한다. 업그레이드로 문법이 바뀌어 틀리게 된 식도 목록에 보이고, 실행하면 검색식 오류가 나온다.
-- 이 경로의 `POST`와 `DELETE`는 다른 사이트의 화면이 보낸 요청을 `Sec-Fetch-Site`와 `Origin` 헤더로 가려 거부한다. 리버스 프록시를 두면 `Host`를 그대로 넘겨야 한다.
 
 | 상태 | `code` | 뜻 |
 |---|---|---|
 | 400 | `invalid_query`, `invalid_time`, `invalid_time_range` | 검색과 같다 |
 | 400 | `invalid_saved_search` | 이름이나 `range`가 틀렸다. `details.errors`에 필드마다 `field`와 `message`가 있다 |
 | 400 | `invalid_request`, `invalid_id` | 모르는 필드가 있거나 JSON 객체가 아니다. id가 UUID가 아니다 |
-| 403 | `cross_origin_request` | 다른 사이트에서 보낸 요청이다 |
 | 404 | `saved_search_not_found` | 그 id의 저장된 검색이 없다 |
 | 409 | `saved_search_exists` | 같은 이름이 있다. 있던 것은 바뀌지 않는다 |
 | 409 | `saved_search_limit` | 이미 100개다. 쓰지 않는 것을 지운다 |

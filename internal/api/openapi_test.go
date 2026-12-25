@@ -591,9 +591,6 @@ func testOpenAPIResponses(t *testing.T, doc openAPI, ops map[string]apiOperation
 					send(okStore, req)
 				}
 				req := good()
-				req.Header.Set("Origin", "http://other.example")
-				send(okStore, req)
-				req = good()
 				req.URL.Path = strings.Replace(req.URL.Path, testID, "x", 1)
 				send(okStore, req)
 				if op.RequestBody.Content != nil {

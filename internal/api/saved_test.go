@@ -107,34 +107,32 @@ func TestSavedSearchAPI(t *testing.T) {
 	} {
 		expect(tt.name, callSaved(env, "POST", "", tt.body), tt.status, tt.want)
 	}
-	expect("Content-Type", do(env, newRequest("saved-searches", "text/plain", strings.NewReader(savedBody(fields{"name": "x"})))), 415, "unsupported_media_type")
+	// 다른 사이트의 화면이 사전 요청 없이 보낼 수 있는 형식은 모두 거부하고, 사전 요청은 허용하지 않는다.
+	for _, contentType := range []string{"text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x", ""} {
+		expect("Content-Type "+contentType, do(env, newRequest("saved-searches", contentType, strings.NewReader(savedBody(fields{"name": "x"})))), 415, "unsupported_media_type")
+	}
+	for path, method := range map[string]string{"": "POST", "/" + saved[0].ID: "DELETE"} {
+		req := newRequest("saved-searches"+path, "", nil)
+		req.Method = "OPTIONS"
+		req.Header.Set("Origin", "http://other.example")
+		req.Header.Set("Access-Control-Request-Method", method)
+		req.Header.Set("Access-Control-Request-Headers", "content-type")
+		rec := do(env, req)
+		if rec.Code != 405 {
+			t.Errorf("OPTIONS %s = %d", path, rec.Code)
+		}
+		for name := range rec.Header() {
+			if strings.HasPrefix(name, "Access-Control-") {
+				t.Errorf("OPTIONS %s: %s 헤더가 있다", path, name)
+			}
+		}
+	}
 	for path, allow := range map[string]string{"": "GET, HEAD, POST", "/" + saved[0].ID: "DELETE"} {
 		if rec := callSaved(env, "PUT", path, savedBody(nil)); rec.Code != 405 || rec.Header().Get("Allow") != allow {
 			t.Errorf("PUT %s = %d, Allow %q", path, rec.Code, rec.Header().Get("Allow"))
 		}
 	}
 
-	// 다른 사이트의 화면이 보낸 바꾸는 요청만 막는다. httptest의 Host는 example.com이다.
-	for _, tt := range []struct {
-		header, value string
-		refused       bool
-	}{
-		{"Origin", "http://secret-value.example", true}, {"Origin", "null", true}, {"Sec-Fetch-Site", "cross-site", true}, {"Sec-Fetch-Site", "same-site", true},
-		{"Origin", "http://example.com", false}, {"Sec-Fetch-Site", "same-origin", false},
-	} {
-		for _, c := range []struct{ method, path, body, passed string }{
-			{"POST", "", savedBody(fields{"name": "직접"}), "saved_search_exists"}, {"DELETE", "/" + testID, "", "saved_search_not_found"}, {"GET", "", "", `"items"`},
-		} {
-			req := newRequest("saved-searches"+c.path, "application/json", strings.NewReader(c.body))
-			req.Method = c.method
-			req.Header.Set(tt.header, tt.value)
-			rec := do(env, req)
-			refused := rec.Code == 403 && strings.Contains(rec.Body.String(), `"code":"cross_origin_request"`)
-			if want := tt.refused && c.method != "GET"; refused != want || !refused && !strings.Contains(rec.Body.String(), c.passed) {
-				t.Errorf("%s %s: %s = %d %s", tt.header, tt.value, c.method, rec.Code, rec.Body)
-			}
-		}
-	}
 	if got := list(); len(got) != len(saved) {
 		t.Errorf("거부한 요청 뒤의 목록 = %+v", got)
 	}

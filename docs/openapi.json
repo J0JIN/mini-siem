@@ -575,14 +575,6 @@
               }
             }
           },
-          "403": {
-            "description": "다른 사이트의 화면이 보낸 요청이다. `Sec-Fetch-Site`나 `Origin` 헤더로 판단한다.",
-            "content": {
-              "application/json": {
-                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["cross_origin_request"]}}}]}
-              }
-            }
-          },
           "408": {"$ref": "#/components/responses/BodyTimeout"},
           "409": {
             "description": "같은 이름이 있거나 이미 100개를 저장했다. 있던 것은 바뀌지 않는다.",
@@ -640,14 +632,6 @@
             "content": {
               "application/json": {
                 "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["invalid_id"]}}}]}
-              }
-            }
-          },
-          "403": {
-            "description": "다른 사이트의 화면이 보낸 요청이다. `Sec-Fetch-Site`나 `Origin` 헤더로 판단한다.",
-            "content": {
-              "application/json": {
-                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["cross_origin_request"]}}}]}
               }
             }
           },

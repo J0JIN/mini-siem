@@ -45,8 +45,8 @@ func routes(logger *slog.Logger, clickhouse, postgres Pinger, store EventStore, 
 		{"/api/v1/events/bulk", []string{"POST"}, m.countIngest(ingest.handler(bulkRoute))},
 		{"/api/v1/events/search", []string{"POST"}, countResults(m.searchRequests.addResult, search.search)},
 		{"/api/v1/events/{id}", []string{"GET", "HEAD"}, search.detail},
-		{"/api/v1/saved-searches", []string{"GET", "HEAD", "POST"}, sameOrigin(saved.collection)},
-		{"/api/v1/saved-searches/{id}", []string{"DELETE"}, sameOrigin(saved.remove)},
+		{"/api/v1/saved-searches", []string{"GET", "HEAD", "POST"}, saved.collection},
+		{"/api/v1/saved-searches/{id}", []string{"DELETE"}, saved.remove},
 		{"/api/v1/rules", []string{"GET", "HEAD", "POST"}, rule.collection},
 		{"/api/v1/rules/{id}", []string{"GET", "HEAD", "PUT", "DELETE"}, rule.item},
 		{"/api/v1/rules/{id}/preview", []string{"POST"}, rule.preview},
@@ -55,18 +55,6 @@ func routes(logger *slog.Logger, clickhouse, postgres Pinger, store EventStore, 
 		{"/api/v1/alerts/{id}", []string{"GET", "HEAD"}, alert.detail},
 		{"/api/v1/alerts/{id}/status", []string{"PATCH"}, alert.setStatus},
 		{"/api/v1/dashboard/summary", []string{"GET", "HEAD"}, alert.dashboard},
-	}
-}
-
-// sameOrigin은 다른 사이트의 화면이 보낸 바꾸는 요청을 거부한다. GET과 HEAD, 브라우저가 아닌 클라이언트는 그대로 받는다.
-func sameOrigin(next http.HandlerFunc) http.HandlerFunc {
-	var protection http.CrossOriginProtection
-	return func(w http.ResponseWriter, r *http.Request) {
-		if protection.Check(r) != nil {
-			writeError(w, r, http.StatusForbidden, "cross_origin_request", "다른 사이트에서 보낸 요청은 받지 않습니다.", nil)
-			return
-		}
-		next(w, r)
 	}
 }
 
