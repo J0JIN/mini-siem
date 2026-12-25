@@ -415,6 +415,8 @@ func TestECSDatabase(t *testing.T) {
 	if want := []string{`같은 호스트의 반복 악성코드 차단: host="pc-1" 3`, "반복 로그인 실패: src_ip=192.0.2.1 5"}; !slices.Equal(detected, want) {
 		t.Errorf("%q, want %q", detected, want)
 	}
+	_ = child.Process.Kill()
+	_ = child.Wait() // 로그를 쓰는 프로세스가 끝난 뒤에 읽는다.
 	if strings.Contains(logs.String(), "rejected\",\"offset") || strings.Contains(logs.String(), "dropped") {
 		t.Errorf("로그: %s", logs.String())
 	}
