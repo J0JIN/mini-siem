@@ -282,6 +282,7 @@ func (c *collector) send(ctx context.Context, b batch) (bool, error) {
 			c.logger.Warn("send failed, retrying", "offset", c.state.Offset, "attempt", attempt+1, "cause", err.Error())
 		}
 		last = err.Error()
+		c.check = true // maxStepGap보다 짧은 재시도 동안에도 바뀌었을 수 있다.
 		if !bulk.Sleep(ctx, wait) {
 			return false, nil
 		}

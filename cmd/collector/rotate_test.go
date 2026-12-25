@@ -300,6 +300,22 @@ func TestSameHeader(t *testing.T) {
 		f.during(func() { f.append(f.path, "넷\n") })
 		check(t, f)
 	})
+	inBubble(t, "짧은 재시도 중 copytruncate", func(t *testing.T, f *fixture) {
+		f.append(f.path, "머리말\n")
+		f.intercept = func(w http.ResponseWriter, _ *http.Request) error {
+			f.intercept = nil
+			time.Sleep(time.Second) // 재시도까지 더해도 maxStepGap보다 짧다.
+			change(f)
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return nil
+		}
+		f.during(func() { f.append(f.path, "넷\n") })
+		check(t, f)
+		if len(f.requestedAt) < 2 || f.requestedAt[1].Sub(f.requestedAt[0]) >= maxStepGap {
+			t.Errorf("재시도가 짧지 않다: %v", f.requestedAt)
+		}
+	})
 	inBubble(t, "상태 저장이 막힌 동안 copytruncate", func(t *testing.T, f *fixture) {
 		f.append(f.path, "머리말\n")
 		blocker := f.statePath() + tmpSuffix
