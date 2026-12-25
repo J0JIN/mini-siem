@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"minisiem/internal/authlog"
 )
 
 const (
@@ -33,6 +35,9 @@ type state struct {
 	Fingerprint string      `json:"fingerprint"`  // [0, End)의 지문
 	ReadAt      time.Time   `json:"read_at"`      // 이 뒤에 바뀐 교체 파일에는 읽지 않은 줄이 있을 수 있다.
 	Text        textOptions `json:"text"`
+
+	Format string       `json:"format,omitempty"` // 이전 버전의 상태에는 없다.
+	Zone   authlog.Zone `json:"zone,omitempty"`   // 시간대가 없는 시각의 해석. formatLinux에만 있다.
 }
 
 func newState(file string, readAt time.Time) state {
@@ -59,6 +64,8 @@ func loadState(statePath, file string) (state, error) {
 	case s.ID == "" || s.Offset < 0 || s.End < s.Offset || (s.End > 0) != (s.Fingerprint != ""),
 		s.ReadAt.IsZero(), s.End > s.Offset && s.Text == textOptions{}:
 		return state{}, errors.New("상태 파일이 손상됐습니다")
+	case s.Format != "" && !validFormat(s.Format), s.End > s.Offset && s.Format == formatLinux && len(s.Zone) == 0:
+		return state{}, errors.New("상태 파일의 형식이 손상됐거나 이 버전이 모르는 것입니다")
 	case fold(s.File) != fold(file):
 		return state{}, errors.New("상태 파일이 다른 로그 파일의 것입니다")
 	}
