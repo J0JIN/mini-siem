@@ -238,11 +238,11 @@ go run ./cmd/collector -file app.log -state app.state.json -source-type applicat
 | `-file` | 필수 | 읽을 파일. 아직 없으면 생길 때까지 기다린다 |
 | `-state` | 필수 | 읽은 위치를 남길 파일. 지우면 처음부터 다시 읽어 중복 저장된다. 옆에 `.lock`, `.tmp` 파일도 만든다 |
 | `-from-end` | 꺼짐 | 상태 파일이 없을 때 이미 있는 내용을 건너뛴다. 기본은 처음부터 읽는다 |
-| `-format` | `text` | 줄의 형식. `linux-auth`와 `windows-security`는 [인증 로그](#인증-로그)를 해석한다 |
+| `-format` | `text` | 줄의 형식. `linux-auth`와 `windows-security`는 [인증 로그](#인증-로그), `ecs`는 [ECS 이벤트](#ecs-이벤트)를 해석한다 |
 | `-url` | `http://127.0.0.1:8080` | API 주소. 계정이나 쿼리는 넣을 수 없다 |
-| `-source-type`, `-source`, `-host`, `-severity` | `application`, 파일 이름, 없음, 1 | 일반 텍스트 줄에만 넣는 값. `-source`는 해석한 인증 이벤트에도 넣는다 |
+| `-source-type`, `-source`, `-host`, `-severity` | `application`, 파일 이름, 없음, 1 | 일반 텍스트 줄에만 넣는 값. `-source`는 해석한 인증 이벤트와 ECS 이벤트에도, `-source-type`은 인증이 아닌 ECS 이벤트에도 넣는다 |
 
-- JSON 객체인 줄은 그대로 보내므로 [수집 API의 형식](#이벤트-수집)이어야 한다. 나머지는 일반 텍스트로 보고 줄을 `message`에, **읽은 시각**을 `timestamp`에 넣는다. 오래된 로그를 처음부터 읽으면 모두 지금 일어난 일이 되어 탐지 규칙에 걸릴 수 있다. 같은 묶음의 줄은 시각이 같아 검색에서 순서가 섞인다.
+- `text`에서 JSON 객체인 줄은 그대로 보내므로 [수집 API의 형식](#이벤트-수집)이어야 한다. 나머지는 일반 텍스트로 보고 줄을 `message`에, **읽은 시각**을 `timestamp`에 넣는다. 오래된 로그를 처음부터 읽으면 모두 지금 일어난 일이 되어 탐지 규칙에 걸릴 수 있다. 같은 묶음의 줄은 시각이 같아 검색에서 순서가 섞인다.
 - 빈 줄은 건너뛰고, 줄바꿈이 없는 마지막 줄은 줄바꿈이 올 때까지 기다린다. 256KiB를 넘는 줄과 API가 거부한 줄은 위치와 이유를 로그에 남기고 넘어간다. 로그에 줄의 내용은 남기지 않는다.
 - 텍스트 줄은 JSON으로 감싼 크기가 256KiB를 넘거나, 이 PC의 시계가 API보다 24시간 넘게 빠르면 거부된다. UTF-8이 아닌 글자는 텍스트 줄에서는 `U+FFFD`로 바꾸고, JSON 줄은 그대로 보내 거부된다. UTF-16 파일은 읽지 못한다.
 - 저장이 확인된 위치만 상태 파일에 남긴다. 보내다 꺼져도 다음에 같은 이벤트로 다시 보내므로 중복 저장되지 않는다. [재시도](#재시도)의 드문 예외는 같다. Windows에서는 정전으로 상태 파일이 이전 내용으로 돌아가면 중복될 수 있다. 상태 파일이 손상됐거나 다른 collector가 쓰고 있으면 시작하지 않는다.
@@ -323,6 +323,44 @@ go run ./cmd/collector -format windows-security -file "$HOME/security.xml" -stat
 - **잘못 셀 수 있는 것:** sshd, su, sudo가 아닌 프로그램이 여러 PAM 모듈을 쓰면 다음 모듈로 성공해도 `pam_unix`의 실패를 센다. 4624에는 서비스의 로그온도 있다(`attributes.logon_type`으로 구분한다). `logger -t sshd`로 만든 줄은 구분할 수 없다.
 - **자르는 값:** 1,024바이트를 넘는 필드. 이벤트가 256KiB를 넘거나 4KiB보다 긴 반복 줄이면 `message`도 자른다.
 - **이전 버전으로 되돌리기:** 먼저 상태 파일의 `offset`과 `end`가 같은지 확인한다. 다르면 남은 묶음을 일반 텍스트로 다시 보내 중복된다.
+
+#### ECS 이벤트
+
+`-format ecs`는 한 줄에 JSON 객체 하나인 [Elastic Common Schema](https://www.elastic.co/docs/reference/ecs) 이벤트를 읽는다. Filebeat나 Winlogbeat의 `output.file`이 쓰는 파일이 이런 모양이다. `{"source":{"ip":"..."}}`와 `{"source.ip":"..."}`를 모두 받고 섞여 있어도 된다. 뜻은 ECS 9.6.0을 기준으로 했다.
+
+```sh
+go run ./cmd/collector -format ecs -file events.ndjson -state ecs.state.json -source winlogbeat
+```
+
+| 정규화 필드 | ECS 필드 | 규칙 |
+|---|---|---|
+| `timestamp` | `@timestamp` | 시간대가 있는 RFC 3339 시각만 읽는다 |
+| `message` | `message` | 없으면 줄 전체(16KiB까지) |
+| `host` | `host.name` | 없으면 `host.hostname`, 둘 다 없으면 비운다 |
+| `src_ip`, `dst_ip` | `source.ip`, `destination.ip` | IP가 아니면 비운다. `%eth0` 같은 zone은 뗀다 |
+| `username`, `process_name`, `event_code` | `user.name`, `process.name`, `event.code` | |
+| `tags` | `tags` | API가 받지 않는 태그가 하나라도 있으면 모두 `attributes`에 둔다 |
+| `category` | `event.category` | 여러 값에 `authentication`이나 `malware`가 있으면 그것(둘 다면 `authentication`), 없고 여럿이면 비운다 |
+| `action` | `event.outcome`, `event.type` | 아래 표 |
+| `source_type` | | `category`가 `authentication`이면 `auth`, 아니면 `-source-type` |
+| `source` | | `-source` |
+| `severity` | | `action=failure`인 인증은 3, 나머지는 1 |
+
+| `category` | 조건 | `action` |
+|---|---|---|
+| `authentication` | `event.outcome`이 `success`나 `failure`이고, `event.kind`가 없거나 `event`이고, `event.type`에 `end`, `change`, `creation`, `deletion`이 없음 | `success`, `failure` |
+| 그 밖 | `event.type`에 `denied`만 있거나 `allowed`만 있고, `event.outcome`이 없거나 `success`이고, `event.kind`가 없거나 `event`나 `alert` | `blocked`, `allowed` |
+
+- **`attributes`에 남는 것:** 나머지는 모두 ECS 이름으로 남아 `attributes.source.port=50000`처럼 찾는다. 그대로 옮긴 값만 `attributes`에서 빠진다. `event.category`, `event.type`, `event.outcome`, `host.hostname`과 자르거나 옮기지 못한 값은 남는다. 배열은 `attributes.event.type="['denied']"`처럼 배열 전체로만 비교할 수 있다. `null`, 빈 객체, 빈 배열은 원문에만 남는다.
+- **원문:** 이벤트 상세의 `raw`에 있는 `original`이 원래 줄이다.
+- **심각도를 옮기지 않는 이유:** `event.severity`는 제품마다 범위가 다르고 `log.level`은 자유로운 문자열이다. 그래서 기본 규칙 "치명 이벤트"는 ECS 이벤트를 찾지 못한다. 필요하면 제품에 맞춰 `attributes.event.severity=...` 규칙을 만든다.
+- **`event.action`을 옮기지 않는 이유:** 만든 쪽이 정하는 값이다. "차단했을 것"이라는 문장을 넣는 제품도 있다. 악성코드를 차단했어도 `event.type`에 `denied`를 넣지 않는 제품의 이벤트는 `action`이 비어 기본 규칙이 세지 않는다. `category=malware attributes.event.action=...` 규칙을 만든다.
+- **이름이 겹치거나 값이 여럿일 때:** 겹친 이름의 값은 배열로 합친다. 정규화 필드로 옮길 배열은 모두 같은 값일 때만 옮기고, 아니면 비우고 `attributes`에 배열로 남긴다. 64비트를 넘는 수는 문자열로 남긴다.
+- **읽을 수 없는 줄:** JSON 객체가 아니거나 `@timestamp`가 없거나 틀린 줄, 이름을 펼치면 너무 커지는 줄은 일반 텍스트로 보낸다. 이때 시각은 읽은 시각이다. 30일보다 오래됐거나 24시간 넘게 앞선 이벤트는 거부되고 위치와 이유가 로그에 남는다.
+- **다 담을 수 없을 때:** 원문을 함께 담아 256KiB나 중첩 32단계를 넘거나 `attributes`를 저장할 수 없으면 `original`, `attributes` 순으로 하나를 빼고, 그래도 안 되면 정규화 필드와 `message`의 앞 16KiB만 보낸다. 뺀 것은 `parts dropped` 경고에 남는다. 원문은 대략 줄이 120KiB를 넘으면 빠진다.
+- **시도 하나를 여러 번 셀 수 있는 경우:** 원본이 시도 하나를 실패 이벤트 여러 개로 남기면 그만큼 센다. Filebeat의 `system` 모듈은 sshd의 `Invalid user`와 `Failed password`를 모두, Winlogbeat는 4625와 함께 도메인 컨트롤러의 4771과 4776도 실패로 남긴다.
+- **재전송:** ECS의 `event.id`는 `attributes`에만 남기며 중복 확인에 쓰지 않는다. 같은 이벤트가 파일에 두 번 있으면 두 번 저장된다.
+- **이전 버전으로 되돌리기:** `ecs`를 모르는 버전은 이 상태 파일로 시작하지 않는다. `text`로 읽으면 ECS 줄이 모두 거부되므로, 상태 파일을 그대로 두고 이 형식을 아는 버전으로 돌아올 때까지 수집을 멈춘다.
 
 ## 이벤트 검색
 
