@@ -24,7 +24,7 @@ docker compose up -d --build --wait
 docker compose exec api generator
 ```
 
-`accepted`가 1000이면 모두 저장된 것이다. 대부분 정상 이벤트이고, 마지막 8건은 같은 IP가 잇달아 낸 로그인 실패다. 30초 안에 기본 규칙 "반복 로그인 실패"가 Alert를 만든다. `items`가 비어 있으면 몇 초 뒤 아래 `curl`만 다시 실행한다.
+`accepted`가 1000이면 모두 저장된 것이다. 대부분 정상 이벤트이고, 마지막 8건은 같은 IP가 잇달아 낸 로그인 실패다. `generator`가 끝난 뒤 30초 안에 기본 규칙 "반복 로그인 실패"가 Alert를 만든다. `items`가 비어 있으면 몇 초 뒤 아래 `curl`만 다시 실행한다. 전에 만든 Alert가 있으면 [여러 번 실행할 때](#여러-번-실행할-때)를 보고 구별한다.
 
 ```sh
 curl 'http://127.0.0.1:8080/api/v1/alerts?status=open'
@@ -42,7 +42,7 @@ curl 'http://127.0.0.1:8080/api/v1/alerts?status=open'
 
 - 실행할 때마다 새 이벤트 1,000건이 저장된다. 이전 실행의 이벤트와 중복으로 처리되지 않는다.
 - Alert가 생긴 지 10분(`cooldown_seconds`) 안에 다시 실행하면 새 Alert가 생기지 않고, 있던 Alert의 `event_count`, `updated_at`과 근거가 바뀐다. 그 Alert가 `closed`면 바뀌지도 않는다.
-- 새 Alert를 바로 보려면 `docker compose exec api generator -seed 2`처럼 `-seed`를 바꾼다. 공격자의 IP가 달라져 다른 Alert가 된다.
+- 새 Alert를 바로 보려면 `docker compose exec api generator -seed 2`처럼 `-seed`를 바꾼다. 공격자의 IP가 달라져 다른 Alert가 된다. 목록은 최근에 만든 것부터 나오므로, 맨 위의 `created_at`(UTC)이 실행한 시각 뒤면 이번에 생긴 것이다.
 
 다른 옵션은 [샘플 이벤트 만들기](#샘플-이벤트-만들기)에 있다.
 
