@@ -79,6 +79,16 @@ func TestMissedRotation(t *testing.T) {
 			t.Errorf("경고 %d번", n)
 		}
 	})
+	inBubble(t, "압축된 가운데 파일", func(t *testing.T, f *fixture) {
+		f.append(f.path, "하나\n")
+		f.during()
+		f.rotate()
+		f.append(f.path+".gz", "app.log를 압축한 내용")
+		f.append(f.path, "둘\n")
+		f.during()
+		f.want("하나", "둘")
+		f.wantLog(`app.log.gz"`, true)
+	})
 	// 확인한 줄이 없으면 비교할 내용도 없다.
 	for name, first := range map[string]string{"빈 파일": "", "끝나지 않은 첫 줄": "앞"} {
 		inBubble(t, name, func(t *testing.T, f *fixture) {
@@ -125,7 +135,8 @@ func TestCheckOnStart(t *testing.T) {
 		f.rotate()
 		f.append(f.path, "머리말\n")
 		f.during()
-		f.want("머리말", "둘", "머리말")
+		f.want("머리말")
+		f.wantLog(missed, true)
 	})
 }
 
@@ -138,15 +149,31 @@ func TestNextFileRotated(t *testing.T) {
 		defer next.Close()
 		f.rotate()
 		c := &collector{path: f.path, logger: slog.New(slog.NewJSONHandler(&f.logs, nil))}
-		c.warnMissed(time.Time{}, next)
+		c.warnMissed(time.Time{}, state{}, next)
 		f.wantLog("lost", false)
-		c.warnMissed(time.Time{}, nil)
+		c.warnMissed(time.Time{}, state{})
 		f.wantLog(missed, true)
 	})
 }
 
 // 한 번만 교체했으면 경고가 없어야 한다.
 func TestNoFalseAlarm(t *testing.T) {
+	inBubble(t, "빈 파일 교체", func(t *testing.T, f *fixture) {
+		f.append(f.path, "")
+		f.during()
+		f.copyTruncate()
+		f.append(f.path, "하나\n")
+		f.during()
+		f.want("하나")
+		f.wantLog("lost", false)
+	})
+	inBubble(t, "이름이 비슷한 상태 파일", func(t *testing.T, f *fixture) {
+		f.stateName = "app.log.state"
+		f.append(f.path, "하나\n")
+		f.during(func() { f.rotate(); f.append(f.path, "둘\n") })
+		f.want("하나", "둘")
+		f.wantLog("lost", false)
+	})
 	inBubble(t, "새 파일이 생긴 뒤 이전 파일에 쓴 줄을 읽음", func(t *testing.T, f *fixture) {
 		f.append(f.path, "하나\n")
 		f.during(func() {
@@ -161,6 +188,10 @@ func TestNoFalseAlarm(t *testing.T) {
 		"이름 변경":        func(f *fixture) { f.rotate() },
 		"copytruncate": func(f *fixture) { f.copyTruncate() },
 		"날짜 접미사":       func(f *fixture) { f.must(os.Rename(f.path, filepath.Join(f.dir, "app-20000101.log"))) },
+		"압축하는 중": func(f *fixture) {
+			f.rotate()
+			f.append(f.path+".1.gz", "아직 다 쓰지 않은 압축본")
+		},
 		"압축본이 옆에 있음": func(f *fixture) {
 			f.rotate()
 			data, err := os.ReadFile(f.path + ".1")
@@ -199,33 +230,48 @@ func TestNoFalseAlarm(t *testing.T) {
 	}
 }
 
-// 새 파일이 이전 파일과 같은 머리말로 시작해도 이전 파일의 나머지와 새 파일의 머리말을 읽는다.
+// 새 파일이 이전 파일과 같은 머리말로 시작하면 구분할 수 없다. 옮기지 않고 이어 읽으며 한 번만 알린다.
 func TestSameHeader(t *testing.T) {
+	check := func(t *testing.T, f *fixture) {
+		t.Helper()
+		f.want("머리말", "셋", "넷")
+		if n := strings.Count(f.logs.String(), "may be lost"); n != 1 || !strings.Contains(f.logs.String(), `app.log.1"`) {
+			t.Errorf("경고 %d번\n%s", n, f.logs.String())
+		}
+	}
 	for name, rotate := range map[string]func(f *fixture){
 		"이름 변경": func(f *fixture) { f.rotate() }, "copytruncate": func(f *fixture) { f.copyTruncate() },
 	} {
+		change := func(f *fixture) {
+			f.append(f.path, "둘\n")
+			rotate(f)
+			f.append(f.path, "머리말\n셋\n")
+		}
 		inBubble(t, name+" 꺼진 동안", func(t *testing.T, f *fixture) {
 			f.append(f.path, "머리말\n")
 			f.during()
-			f.append(f.path, "둘\n")
-			rotate(f)
-			f.append(f.path, "머리말\n셋\n")
-			f.during()
-			f.want("머리말", "둘", "머리말", "셋")
+			change(f)
+			f.during(func() { f.append(f.path, "넷\n") })
+			check(t, f)
 		})
-		inBubble(t, name+" 두 번", func(t *testing.T, f *fixture) {
+		inBubble(t, name+" 응답을 잃고 꺼진 동안", func(t *testing.T, f *fixture) {
 			f.append(f.path, "머리말\n")
-			f.during()
-			f.append(f.path, "둘\n")
-			rotate(f)
-			f.append(f.path, "머리말\n가운데 파일의 긴 내용\n")
-			rotate(f)
-			f.append(f.path, "머리말\n셋\n")
-			f.during()
-			f.want("머리말", "둘", "머리말", "셋")
-			f.wantLog(missed, true)
+			f.intercept = func(_ http.ResponseWriter, r *http.Request) error {
+				f.api.ServeHTTP(httptest.NewRecorder(), r)
+				return errors.New("connection reset")
+			}
+			stop := f.start()
+			synctest.Wait()
+			f.must(stop())
+			f.intercept = nil
+			f.logs.Reset()
+			time.Sleep(time.Minute)
+			change(f)
+			f.during(func() { f.append(f.path, "넷\n") })
+			check(t, f)
 		})
 	}
+	// API가 멈춰 있는 동안에는 파일을 보지 못하므로 다시 확인한다.
 	inBubble(t, "API 중단 중 copytruncate", func(t *testing.T, f *fixture) {
 		f.append(f.path, "머리말\n")
 		f.intercept = func(http.ResponseWriter, *http.Request) error { return errors.New("connection refused") }
@@ -233,36 +279,107 @@ func TestSameHeader(t *testing.T) {
 			f.append(f.path, "둘\n")
 			f.copyTruncate()
 			f.append(f.path, "머리말\n셋\n")
-		}, func() { f.intercept = nil })
-		f.want("머리말", "둘", "머리말", "셋")
-	})
-	// 이전 파일에 더 읽을 줄이 없으면 복사본과 구분할 수 없다.
-	inBubble(t, "구분할 수 없음", func(t *testing.T, f *fixture) {
-		f.append(f.path, "머리말\n")
-		f.during()
-		time.Sleep(time.Hour)
-		f.copyTruncate()
-		f.append(f.path, "머리말\n둘\n")
-		f.during(func() { f.append(f.path, "셋\n") })
-		f.want("머리말", "둘", "셋")
-		if n := strings.Count(f.logs.String(), "may be lost"); n != 1 {
-			t.Errorf("경고 %d번", n)
-		}
+		}, func() { f.intercept = nil }, func() { f.append(f.path, "넷\n") })
+		check(t, f)
 	})
 }
 
-func TestSeveralMatches(t *testing.T) {
-	inBubble(t, "앞부분뿐인 백업", func(t *testing.T, f *fixture) {
-		f.append(f.path, "하나\n")
-		f.during()
-		f.append(f.path, "둘\n")
-		f.append(filepath.Join(f.dir, "app-backup1.log"), "하나\n둘\n")
-		f.append(f.path, "셋\n")
-		f.rotate()
-		f.append(f.path, "넷\n")
-		f.during()
-		f.want("하나", "둘", "셋", "넷")
+// 지금 파일이 상태와 맞으면 앞부분이 같은 옆 파일로 옮기지 않는다. 옮기면 다른 로그가 섞이거나 처음부터 중복된다.
+func TestStayOnCurrentFile(t *testing.T) {
+	for _, running := range []bool{true, false} {
+		for name, beside := range map[string]func(f *fixture){
+			"배너가 같은 다른 로그": func(f *fixture) {
+				f.append(filepath.Join(f.dir, "app2.log"), "배너\n다른 로그\n")
+				f.append(filepath.Join(f.dir, "app-2.log"), "배너\n다른 로그\n")
+			},
+			"복사한 뒤 추가": func(f *fixture) {
+				for _, name := range []string{"app-copy1.log", "app.log.1"} {
+					f.append(filepath.Join(f.dir, name), "배너\n하나\n복사본에만 있는 줄\n")
+				}
+			},
+			"크기를 먼저 잡는 복사가 진행 중": func(f *fixture) {
+				f.append(f.path+".1", "배너\n"+strings.Repeat("\x00", 5000))
+			},
+		} {
+			inBubble(t, fmt.Sprintf("%s 실행 중=%v", name, running), func(t *testing.T, f *fixture) {
+				f.append(f.path, "배너\n")
+				if running {
+					f.during(func() { beside(f); f.append(f.path, "하나\n") }, func() { beside(f); f.append(f.path, "둘\n") })
+				} else {
+					f.during()
+					beside(f)
+					f.append(f.path, "하나\n")
+					f.during(func() { f.append(f.path, "둘\n") })
+				}
+				f.want("배너", "하나", "둘")
+				if running {
+					f.wantLog("lost", false) // 파일을 계속 보고 있었으므로 복사본임을 안다.
+				}
+			})
+		}
+	}
+	inBubble(t, "교체 직후 이전 파일에 늦게 쓴 줄", func(t *testing.T, f *fixture) {
+		f.append(f.path, "배너\n하나\n")
+		f.during(func() { f.rotate(); f.append(f.path, "배너\n") },
+			func() { f.append(f.path+".1", "늦은 줄\n"); f.append(f.path, "둘\n") })
+		f.want("배너", "하나", "배너", "둘")
 	})
+}
+
+// 새 파일을 열 수 없어도 이전 파일의 남은 줄은 보낸다.
+func TestUnreadableNewFile(t *testing.T) {
+	for _, running := range []bool{true, false} {
+		inBubble(t, fmt.Sprintf("실행 중=%v", running), func(t *testing.T, f *fixture) {
+			f.append(f.path, "하나\n")
+			change := func() {
+				f.append(f.path, "둘\n")
+				f.rotate()
+				f.must(os.Mkdir(f.path, 0o700))
+			}
+			sent := func() { f.want("하나", "둘") }
+			fix := func() { sent(); f.must(os.Remove(f.path)); f.append(f.path, "셋\n") }
+			if running {
+				f.during(change, func() { f.append(f.path+".1", "늦은 줄\n") }, func() {
+					f.want("하나", "둘", "늦은 줄")
+					f.must(os.Remove(f.path))
+					f.append(f.path, "셋\n")
+				})
+				f.want("하나", "둘", "늦은 줄", "셋")
+			} else {
+				f.during()
+				change()
+				f.during(fix)
+				f.want("하나", "둘", "셋")
+			}
+			f.wantLog("file problem", true)
+			f.wantLog("lost", false)
+		})
+	}
+}
+
+func TestRotatedName(t *testing.T) {
+	for base, names := range map[string]struct{ yes, no []string }{
+		"app.log": {
+			[]string{"app.log.1", "app.log.2.gz", "app.log-20261225", "app.log.old", "app.log.bak", "app-2026-12-25T01-02-03.000.log", "app.1.log", "app_20261225.log"},
+			[]string{"app2.log", "app21.log", "app-error.log", "app-copy1.log", "app.txt", "apple.log", "app", "app-", "my-app.log.1"},
+		},
+		"syslog":   {[]string{"syslog.1", "syslog.2.gz", "syslog-20261225"}, []string{"syslog-ng.log", "syslog2", "syslogd.1", "syslog.conf"}},
+		"messages": {[]string{"messages-20261225", "messages.1"}, []string{"messages.old", "messages-error"}},
+	} {
+		for _, name := range names.yes {
+			if !rotatedName(name, base) {
+				t.Errorf("%s의 교체된 파일 %s를 놓친다", base, name)
+			}
+		}
+		for _, name := range names.no {
+			if rotatedName(name, base) {
+				t.Errorf("%s를 %s의 교체된 파일로 본다", name, base)
+			}
+		}
+	}
+}
+
+func TestSeveralMatches(t *testing.T) {
 	inBubble(t, "내용이 다른 파일", func(t *testing.T, f *fixture) {
 		f.append(f.path, "하나\n")
 		f.during()
@@ -282,8 +399,58 @@ func TestSeveralMatches(t *testing.T) {
 		f.append(f.path, "둘\n")
 		f.rotate()
 		f.append(f.path, "셋\n")
+		s, err := loadState(f.statePath(), f.path)
+		f.must(err)
+		old, err1 := os.Stat(f.path + ".2")
+		ours, err2 := os.Stat(f.path + ".1")
+		f.must(errors.Join(err1, err2))
+		if !old.ModTime().Before(s.ReadAt) || !ours.ModTime().After(s.ReadAt) {
+			t.Fatalf("시각의 순서가 다르다: %s, %s, %s", old.ModTime(), s.ReadAt, ours.ModTime())
+		}
 		f.during()
 		f.want("하나", "둘", "셋")
+	})
+	// 머리말이 같으면 먼저 교체된 파일에 읽지 않은 줄이 있다.
+	inBubble(t, "머리말이 같은 두 파일", func(t *testing.T, f *fixture) {
+		f.append(f.path, "머리말\n")
+		f.during()
+		f.append(f.path, "둘\n")
+		f.rotate()
+		f.append(f.path, "머리말\n가운데\n")
+		f.rotate()
+		f.append(f.path, "셋\n")
+		f.during()
+		f.want("머리말", "둘", "셋")
+		f.wantLog(missed, true)
+	})
+}
+
+// 파일을 넘어가면 읽지 못한 횟수를 다시 센다.
+func TestUnreadableCountResets(t *testing.T) {
+	inBubble(t, "초기화", func(t *testing.T, f *fixture) {
+		f.append(f.path, "하나\n")
+		c := &collector{path: f.path, statePath: f.statePath(), logger: slog.New(slog.DiscardHandler), client: &http.Client{Transport: f},
+			url: "http://test/api/v1/events/bulk", text: f.text, state: newState(f.path, time.Now())}
+		defer c.closeFile()
+		step := func() {
+			t.Helper()
+			if _, err := c.step(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		step()
+		for _, change := range []func(){
+			func() { f.rotate(); f.append(f.path, "둘\n") },       // step에서 넘어간다.
+			func() { c.closeFile(); f.write(f.path, "다른 내용\n") }, // locate에서 새로 시작한다.
+		} {
+			c.unreadable = map[string]int{f.path + ".1": rotatedRetries}
+			change()
+			step()
+			if len(c.unreadable) != 0 {
+				t.Errorf("횟수가 남았다: %v", c.unreadable)
+			}
+			step()
+		}
 	})
 }
 
@@ -397,26 +564,5 @@ func TestOwnFilesFoldCase(t *testing.T) {
 		f.during()
 		f.want("하나", "둘")
 		f.wantLog("lost", false)
-	})
-}
-
-// 저장은 됐지만 응답을 잃은 batch가 있어도 머리말이 같은 새 파일과 구분한다.
-func TestSameHeaderResend(t *testing.T) {
-	inBubble(t, "재전송", func(t *testing.T, f *fixture) {
-		f.append(f.path, "머리말\n")
-		f.intercept = func(_ http.ResponseWriter, r *http.Request) error {
-			f.api.ServeHTTP(httptest.NewRecorder(), r)
-			return errors.New("connection reset")
-		}
-		stop := f.start()
-		synctest.Wait()
-		f.must(stop())
-		f.intercept = nil
-		time.Sleep(time.Minute)
-		f.append(f.path, "둘\n")
-		f.rotate()
-		f.append(f.path, "머리말\n셋\n")
-		f.during()
-		f.want("머리말", "둘", "머리말", "셋")
 	})
 }

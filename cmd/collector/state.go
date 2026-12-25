@@ -119,15 +119,6 @@ func (s state) matches(f *os.File) (bool, error) {
 	return got == s.Fingerprint, err
 }
 
-// startsWith는 f가 앞에서부터 size바이트까지 part와 같은지 지문으로 확인한다.
-func startsWith(f, part *os.File, size int64) (bool, error) {
-	want, err := fingerprint(part, size)
-	if err != nil {
-		return false, err
-	}
-	return state{End: size, Fingerprint: want}.matches(f)
-}
-
 // fold는 Windows에서 대소문자만 다른 경로를 같게 만든다.
 func fold(path string) string {
 	if runtime.GOOS == "windows" {

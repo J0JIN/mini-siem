@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -56,6 +57,7 @@ func (m *memoryStore) messages() []string {
 type fixture struct {
 	t           *testing.T
 	dir, path   string
+	stateName   string
 	text        textOptions
 	fromEnd     bool
 	store       memoryStore
@@ -95,7 +97,9 @@ func (f *fixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	return rec.Result(), nil
 }
 
-func (f *fixture) statePath() string { return filepath.Join(f.dir, "position.json") }
+func (f *fixture) statePath() string {
+	return filepath.Join(f.dir, cmp.Or(f.stateName, "position.json"))
+}
 
 func (f *fixture) start() (stop func() error) {
 	c := &collector{

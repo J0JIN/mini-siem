@@ -34,7 +34,7 @@ type collector struct {
 
 	state   state
 	file    *os.File // 읽는 중인 파일. 이름이 바뀌어도 끝까지 읽을 수 있게 열어 둔다.
-	opened  bool     // file을 새로 열어 아직 교체된 파일과 비교하지 않았다.
+	check   bool     // 멈춰 있던 동안 앞부분이 같은 새 파일로 바뀌었을 수 있어 옆 파일을 확인해야 한다.
 	problem string   // 마지막으로 알린 파일 문제. 같은 문제를 매초 알리지 않는다.
 
 	unreadable map[string]int // 교체된 파일일 수 있지만 읽지 못한 횟수
@@ -172,11 +172,10 @@ func (c *collector) step(ctx context.Context) (bool, error) {
 		c.closeFile()
 		return err == nil, err
 	}
-	if c.opened || b.end > next.Offset {
-		if moved, err := c.checkRotated(); moved || err != nil {
-			return moved, err
-		}
-		c.opened = false
+	// 지금 파일이 상태와 맞으면 옮기지 않는다. 옆 파일은 복사본이나 다른 로그일 수 있다.
+	if c.check || c.state.End == 0 && b.end > next.Offset {
+		c.warnMissed(c.state.ReadAt, c.state, c.file)
+		c.check = false
 		if !resend {
 			c.state.ReadAt = started // 같은 파일을 다시 알리지 않는다.
 		}
@@ -187,9 +186,9 @@ func (c *collector) step(ctx context.Context) (bool, error) {
 			return false, nil
 		}
 		c.logger.Info("file replaced, reading the new file", "offset", next.Offset)
-		seen := c.warnMissed(read.ModTime(), replacement)
+		seen := c.warnMissed(read.ModTime(), state{}, c.file, replacement)
 		c.closeFile()
-		c.file = replacement
+		c.file, c.unreadable = replacement, nil
 		info, err := replacement.Stat()
 		if err != nil {
 			return false, err
@@ -273,6 +272,7 @@ func (c *collector) send(ctx context.Context, b batch) (bool, error) {
 			c.logger.Warn("send failed, retrying", "offset", c.state.Offset, "attempt", attempt+1, "cause", err.Error())
 		}
 		last = err.Error()
+		c.check = true
 		if !bulk.Sleep(ctx, wait) {
 			return false, nil
 		}
