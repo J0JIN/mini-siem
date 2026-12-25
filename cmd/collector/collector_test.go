@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -60,6 +61,7 @@ type fixture struct {
 	api         http.Handler
 	intercept   func(w http.ResponseWriter, r *http.Request) error // nil이면 api가 응답한다.
 	logs        bytes.Buffer
+	mu          sync.Mutex // 단계와 요청이 아래 값과 store, intercept를 번갈아 쓴다.
 	keys        []string
 	bodies      []string
 	requestedAt []time.Time
@@ -73,6 +75,8 @@ func newFixture(t *testing.T) *fixture {
 }
 
 func (f *fixture) RoundTrip(r *http.Request) (*http.Response, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		return nil, err
@@ -107,7 +111,11 @@ func (f *fixture) during(steps ...func()) {
 	f.t.Helper()
 	stop := f.start()
 	for _, step := range append([]func(){func() {}}, steps...) {
-		step()
+		func() {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			step()
+		}()
 		time.Sleep(time.Minute) // 가짜 시계다.
 		synctest.Wait()         // 같은 시각에 깨어난 collector까지 멈춘 뒤에 결과를 본다.
 	}
