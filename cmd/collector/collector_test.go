@@ -59,6 +59,7 @@ type fixture struct {
 	dir, path   string
 	stateName   string
 	text        textOptions
+	format      string
 	fromEnd     bool
 	store       memoryStore
 	api         http.Handler
@@ -103,7 +104,7 @@ func (f *fixture) statePath() string {
 
 func (f *fixture) start() (stop func() error) {
 	c := &collector{
-		path: f.path, statePath: f.statePath(), text: f.text, client: &http.Client{Transport: f}, url: "http://test/api/v1/events/bulk",
+		path: f.path, statePath: f.statePath(), text: f.text, format: f.format, client: &http.Client{Transport: f}, url: "http://test/api/v1/events/bulk",
 		logger: slog.New(slog.NewJSONHandler(&f.logs, nil)),
 	}
 	ctx, cancel := context.WithCancel(f.t.Context())
@@ -590,6 +591,8 @@ func TestBadState(t *testing.T) {
 		"지문 없음":    func(s string) string { return strings.Replace(s, `"fingerprint":"f",`, "", 1) },
 		"읽은 시각 없음": func(s string) string { return strings.Replace(s, `"read_at":"2000-01-01T00:00:00Z",`, "", 1) },
 		"다른 로그":    func(s string) string { return strings.Replace(s, "app.log", "other.log", 1) },
+		"모르는 형식":   func(s string) string { return strings.Replace(s, `"id"`, `"format":"x","id"`, 1) },
+		"시간대 없음":   func(s string) string { return strings.Replace(s, `"id"`, `"format":"linux-auth","id"`, 1) },
 	} {
 		inBubble(t, name, func(t *testing.T, f *fixture) {
 			f.append(f.path, "하나\n")
@@ -623,13 +626,14 @@ func TestBadState(t *testing.T) {
 func TestParseFlags(t *testing.T) {
 	c, fromEnd, err := parseFlags([]string{"-file", "app.log", "-state", "s.json"}, io.Discard)
 	if err != nil || fromEnd || !filepath.IsAbs(c.path) || c.url != "http://127.0.0.1:8080/api/v1/events/bulk" ||
-		c.text != (textOptions{"application", "app.log", "", 1}) {
+		c.text != (textOptions{"application", "app.log", "", 1}) || c.format != "text" {
 		t.Errorf("기본값 %+v, %v", c, err)
 	}
 	for _, args := range [][]string{
 		{}, {"-file=a"}, {"-state=s"}, {"-file=a", "-state=a"}, {"-file=a.tmp", "-state=a"}, {"-file=a.lock", "-state=a"},
 		{"-file=a", "-state=s", "-url=127.0.0.1:8080"}, {"-file=a", "-state=s", "-url=http://user:secret@127.0.0.1"}, {"-file=a", "-state=s", "-severity=0"}, {"-file=a", "-state=s", "-severity=6"},
 		{"-file=a", "-state=s", "-source-type="}, {"-file=a", "-state=s", "-host=" + strings.Repeat("x", 1025)}, {"-file=a", "-state=s", "extra"},
+		{"-file=a", "-state=s", "-format=json"}, {"-file=a", "-state=s", "-format="},
 	} {
 		if _, _, err := parseFlags(args, io.Discard); err == nil {
 			t.Errorf("%q: 오류가 없다", args)

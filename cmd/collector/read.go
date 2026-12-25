@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"minisiem/internal/authlog"
 	"minisiem/internal/event"
 )
 
@@ -22,7 +23,24 @@ const (
 	// 6배로 늘어도 약 6MiB라 API의 한도 16MiB 안이다.
 	// 이 값들을 바꾸면 이전 버전이 보내다 만 batch가 다르게 나뉘어 중복될 수 있다.
 	maxBatchBytes = 4 << 20
+
+	// 줄 하나를 이벤트로 바꾸는 최대 수다. "message repeated N times"의 N은 믿을 수 없는 값이다. 같은 연결의 같은 문구만
+	// 합쳐지므로 sshd에서는 MaxAuthTries(기본 6)를 넘기 어렵고, 100이면 어떤 정상 줄도 넘지 않으면서 규칙의 임계치보다 크다.
+	maxRepeat = 100
+	// 해석한 줄이 너무 길 때 message에 남기는 크기다. 반복 줄은 rsyslog가 원문을 800바이트로 자르므로 넘지 않는다.
+	// 모든 글자가 6배로 늘어도 이벤트 하나는 256KiB, 반복 줄 하나는 약 8MiB 안이라 batch가 API의 한도 16MiB를 넘지 않는다.
+	maxLongMessage     = 16 << 10
+	maxRepeatedMessage = 4 << 10
 )
+
+// -format의 값이다. 이전 버전의 상태 파일에는 없으며 formatText와 같다.
+const (
+	formatText    = "text"
+	formatLinux   = "linux-auth"
+	formatWindows = "windows-security"
+)
+
+func validFormat(s string) bool { return s == formatText || s == formatLinux || s == formatWindows }
 
 var bom = []byte("\ufeff")
 
@@ -48,6 +66,50 @@ func (o textOptions) line(at time.Time, message []byte) []byte {
 		panic(err) // 고정된 타입이라 실패하지 않는다.
 	}
 	return out.Bytes()
+}
+
+// authLine은 인증 로그로 해석한 줄을 이벤트 하나의 JSON으로 만든다. count는 같은 이벤트를 보낼 횟수다.
+// 해석하지 못했으면 count가 0이다.
+func authLine(s state, line []byte) (out []byte, count int) {
+	var ev authlog.Event
+	ok := false
+	switch s.Format {
+	case formatLinux:
+		ev, ok = authlog.Linux(string(line), s.ReadAt, s.Zone)
+	case formatWindows:
+		ev, ok = authlog.Windows(string(line))
+	}
+	if !ok {
+		return nil, 0
+	}
+	severity := 1
+	if ev.Action == "failure" {
+		severity = 3
+	}
+	encode := func(message string) []byte {
+		var out bytes.Buffer
+		enc := json.NewEncoder(&out)
+		enc.SetEscapeHTML(false)
+		err := enc.Encode(struct {
+			SourceType string `json:"source_type"`
+			Source     string `json:"source"`
+			Severity   int    `json:"severity"`
+			authlog.Event
+			Message string `json:"message"`
+		}{"auth", s.Text.Source, severity, ev, message})
+		if err != nil {
+			panic(err) // 고정된 타입이고 authlog가 시각의 범위를 확인했다.
+		}
+		return out.Bytes()
+	}
+	// 너무 길다고 API가 거부하면 로그인 실패가 사라진다. message를 잘라서라도 보낸다.
+	if ev.Count > 1 && len(line) > maxRepeatedMessage {
+		return encode(authlog.Clip(string(line), maxRepeatedMessage)), ev.Count
+	}
+	if out = encode(string(line)); len(out) > event.MaxEventBytes {
+		out = encode(authlog.Clip(string(line), maxLongMessage))
+	}
+	return out, ev.Count
 }
 
 // batch는 요청 하나로 보낼 줄들이다. 빈 줄과 너무 긴 줄뿐이면 offsets가 비어 있어도 end가 앞으로 간다.
@@ -79,7 +141,9 @@ func readBatch(f *os.File, s state, limit int64, final bool, logger *slog.Logger
 		case err == io.EOF && (!final || len(line) == 0):
 			return b, nil
 		default:
-			b.add(line, s)
+			if !b.add(line, s, logger) {
+				return b, nil
+			}
 		}
 		b.end += int64(len(line))
 		if err == io.EOF {
@@ -89,19 +153,38 @@ func readBatch(f *os.File, s state, limit int64, final bool, logger *slog.Logger
 	return b, nil
 }
 
-func (b *batch) add(line []byte, s state) {
+// add는 줄을 이벤트로 바꿔 넣는다. 반복 줄이 이벤트 수의 한도를 넘게 하면 넣지 않고 false를 반환한다.
+func (b *batch) add(line []byte, s state, logger *slog.Logger) bool {
 	trimmed := bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(line), bom))
 	if len(trimmed) == 0 {
-		return
+		return true
 	}
-	b.offsets = append(b.offsets, b.end)
-	if trimmed[0] == '{' && json.Valid(trimmed) {
+	auth := s.Format == formatLinux || s.Format == formatWindows
+	// 인증 로그에는 JSON 줄이 없다. 그대로 보내면 로그에 끼어든 줄이 모든 필드를 정할 수 있다.
+	if !auth && trimmed[0] == '{' && json.Valid(trimmed) {
+		b.offsets = append(b.offsets, b.end)
 		b.body = append(append(b.body, trimmed...), '\n')
-		return
+		return true
 	}
-	if !utf8.Valid(line) {
+	valid := utf8.Valid(line)
+	line = bytes.TrimPrefix(bytes.TrimSuffix(bytes.TrimSuffix(line, []byte("\n")), []byte("\r")), bom)
+	encoded, count := authLine(s, line)
+	if count == 0 {
+		encoded, count = s.Text.line(s.ReadAt, line), 1
+	}
+	sent := min(count, maxRepeat)
+	if len(b.offsets)+sent > event.MaxBulkEvents {
+		return false
+	}
+	if sent < count {
+		logger.Warn("repeated line counted only up to the limit", "offset", b.end, "repeated", count, "counted", sent)
+	}
+	if !valid {
 		b.replaced++
 	}
-	line = bytes.TrimSuffix(bytes.TrimSuffix(line, []byte("\n")), []byte("\r"))
-	b.body = append(b.body, s.Text.line(s.ReadAt, bytes.TrimPrefix(line, bom))...)
+	for range sent {
+		b.offsets = append(b.offsets, b.end)
+		b.body = append(b.body, encoded...)
+	}
+	return true
 }

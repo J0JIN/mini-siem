@@ -11,6 +11,7 @@ import (
 	"os"
 	"time"
 
+	"minisiem/internal/authlog"
 	"minisiem/internal/bulk"
 	"minisiem/internal/event"
 )
@@ -30,6 +31,7 @@ var errRefused = errors.New("API가 요청을 받아들이지 않습니다")
 type collector struct {
 	path, statePath string
 	text            textOptions
+	format          string
 	client          *http.Client
 	url             string
 	logger          *slog.Logger
@@ -140,7 +142,10 @@ func (c *collector) step(ctx context.Context) (bool, error) {
 	if resend {
 		limit = next.End - next.Offset
 	} else {
-		next.ReadAt, next.Text = started, c.text
+		next.ReadAt, next.Text, next.Format, next.Zone = started, c.text, c.format, nil
+		if c.format == formatLinux {
+			next.Zone = authlog.ZoneAt(started.Local())
+		}
 	}
 	b, err := readBatch(c.file, next, limit, resend, c.logger)
 	if err != nil {
