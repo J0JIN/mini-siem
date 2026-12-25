@@ -438,6 +438,32 @@ func TestRuleScenario(t *testing.T) {
 	}
 }
 
+// OR, NOT, 괄호가 있는 규칙도 조건에 맞는 이벤트만 그룹마다 센다.
+func TestRuleBooleanQuery(t *testing.T) {
+	env := openRulesAPI(t)
+	id := env.create(t, fields{"query": `category=authentication (action=failure OR "Access Denied") NOT (username=scanner OR host="")`})
+	hit := func(ip string, change fields) fields {
+		ev := fields{"src_ip": ip, "host": "web"}
+		maps.Copy(ev, change)
+		return ev
+	}
+	denied := fields{"action": "blocked", "message": "ACCESS denied"}
+	env.ingest(t,
+		hit("10.0.0.8", nil), hit("10.0.0.8", nil), hit("10.0.0.8", nil), hit("10.0.0.8", denied), hit("10.0.0.8", denied),
+		// 아래는 조건 하나씩 때문에 4건에 그친다.
+		hit("10.0.0.9", nil), hit("10.0.0.9", nil), hit("10.0.0.9", nil), hit("10.0.0.9", denied),
+		hit("10.0.0.9", fields{"username": "scanner"}), hit("10.0.0.9", fields{"host": ""}),
+		hit("10.0.0.9", fields{"action": "success"}), hit("10.0.0.9", fields{"category": "network"}))
+	for _, path := range []string{"/preview", "/run", "/run"} {
+		if got := call[evaluationResponse](t, env, "POST", "/"+id+path, "", 200); !slices.Equal(keys(got), []string{"src_ip=10.0.0.8 5"}) {
+			t.Errorf("%s = %+v", path, got)
+		}
+	}
+	if got := env.alerts(t); len(got) != 1 || got[0].GroupKey != "src_ip=10.0.0.8" || got[0].EventCount != 5 {
+		t.Errorf("alerts = %+v", got)
+	}
+}
+
 // 평가 구간은 시작을 포함하고 끝을 포함하지 않는다.
 func TestRuleWindow(t *testing.T) {
 	env := openRulesAPI(t)

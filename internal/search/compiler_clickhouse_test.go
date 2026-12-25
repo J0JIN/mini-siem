@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -144,6 +145,13 @@ func TestCompileFilter(t *testing.T) {
 		{"severity<=2", "severity <= {p3:UInt8}", []string{"2"}},
 		{"severity>1", "severity > {p3:UInt8}", []string{"1"}},
 		{"id=0197f0a0-0000-7000-8000-000000000001", "id = {p3:UUID}", []string{"0197f0a0-0000-7000-8000-000000000001"}},
+		// OR는 괄호로 묶여 tenant와 시간 범위를 벗어나지 않는다.
+		{"username=a OR severity>3 Failed", "(username = {p3:String} OR severity > {p4:UInt8} AND match(lower(message), {p5:String}))",
+			[]string{"a", "3", before + "failed" + after}},
+		{"NOT (src_ip=::1 OR tags!=vip) host=a", "NOT ifNull((src_ip = {p3:IPv6} OR NOT has(tags, {p4:String})), 0) AND host = {p5:String}",
+			[]string{"::1", "vip", "a"}},
+		{`Failed NOT "a b"`, "hasAllTokens(message, {p3:String}) AND NOT ifNull(match(lower(message), {p4:String}), 0)",
+			[]string{"Failed", before + "a b" + after}},
 		// 검색어로 시간 범위를 넓힐 수 없다.
 		{"timestamp>=1970-01-01T00:00:00Z", "timestamp >= {p3:DateTime64(3, 'UTC')}", []string{"1970-01-01 00:00:00.000"}},
 	} {
@@ -199,6 +207,12 @@ func TestCompileRejectsUnvalidatedQuery(t *testing.T) {
 		"nil value":         filter(Condition{host, OpEqual, nil}),
 		"text on host":      filter(Condition{host, OpText, "x"}),
 		"text no token":     filter(text("--")),
+		"in or":             filter(Condition{Op: OpOr, Value: [][]Condition{{text("a")}, {{bad, OpEqual, "x"}}}}),
+		"in not":            filter(Condition{Op: OpNot, Value: []Condition{{bad, OpEqual, "x"}}}),
+		"empty or":          filter(Condition{Op: OpOr, Value: [][]Condition{}}),
+		"empty alternative": filter(Condition{Op: OpOr, Value: [][]Condition{{text("a")}, {}}}),
+		"empty not":         filter(Condition{Op: OpNot}),
+		"many in not":       filter(Condition{Op: OpNot, Value: slices.Repeat([]Condition{text("a")}, MaxConditions+1)}),
 		"group":             {Stats: &Stats{By: &bad}, Limit: 1},
 		"sort":              {Sort: &Sort{Field: bad}, Limit: 1},
 		"sort after stats":  {Stats: &Stats{By: &host}, Sort: &Sort{Field: field("action")}, Limit: 1},
@@ -266,12 +280,29 @@ var (
 		strings.ReplaceAll(fieldNames, ", ", "|") + `)\b)*$`)
 )
 
+// topLevelOr는 괄호 밖의 OR를 찾는다. 있으면 tenant와 시간 범위를 벗어난다.
+func topLevelOr(sql string) bool {
+	depth := 0
+	for i, r := range sql {
+		switch {
+		case r == '(':
+			depth++
+		case r == ')':
+			depth--
+		case depth == 0 && strings.HasPrefix(sql[i:], " OR "):
+			return true
+		}
+	}
+	return false
+}
+
 func FuzzParseAndCompile(f *testing.F) {
 	for _, s := range []string{
 		"", `source_type=auth severity>=3 "failed password"`, "src_ip=10.0.0.8 action=failure",
 		"category=authentication | stats count by src_ip", "severity>=4 | sort timestamp desc | limit 50",
 		`src_ip!=::1 AND dst_ip="" tags!=a attributes.a.b="\"\\" | stats count by attributes.a | sort count asc`,
 		"timestamp<2026-12-23T00:00:00Z id!=0197f0a0-0000-7000-8000-000000000001", "한글 “x” \\ \" | |",
+		`a OR NOT (b "c d" OR src_ip=::1) | stats count`, "NOT(a)or((b))", "a OR (", "NOT NOT ) (",
 	} {
 		f.Add(s)
 	}
@@ -295,7 +326,7 @@ func FuzzParseAndCompile(f *testing.F) {
 		if err != nil {
 			t.Fatalf("Compile(%q): %v", input, err)
 		}
-		if !strings.Contains(got.SQL, " FROM events WHERE "+scopeSQL) || got.Params["p0"] != "default" {
+		if !strings.Contains(got.SQL, " FROM events WHERE "+scopeSQL) || topLevelOr(got.SQL) || got.Params["p0"] != "default" {
 			t.Fatalf("Compile(%q) lost the scope: %s", input, got.SQL)
 		}
 		used := map[string]bool{}

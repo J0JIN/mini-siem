@@ -111,7 +111,7 @@ func TestSearchRequests(t *testing.T) {
 		{"페이지 0", searchBody(fields{"page_size": 0}), 400, `"code":"invalid_page_size"`},
 		{"페이지 초과", searchBody(fields{"page_size": 1001}), 400, `"details":{"max":1000,"min":1}`},
 		{"문법 오류", searchBody(fields{"query": "host=a (secret-value"}), 400,
-			`"code":"invalid_query","message":"검색식이 올바르지 않습니다.","details":{"position":8,"reason":"parentheses and functions are not supported"}`},
+			`"code":"invalid_query","message":"검색식이 올바르지 않습니다.","details":{"position":8,"reason":"this ( has no matching )"}`},
 		{"모르는 필드로 검색", searchBody(fields{"query": "tenant_id=secret-value"}), 400, `"position":1,"reason":"unknown field;`},
 		{"limit 초과", searchBody(fields{"query": "| limit 1001"}), 400, `"position":9`},
 	} {
