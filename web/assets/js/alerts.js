@@ -9,6 +9,15 @@
 	const EVIDENCE_SPAN = DAY; // 근거는 모두 last_seen 전의 평가 구간 하나에 있고, 그 구간은 하루를 넘지 않는다.
 	const NEXT = { open: ["investigating", "closed"], investigating: ["closed"], closed: ["investigating"] };
 
+	// 담당자와 메모는 저장하는 순서가 같고 요청과 글만 다르다. 입력란의 id는 alert-이름이다.
+	const WORK = {
+		assignee: { method: "PATCH", path: "/assignee", field: "assignee", saving: "담당자를 저장하는 중…", saved: "담당자를 저장했습니다.",
+			unsure: "담당자가 저장됐는지 알 수 없음: ", failed: "담당자를 저장하지 못함: ", check: "Alert를 다시 읽으면 지금 담당자가 보입니다." },
+		note: { method: "POST", path: "/notes", field: "body", saving: "메모를 저장하는 중…", saved: "메모를 저장했습니다.",
+			unsure: "메모가 저장됐는지 알 수 없음: ", failed: "메모를 저장하지 못함: ",
+			check: "바로 다시 저장하면 같은 메모가 두 번 남을 수 있습니다. Alert를 다시 읽어 메모가 있는지 먼저 확인하세요." },
+	};
+
 	// 고정된 틀이다. 값은 넣지 않고, 아래에서 모두 텍스트로 채운다.
 	const TEMPLATE = `
 		<form id="alerts-form" class="filters" novalidate>
@@ -56,6 +65,22 @@
 			<div class="drawer">
 				<header><h2 id="alert-title"></h2><button type="button" id="alert-close">닫기</button></header>
 				<div id="alert-state"></div>
+				<form id="alert-assignee-form" class="alert-work" novalidate>
+					<label for="alert-assignee">담당자</label> <b id="alert-assigned"></b>
+					<div class="actions"><input id="alert-assignee" type="text" autocomplete="off" aria-describedby="alert-assignee-hint"><button type="submit">담당자 저장</button></div>
+					<small id="alert-assignee-hint">200바이트까지. 비우고 저장하면 담당자가 없어집니다. 로그인이 없어 누구나 적을 수 있고 본인인지 확인하지 않습니다.</small>
+				</form>
+				<p id="alert-assignee-status" class="notice" role="status" tabindex="-1"></p>
+				<div id="alert-assignee-error" role="alert"></div>
+				<h3 class="alert-work">메모</h3>
+				<ul id="alert-notes" class="alert-work plain-list" tabindex="0" aria-label="메모, 오래된 순"></ul>
+				<form id="alert-note-form" class="alert-work" novalidate>
+					<textarea id="alert-note" rows="3" aria-label="새 메모" aria-describedby="alert-note-hint"></textarea>
+					<small id="alert-note-hint">4,096바이트까지. 저장한 메모는 고치거나 지울 수 없습니다.</small>
+					<div class="actions"><button type="submit">메모 저장</button></div>
+				</form>
+				<p id="alert-note-status" class="notice" role="status" tabindex="-1"></p>
+				<div id="alert-note-error" role="alert"></div>
 				<div id="alert-body"></div>
 			</div>
 		</dialog>`;
@@ -66,6 +91,10 @@
 	let count;     // 목록에 있는 Alert의 수
 	let detailId;  // 열어 둔 Alert. 없으면 null이다.
 	let rulesRead; // 규칙 목록을 읽었거나 읽는 중이다.
+	let current;   // 상세에 보이는 Alert. 읽는 중이거나 읽지 못했으면 null이다.
+	let assigned;  // 담당자 입력에 넣은 값. 사용자가 고쳤는지 비교한다.
+	const drafts = new Map(); // Alert마다 저장하지 않은 메모. 상세를 닫거나 화면을 옮겨도 남고, 새로고침하면 사라진다.
+	const sending = new Set(); // 저장하는 중인 것. 닫았다 다시 열어도 같은 것을 두 번 보내지 않게 한다.
 	let leaving, listing, reading; // 화면, 목록, 상세의 AbortController
 
 	function button(text) { return $("<button>").attr("type", "button").text(text); }
@@ -80,13 +109,15 @@
 		$drawer = $("#alert-drawer");
 		$state = $("#alert-state");
 		$body = $("#alert-body");
-		filter = detailId = null;
+		filter = detailId = current = null;
 		rulesRead = false;
 		leaving = new AbortController();
 
 		$("#alerts-form").on("submit", function (event) { event.preventDefault(); submit(); });
 		$("#alerts-range").on("change", showCustom);
 		$(".alerts-custom input").on("input", clearInvalid);
+		for (const kind of Object.keys(WORK)) $("#alert-" + kind + "-form").on("submit", function (event) { event.preventDefault(); save(kind); });
+		$("#alert-note").on("input", function () { drafts.set(detailId, this.value); });
 		// 주소를 바로 바꾸고 상세는 주소를 따라 닫는다. 늦게 오는 close 이벤트에서 바꾸면 그사이 누른 다른 링크를 되돌린다.
 		$("#alert-close").on("click", leaveDetail);
 		$drawer.on("click", function (event) { if (event.target === this) leaveDetail(); }) // 바깥을 누름
@@ -262,8 +293,11 @@
 			$("<a>").attr({ href: "#/alerts?" + new URLSearchParams([...new URLSearchParams(filter.key), ["id", alert.id]]), "aria-haspopup": "dialog" })
 				.text(format.clip(alert.title)),
 			$("<span>").addClass("alert-status").text(format.alertStatus(alert.status)),
-			$("<span>").addClass("number").text("이벤트 " + format.count(alert.event_count) + "건"));
+			$("<span>").addClass("number").text("이벤트 " + format.count(alert.event_count) + "건"),
+			$("<span>").addClass("alert-assignee").text(assigneeText(alert.assignee)));
 	}
+
+	function assigneeText(name) { return name && "담당자 " + name; }
 
 	function rowOf(id) { return $list.children().filter(function () { return this.dataset.id === id; }); }
 
@@ -278,19 +312,32 @@
 		if (id && document.activeElement === document.body) (rowOf(id).find("a")[0] || $status[0]).focus();
 	}
 
+	// 기다리는 동안 입력을 시작했으면 focus를 가져오지 않는다.
+	function focusUnlessTyping($el) {
+		if (!$(document.activeElement).is("#alert-assignee, #alert-note")) $el.trigger("focus");
+	}
+
+	// 열어 둔 Alert를 다시 읽을 때는 입력하던 담당자와 메모, 그 결과의 안내를 그대로 둔다.
 	function openDetail(id, notice) {
+		const same = id === detailId;
+		if (!same) startWork(id);
 		detailId = id;
+		current = null;
+		drawSending();
 		if (reading) reading.abort();
 		const { signal } = reading = new AbortController();
 		$("#alert-title").text("Alert 상세");
 		$state.empty().append(notice ? $("<p>").addClass("notice").text(notice) : null, $("<p>").attr("role", "status").text("Alert를 불러오는 중…"));
 		$body.empty();
 		if (!$drawer[0].open) $drawer[0].showModal();
-		$("#alert-close").trigger("focus"); // 눌렀던 버튼은 위에서 사라졌다.
+		// 눌렀던 버튼은 위에서 사라졌다.
+		if (same) focusUnlessTyping($("#alert-close"));
+		else $("#alert-close").trigger("focus");
 		api.request("GET", "/alerts/" + encodeURIComponent(id), { signal: signal }).then(function (alert) {
 			if (signal.aborted) return;
 			$("#alert-title").text(format.clip(alert.title));
 			drawState(alert, notice);
+			drawWork(alert);
 			drawBody(alert);
 		}, function (error) {
 			if (signal.aborted) return;
@@ -321,7 +368,7 @@
 			MiniSIEM.refresh();
 			if (signal.aborted) return void rowOf(alert.id).find(".alert-status").text(format.alertStatus(changed.status));
 			drawState(changed, "상태를 바꿨습니다.");
-			$("#alert-notice").trigger("focus");
+			focusUnlessTyping($("#alert-notice"));
 		}, function (error) {
 			if (error.status === 409) MiniSIEM.refresh();
 			const failed = format.errorBox({ ...error, title: (error.unsure ? "상태가 바뀌었는지 알 수 없음: " : "상태를 바꾸지 못함: ") + format.clip(alert.title) });
@@ -334,8 +381,92 @@
 			const $box = failed.attr("role", "alert");
 			$box.append(button("Alert 다시 읽기").on("click", function () { openDetail(alert.id); }));
 			$state.append($box);
-			$box.children("button").trigger("focus");
+			focusUnlessTyping($box.children("button"));
 		});
+	}
+
+	// ---- 담당자와 메모 ----
+
+	function startWork(id) {
+		$drawer.find(".alert-work").prop("hidden", true);
+		for (const kind of Object.keys(WORK)) {
+			$("#alert-" + kind + "-status").text(sending.has(kind + id) ? WORK[kind].saving : "");
+			$("#alert-" + kind + "-error").empty();
+		}
+		$("#alert-assignee").val(assigned = "");
+		$("#alert-note").val(drafts.get(id) || "");
+	}
+
+	function drawWork(alert) {
+		current = alert;
+		drawAssignee(alert.assignee);
+		$drawer.find(".alert-work").prop("hidden", false);
+		$("#alert-notes").empty();
+		drawNotes(alert.notes);
+		drawSending();
+	}
+
+	function drawAssignee(name) {
+		rowOf(detailId).find(".alert-assignee").text(assigneeText(name));
+		$("#alert-assigned").text(name || "(없음)");
+		const $input = $("#alert-assignee");
+		// 고치던 이름은 남긴다. 입력란은 줄바꿈 같은 것을 바꾸므로 돌려받은 값을 기억한다.
+		if ($input.val() === assigned) assigned = $input.val(name).val();
+	}
+
+	function drawNotes(notes) {
+		const $notes = $("#alert-notes").append(notes.map(function (note) {
+			return $("<li>").append($("<small>").text(format.time(note.created_at)), $("<p>").text(note.body));
+		}));
+		$notes.prop("hidden", !$notes.children().length);
+		$notes[0].scrollTop = $notes[0].scrollHeight; // 새 메모가 아래에 있다.
+	}
+
+	function drawSending() {
+		for (const kind of Object.keys(WORK)) {
+			$("#alert-" + kind + "-form button").prop("disabled", !current || sending.has(kind + detailId));
+		}
+	}
+
+	// 상태 변경처럼 상세를 닫아도 취소하지 않는다.
+	async function save(kind) {
+		const work = WORK[kind], alert = current, { signal } = reading;
+		const value = $("#alert-" + kind).val();
+		$("#alert-" + kind + "-error").empty();
+		focusUnlessTyping($("#alert-" + kind + "-status").text(work.saving));
+		sending.add(kind + alert.id);
+		drawSending();
+		let saved, failed;
+		try {
+			saved = await api.request(work.method, "/alerts/" + alert.id + work.path, { body: { [work.field]: value } });
+		} catch (error) { failed = error; }
+		sending.delete(kind + alert.id);
+		drawSending();
+		const here = detailId === alert.id; // 닫았다가 다시 열었어도 그 자리에 알린다.
+		if (failed) return showFailure(kind, alert, failed, here);
+		if (kind === "note" && drafts.get(alert.id) === value) drafts.delete(alert.id); // 기다리는 동안 다음 메모를 입력했을 수 있다.
+		if (kind === "assignee") rowOf(alert.id).find(".alert-assignee").text(assigneeText(saved.assignee));
+		if (!here) return;
+		$("#alert-" + kind + "-status").text(work.saved);
+		if (kind === "note" && $("#alert-note").val() === value) $("#alert-note").val("");
+		if (kind === "assignee" && $("#alert-assignee").val() === value) assigned = value;
+		if (signal.aborted) return openDetail(alert.id); // 그사이 다시 읽은 것에는 이 변경이 없을 수 있다.
+		if (kind === "note") drawNotes([saved]);
+		else drawAssignee(saved.assignee);
+	}
+
+	function showFailure(kind, alert, error, here) {
+		const work = WORK[kind];
+		const $box = format.errorBox({ ...error, title: (error.unsure ? work.unsure : work.failed) + format.clip(alert.title) });
+		for (const { message } of error.details.errors || []) $box.append($("<p>").text(message));
+		if (error.unsure) $box.append($("<p>").text(work.check));
+		if (!here) {
+			if (kind === "note") $box.append($("<p>").text("입력한 메모는 남아 있습니다."));
+			return MiniSIEM.report($box.append($("<a>").attr("href", format.link("alerts", { id: alert.id })).text("Alert 열기")));
+		}
+		$("#alert-" + kind + "-status").empty();
+		if (error.unsure) $box.append(button("Alert 다시 읽기").on("click", function () { $box.remove(); openDetail(alert.id); }));
+		$("#alert-" + kind + "-error").empty().append($box);
 	}
 
 	function fact(name, ...values) { return [$("<dt>").text(name), $("<dd>").append(values)]; }

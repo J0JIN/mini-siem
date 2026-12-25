@@ -29,6 +29,8 @@ var (
 	ErrNameTaken = errors.New("saved search name is taken")
 	// ErrSearchLimit는 저장된 검색이 이미 MaxSavedSearches개라는 뜻이다.
 	ErrSearchLimit = errors.New("too many saved searches")
+	// ErrNoteLimit는 Alert의 메모가 이미 MaxAlertNotes개라는 뜻이다.
+	ErrNoteLimit = errors.New("too many alert notes")
 )
 
 // Store는 동시에 사용해도 된다.
@@ -51,7 +53,7 @@ func safeError(ctx context.Context, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
-	for _, known := range []error{ErrNotFound, ErrLeaseLost, ErrTransition, ErrNameTaken, ErrSearchLimit} {
+	for _, known := range []error{ErrNotFound, ErrLeaseLost, ErrTransition, ErrNameTaken, ErrSearchLimit, ErrNoteLimit} {
 		if errors.Is(err, known) {
 			return known
 		}

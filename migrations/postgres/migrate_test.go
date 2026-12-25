@@ -91,7 +91,7 @@ func TestDistinctCountMigration(t *testing.T) {
 			}
 			const others = " WHERE name NOT LIKE '여러 IP%'"
 			before, rest := read(columns), read(columns+others)
-			if applied, err := Migrate(ctx, pool); err != nil || !slices.Equal(applied, []string{"0003_distinct_count.sql", "0004_saved_searches.sql"}) {
+			if applied, err := Migrate(ctx, pool); err != nil || !slices.Equal(applied, []string{"0003_distinct_count.sql", "0004_saved_searches.sql", "0005_alert_notes.sql"}) {
 				t.Fatalf("applied %v, err %v", applied, err)
 			}
 			if got := read(columns + others); got != rest {
@@ -114,6 +114,76 @@ func TestDistinctCountMigration(t *testing.T) {
 				t.Errorf("이전 버전이 만든 규칙 = %q", got)
 			}
 		})
+	}
+}
+
+// 0005는 있던 Alert를 다시 쓰거나 읽지 않아 표가 커도 잠금이 짧다. 이전 버전의 쓰기는 새 스키마에서도 된다.
+func TestAlertNotesMigration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	pool := postgrestest.Open(t)
+	old := fstest.MapFS{}
+	for _, name := range []string{"0001_detection.sql", "0002_default_rules.sql", "0003_distinct_count.sql", "0004_saved_searches.sql"} {
+		data, err := files.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old[name] = &fstest.MapFile{Data: data}
+	}
+	if _, err := migrate(ctx, pool, old); err != nil {
+		t.Fatal(err)
+	}
+	// 이전 버전의 문장은 새 열을 모른다. 같은 구간이면 갱신한다.
+	const insert = `INSERT INTO alerts (rule_id, rule_name, severity, group_key, episode, title, summary,
+			first_seen, last_seen, event_count, evidence_event_ids, created_at, updated_at)
+		SELECT '00000000-0000-4000-8000-000000000000', 'r', 1, i::text, 1, 't', '', now(), now(), 1, '{}', now(), now() FROM generate_series(1, 1000) i
+		ON CONFLICT (rule_id, group_key, episode) DO UPDATE SET event_count = alerts.event_count + 1`
+	if _, err := pool.Exec(ctx, insert); err != nil {
+		t.Fatal(err)
+	}
+
+	migration, err := files.ReadFile("0005_alert_notes.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	// 표의 파일이 바뀌면 다시 쓴 것이고, 전체를 훑은 수가 늘면 읽은 것이다. 이 연결의 앞 문장이 센 수도 남아 있어 차이를 본다.
+	state := func() (file uint32, scans int64) {
+		t.Helper()
+		if err := tx.QueryRow(ctx, `SELECT pg_relation_filenode('alerts'),
+			coalesce((SELECT seq_scan FROM pg_stat_xact_user_tables WHERE relname = 'alerts'), 0)`).Scan(&file, &scans); err != nil {
+			t.Fatal(err)
+		}
+		return file, scans
+	}
+	file, scans := state()
+	if _, err := tx.Exec(ctx, string(migration)); err != nil {
+		t.Fatal(err)
+	}
+	if newFile, newScans := state(); newFile != file || newScans != scans {
+		t.Errorf("alerts를 다시 쓰거나(%v) %d번 읽었다", newFile != file, newScans-scans)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if applied, err := Migrate(ctx, pool); err != nil || !slices.Equal(applied, []string{"0005_alert_notes.sql"}) {
+		t.Fatalf("applied %v, err %v", applied, err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE alerts SET assignee = '김하나' WHERE group_key = '1'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, insert); err != nil {
+		t.Fatal(err)
+	}
+	var kept, empty int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE assignee = '김하나'), count(*) FILTER (WHERE assignee = '')
+		FROM alerts WHERE event_count = 2`).Scan(&kept, &empty); err != nil || kept != 1 || empty != 999 {
+		t.Errorf("이전 버전이 갱신한 뒤 담당자가 있는 것 %d, 없는 것 %d, err %v", kept, empty, err)
 	}
 }
 
@@ -143,7 +213,7 @@ func TestMigrateConcurrently(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if got := slices.Concat(applied[:]...); !slices.Equal(got, []string{"0001_detection.sql", "0002_default_rules.sql", "0003_distinct_count.sql", "0004_saved_searches.sql"}) {
+	if got := slices.Concat(applied[:]...); !slices.Equal(got, []string{"0001_detection.sql", "0002_default_rules.sql", "0003_distinct_count.sql", "0004_saved_searches.sql", "0005_alert_notes.sql"}) {
 		t.Errorf("applied = %v, want each file once", got)
 	}
 }

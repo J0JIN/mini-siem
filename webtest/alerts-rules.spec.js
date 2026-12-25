@@ -250,6 +250,56 @@ test("다른 곳에서 고친 규칙과 먼저 바뀐 Alert를 덮지 않는다"
 	await expect(page.locator(`#alerts-list li[data-id="${alert.id}"]`)).toContainText("닫힘");
 });
 
+for (const [device, viewport] of Object.entries({ desktop: { width: 1280, height: 800 }, mobile: { width: 375, height: 812 } })) {
+	test(`${device}: 담당자를 적고 메모를 덧붙이면 다른 화면에서도 보이고, 끊긴 저장은 다시 읽어 확인한다`, async ({ page, request }) => {
+		await page.setViewportSize(viewport);
+		await send(request, 5, { username: "kim" });
+		const id = await create(request);
+		await request.post(`/api/v1/rules/${id}/run`);
+		const { items: [alert] } = await (await request.get("/api/v1/alerts?rule_id=" + id)).json();
+		await page.goto(`/#/alerts?rule_id=${id}&id=${alert.id}`);
+		const assignee = HTML + "담".repeat(40), body = "첫 줄 " + HTML + "\n  둘째 줄 " + "m".repeat(300);
+		const input = drawer(page).getByLabel("담당자", { exact: true }), note = drawer(page).getByLabel("새 메모");
+		await input.fill(assignee);
+		await input.press("Enter");
+		await expect(page.locator("#alert-assignee-status")).toHaveText("담당자를 저장했습니다.");
+		await expect(page.locator("#alert-assigned")).toHaveText(assignee);
+		await note.fill(body);
+		await drawer(page).getByRole("button", { name: "메모 저장" }).click();
+		await expect(page.locator("#alert-note-status")).toHaveText("메모를 저장했습니다.");
+		await expect(note).toHaveValue("");
+		await expect(note).toBeInViewport();
+
+		// 쓰는 중에 상태를 바꾸고, 다른 사람이 메모를 쓰고, 규칙이 다시 탐지한다.
+		await note.fill("쓰던 메모");
+		await drawer(page).getByRole("button", { name: "닫힘으로 변경" }).click();
+		await expect(page.locator("#alert-state b")).toHaveText("닫힘");
+		await expect(note).toHaveValue("쓰던 메모");
+		expect((await request.post(`/api/v1/alerts/${alert.id}/notes`, { data: { body: "다른 사람" } })).status()).toBe(201);
+		await request.post(`/api/v1/rules/${id}/run`);
+
+		// 서버는 저장했지만 응답은 오지 않는다.
+		await page.route("**/notes", async (route) => { await route.fetch(); await route.abort(); }, { times: 1 });
+		await drawer(page).getByRole("button", { name: "메모 저장" }).click();
+		await expect(page.locator("#alert-note-error")).toContainText("저장됐는지 알 수 없음");
+		await expectNoSideScroll(page);
+		await drawer(page).getByRole("button", { name: "Alert 다시 읽기" }).click();
+		await expect(page.locator("#alert-notes li")).toHaveCount(3);
+		expect(await page.locator("#alert-notes p").evaluateAll((all) => all.map((el) => el.innerText))).toEqual([body, "다른 사람", "쓰던 메모"]);
+		await expectNoSideScroll(page);
+
+		await drawer(page).getByRole("button", { name: "닫기", exact: true }).click();
+		await expect(page.locator("#alerts-list li")).toContainText("담당자 " + assignee);
+		await expectNoSideScroll(page);
+		await page.reload();
+		await expect(page.locator("#alerts-list li")).toContainText("담당자 " + assignee);
+		await page.locator("#alerts-list a").click();
+		await expect(page.locator("#alert-notes li")).toHaveCount(3);
+		await expect(page.locator("#alert-assigned")).toHaveText(assignee);
+		await expect(page.locator("#app-root img")).toHaveCount(0);
+	});
+}
+
 test("켜기와 저장이 겹쳐도 성공으로 알린 것은 모두 남는다", async ({ page, request }) => {
 	const id = await create(request);
 	const stored = async () => (await request.get("/api/v1/rules/" + id)).json();

@@ -58,7 +58,7 @@ func TestAlertRequests(t *testing.T) {
 	filter := func(field string) string {
 		return `"code":"invalid_filter","message":"목록 조건이 올바르지 않습니다.","details":{"errors":[{"field":"` + field
 	}
-	status := `/` + testID + `/status`
+	status, assignee, notes := `/`+testID+`/status`, `/`+testID+`/assignee`, `/`+testID+`/notes`
 	for _, tt := range []struct {
 		name, method, path, body string
 		status                   int
@@ -100,6 +100,21 @@ func TestAlertRequests(t *testing.T) {
 		{"빈 본문", "PATCH", status, ``, 400, `"code":"invalid_request"`},
 		{"본문 초과", "PATCH", status, strings.Repeat(" ", maxJSONBody+1), 413, `"code":"body_too_large"`},
 		{"변경할 id", "PATCH", "/secret-value/status", `{"status":"closed"}`, 400, `"code":"invalid_id"`},
+
+		{"담당자", "PATCH", assignee, `{"assignee":"a"}`, 200, `"id":"` + testID},
+		{"담당자 없음", "PATCH", assignee, `{}`, 400, `"code":"invalid_request"`},
+		{"담당자 null", "PATCH", assignee, `{"assignee":null}`, 400, `"code":"invalid_request"`},
+		{"담당자의 타입", "PATCH", assignee, `{"assignee":1}`, 400, `"code":"invalid_request"`},
+		{"담당자의 모르는 필드", "PATCH", assignee, `{"assignee":"a","secret-value":1}`, 400, `"code":"invalid_request"`},
+		{"담당자의 UTF-8", "PATCH", assignee, "{\"assignee\":\"\xff\"}", 400, `"code":"invalid_request"`},
+		{"담당자의 본문 초과", "PATCH", assignee, strings.Repeat(" ", maxJSONBody+1), 413, `"code":"body_too_large"`},
+		{"담당자의 id", "PATCH", "/secret-value/assignee", `{"assignee":"a"}`, 400, `"code":"invalid_id"`},
+		{"메모", "POST", notes, `{"body":"a\nb"}`, 201, `{"body":"a\nb","created_at":`},
+		{"메모의 타입", "POST", notes, `{"body":["secret-value"]}`, 400, `"code":"invalid_request"`},
+		{"메모의 모르는 필드", "POST", notes, `{"body":"a","secret-value":1}`, 400, `"code":"invalid_request"`},
+		{"메모의 UTF-8", "POST", notes, "{\"body\":\"\xff\"}", 400, `"code":"invalid_request"`},
+		{"메모의 본문 초과", "POST", notes, strings.Repeat(" ", maxJSONBody+1), 413, `"code":"body_too_large"`},
+		{"메모의 id", "POST", "/secret-value/notes", `{"body":"a"}`, 400, `"code":"invalid_id"`},
 	} {
 		rec := callAlerts(handler, tt.method, tt.path, tt.body)
 		body := rec.Body.String()
@@ -110,15 +125,17 @@ func TestAlertRequests(t *testing.T) {
 			t.Errorf("%s: 캐시할 수 있다", tt.name)
 		}
 	}
-	for path, allow := range map[string]string{"": "GET, HEAD", "/" + testID: "GET, HEAD", status: "PATCH"} {
+	for path, allow := range map[string]string{"": "GET, HEAD", "/" + testID: "GET, HEAD", status: "PATCH", assignee: "PATCH", notes: "POST"} {
 		if rec := callAlerts(handler, "PUT", path, ""); rec.Code != 405 || rec.Header().Get("Allow") != allow || !strings.Contains(rec.Body.String(), "method_not_allowed") {
 			t.Errorf("PUT %s = %d, Allow %q", path, rec.Code, rec.Header().Get("Allow"))
 		}
 	}
-	req := newRequest("alerts"+status, "text/plain", strings.NewReader(`{"status":"closed"}`))
-	req.Method = "PATCH"
-	if rec := do(handler, req); rec.Code != 415 {
-		t.Errorf("text/plain = %d", rec.Code)
+	for _, c := range alertCalls(testID)[2:] {
+		req := newRequest("alerts"+c.path, "text/plain", strings.NewReader(c.body))
+		req.Method = c.method
+		if rec := do(handler, req); rec.Code != 415 {
+			t.Errorf("%s: text/plain = %d", c.path, rec.Code)
+		}
 	}
 }
 
@@ -210,6 +227,7 @@ func TestAlertStoreHangs(t *testing.T) {
 func alertCalls(id string) []struct{ method, path, body string } {
 	return []struct{ method, path, body string }{
 		{"GET", "", ""}, {"GET", "/" + id, ""}, {"PATCH", "/" + id + "/status", `{"status":"closed"}`},
+		{"PATCH", "/" + id + "/assignee", `{"assignee":"secret-name"}`}, {"POST", "/" + id + "/notes", `{"body":"secret-note"}`},
 	}
 }
 
@@ -502,7 +520,11 @@ func TestAlertEvidence(t *testing.T) {
 		got.Evidence.Error.Code != "evidence_failed" || got.Evidence.Events != nil || got.Evidence.MissingEventIDs != nil || strings.Contains(body, "127.0.0.1") {
 		t.Errorf("ClickHouse 중단 = %s", body)
 	}
-	// ClickHouse가 없어도 목록과 상태 변경은 된다.
+	// ClickHouse가 없어도 메모를 쓰고 볼 수 있고, 목록과 상태 변경도 된다.
+	alertJSON[metastore.AlertNote](t, failed, "POST", "/"+stored.ID+"/notes", `{"body":"secret-note"}`, 201)
+	if got := failed.detail(t, stored.ID); len(got.Notes) != 1 || got.Notes[0].Body != "secret-note" || got.Evidence.Error == nil {
+		t.Errorf("ClickHouse 중단에서 메모 = %+v", got.Notes)
+	}
 	alertJSON[alertPage](t, failed, "GET", "", "", 200)
 	alertJSON[alertResponse](t, failed, "PATCH", "/"+stored.ID+"/status", `{"status":"investigating"}`, 200)
 
@@ -633,7 +655,89 @@ func TestAlertPostgresDown(t *testing.T) {
 			t.Errorf("%s %s: %d %s", c.method, c.path, rec.Code, body)
 		}
 	}
-	if got := logs.String(); strings.Contains(got, "secret") || strings.Contains(got, "127.0.0.1") || strings.Contains(got, "SELECT") || strings.Count(got, "alert request failed") != 3 {
+	if got := logs.String(); strings.Contains(got, "secret") || strings.Contains(got, "127.0.0.1") || strings.Contains(got, "SELECT") || strings.Count(got, "alert request failed") != 5 {
 		t.Errorf("로그 = %s", got)
+	}
+}
+
+// 담당자와 메모를 실제 DB에서 쓰고 읽는다. 저장된 값 하나 때문에 상세나 목록을 읽지 못하는 일이 없어야 한다.
+func TestAlertNotesAPI(t *testing.T) {
+	env := openRulesAPI(t)
+	id := env.create(t, fields{"threshold": 1})
+	env.ingest(t, fields{"src_ip": "10.0.0.8"})
+	call[any](t, env, "POST", "/"+id+"/run", "", 200)
+	path := "/" + env.alerts(t)[0].ID
+	encode := func(field, value string) string {
+		data, _ := json.Marshal(fields{field: value})
+		return string(data)
+	}
+	if rec := callAlerts(env, "GET", path, ""); !strings.Contains(rec.Body.String(), `"assignee":"",`) || !strings.Contains(rec.Body.String(), `"notes":[],`) {
+		t.Errorf("처음 = %s", rec.Body)
+	}
+
+	// JSON에서 가장 길어지는 제어 문자, HTML, 짝이 없는 surrogate, 줄바꿈
+	odd := []string{strings.Repeat("\x01", 200), "secret <img src=x onerror=alert(1)>", "\u202e\u2028\ufffd\ufeff", "a\r\nb\tc", "\u007f\u0085"}
+	for _, name := range append(slices.Clone(odd), "  김하나\n") {
+		got := alertJSON[alertResponse](t, env, "PATCH", path+"/assignee", encode("assignee", name), 200)
+		page := alertJSON[alertPage](t, env, "GET", "", "", 200)
+		if got.Assignee != strings.TrimSpace(name) || got.Status != "open" || !reflect.DeepEqual(page.Items, []alertResponse{got}) {
+			t.Errorf("담당자 %.20q = %+v", name, got)
+		}
+	}
+	odd[0] = strings.Repeat("\x01", 4096)
+	want := []string{}
+	for _, body := range append(odd, " 앞뒤 공백 \n") {
+		note := alertJSON[metastore.AlertNote](t, env, "POST", path+"/notes", encode("body", body), 201)
+		want = append(want, body)
+		got := env.detail(t, path[1:])
+		last := len(got.Notes) - 1
+		if note.Body != body || last != len(want)-1 || !reflect.DeepEqual(got.Notes[last], note) || note.CreatedAt.Location() != time.UTC || time.Since(note.CreatedAt).Abs() > time.Hour {
+			t.Errorf("메모 %.20q = %.100q", body, note.Body)
+		}
+	}
+	alertJSON[metastore.AlertNote](t, env, "POST", path+"/notes", `{"body":"\ud800"}`, 201)
+	want = append(want, "\ufffd")
+
+	before := env.detail(t, path[1:])
+	for _, tt := range []struct{ method, path, body, want string }{
+		{"PATCH", "/assignee", encode("assignee", strings.Repeat("s", 201)), `"code":"invalid_assignee","message":"담당자가 올바르지 않습니다.","details":{"errors":[{"field":"assignee"`},
+		{"PATCH", "/assignee", encode("assignee", "secret\x00"), `"code":"invalid_assignee"`},
+		{"POST", "/notes", `{}`, `"code":"invalid_note","message":"메모가 올바르지 않습니다.","details":{"errors":[{"field":"body"`},
+		{"POST", "/notes", encode("body", " \n"), `"code":"invalid_note"`},
+		{"POST", "/notes", encode("body", strings.Repeat("s", 4097)), `"code":"invalid_note"`},
+		{"POST", "/notes", encode("body", "secret\x00"), `"code":"invalid_note"`},
+	} {
+		if rec := callAlerts(env, tt.method, path+tt.path, tt.body); rec.Code != 400 || !strings.Contains(rec.Body.String(), tt.want) || strings.Contains(rec.Body.String(), "sss") || strings.Contains(rec.Body.String(), "secret") {
+			t.Errorf("%s %.40s = %d %s", tt.path, tt.body, rec.Code, rec.Body)
+		}
+	}
+	// 상태를 바꾸거나 다시 탐지해도 담당자와 메모는 그대로다.
+	alertJSON[alertResponse](t, env, "PATCH", path+"/status", `{"status":"investigating"}`, 200)
+	env.ingest(t, fields{"src_ip": "10.0.0.8"}, fields{"src_ip": "10.0.0.8"})
+	call[any](t, env, "POST", "/"+id+"/run", "", 200)
+	got := env.detail(t, path[1:])
+	var bodies []string
+	for _, note := range got.Notes {
+		bodies = append(bodies, note.Body)
+	}
+	if got.Assignee != "김하나" || !reflect.DeepEqual(got.Notes, before.Notes) || !slices.Equal(bodies, want) || got.Status != "investigating" || got.EventCount != 3 {
+		t.Errorf("갱신한 뒤 = %+v, 메모 %d개", got.alertResponse, len(got.Notes))
+	}
+
+	if _, err := env.pool.Exec(env.ctx, "INSERT INTO alert_notes (alert_id, body, created_at) SELECT $1, 'n', now() FROM generate_series(1, $2::int)",
+		path[1:], metastore.MaxAlertNotes-len(want)); err != nil {
+		t.Fatal(err)
+	}
+	if rec := callAlerts(env, "POST", path+"/notes", `{"body":"secret"}`); rec.Code != 409 || !strings.Contains(rec.Body.String(), `"code":"alert_note_limit"`) || !strings.Contains(rec.Body.String(), `"details":{"max":100}`) {
+		t.Errorf("상한 = %d %s", rec.Code, rec.Body)
+	}
+	if got := env.detail(t, path[1:]); len(got.Notes) != metastore.MaxAlertNotes {
+		t.Errorf("메모 %d개", len(got.Notes))
+	}
+	if got := alertJSON[alertResponse](t, env, "PATCH", path+"/assignee", `{"assignee":""}`, 200); got.Assignee != "" {
+		t.Errorf("비운 담당자 = %q", got.Assignee)
+	}
+	if logs := env.logs.String(); strings.Contains(logs, "secret") || strings.Contains(logs, "김하나") || strings.Contains(logs, "공백") {
+		t.Errorf("로그 = %s", logs)
 	}
 }

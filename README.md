@@ -534,6 +534,7 @@ docker compose logs worker
 
 브라우저에서는 `http://127.0.0.1:8080/#/alerts`에서 찾고, 제목을 누르면 상세가 열린다. 조건과 열어 둔 Alert는 주소에 남는다. 목록은 스스로 갱신하지 않으므로 "조회"를 다시 누른다.
 
+- 상세에서 담당자를 적고 메모를 덧붙인다. 상태와 관계없이 할 수 있고 상태를 바꾸지 않는다. 사용자 인증이 없으므로 담당자는 누구나 자유롭게 적는 이름이고 본인인지 확인하지 않는다. 메모에는 시각만 남고 쓴 사람은 남지 않으며, 고치거나 지울 수 없다.
 - 관련 이벤트 검색은 규칙의 검색식에 그룹을 더한 조건이다. Alert를 만든 뒤 규칙이 바뀌었거나 지워졌으면 탐지할 때의 검색식을 알 수 없어 그룹만으로 찾는다. 껐다 켠 것도 바뀐 것으로 본다.
 - 서로 다른 값을 세는 규칙의 Alert는 설명(`summary`)이 "서로 다른 src_ip 4개 (임계치 3개)."로 시작한다. 근거는 최근 이벤트 100개라 그 값이 모두 들어 있지 않을 수 있다. 전체는 관련 이벤트 검색에 `| stats count by <필드>`를 붙여 본다.
 - 그룹이 해시로 저장됐거나, 그룹이 없는데 규칙이 바뀌었으면 검색을 만들지 않는다. 근거 이벤트를 하나씩 연다.
@@ -543,19 +544,23 @@ docker compose logs worker
 | 경로 | 기능 |
 |---|---|
 | `GET /api/v1/alerts` | 만든 시각의 최신순 목록 |
-| `GET /api/v1/alerts/{id}` | Alert와 근거 이벤트 |
+| `GET /api/v1/alerts/{id}` | Alert와 메모, 근거 이벤트 |
 | `PATCH /api/v1/alerts/{id}/status` | 상태 변경. 바뀐 Alert를 돌려준다 |
+| `PATCH /api/v1/alerts/{id}/assignee` | 담당자 변경. 바뀐 Alert를 돌려준다 |
+| `POST /api/v1/alerts/{id}/notes` | 메모 덧붙이기. 201과 저장한 메모 |
 
 ```sh
 curl 'http://127.0.0.1:8080/api/v1/alerts?status=open&severity=4&from=2026-12-24T00:00:00Z&page_size=50'
 # {"items":[{"id":"...","rule_id":"...","rule_name":"반복 로그인 실패","severity":4,"status":"open","group_key":"src_ip=10.0.0.8",
 #  "title":"반복 로그인 실패: src_ip=10.0.0.8","summary":"","first_seen":"...","last_seen":"...","event_count":5,
-#  "evidence_event_ids":["..."],"created_at":"2026-12-24T01:01:00.123456Z","updated_at":"..."}],"next_cursor":null}
+#  "evidence_event_ids":["..."],"assignee":"","created_at":"2026-12-24T01:01:00.123456Z","updated_at":"..."}],"next_cursor":null}
 
 curl http://127.0.0.1:8080/api/v1/alerts/<id>
-# {"id":"...",...,"evidence":{"events":[{"id":"...",...}],"missing_event_ids":[],"error":null}}
+# {"id":"...",...,"notes":[{"body":"...","created_at":"..."}],"evidence":{"events":[{"id":"...",...}],"missing_event_ids":[],"error":null}}
 
 curl -X PATCH -H 'Content-Type: application/json' -d '{"status":"investigating"}' http://127.0.0.1:8080/api/v1/alerts/<id>/status
+curl -X PATCH -H 'Content-Type: application/json' -d '{"assignee":"김하나"}' http://127.0.0.1:8080/api/v1/alerts/<id>/assignee
+curl -H 'Content-Type: application/json' -d '{"body":"정기 점검 중인 서버다."}' http://127.0.0.1:8080/api/v1/alerts/<id>/notes
 ```
 
 목록의 조건은 모두 선택이고 함께 쓰면 모두 맞는 것만 나온다. 모르는 이름, 빈 값, 두 번 쓴 이름은 400이다.
@@ -571,6 +576,9 @@ curl -X PATCH -H 'Content-Type: application/json' -d '{"status":"investigating"}
 
 - `next_cursor`는 다음 페이지가 있을 때만 있고 없으면 `null`이다.
 - 상태는 `open`에서 `investigating`과 `closed`로, `investigating`에서 `closed`로, `closed`에서 `investigating`으로 바꿀 수 있다. 같은 상태로 바꾸는 것도 거부한다.
+- `assignee`는 200바이트까지이고 앞뒤 공백은 지운다. 빈 문자열이면 담당자를 비운다. 두 사람이 동시에 바꾸면 나중 것이 남는다.
+- 메모의 `body`는 1~4,096바이트이고 쓴 그대로 저장한다. `notes`는 오래된 것부터 모두 나오고 목록 응답에는 없다. Alert마다 100개까지이고, 동시에 덧붙이면 그 요청 수만큼 조금 넘을 수 있다. 응답을 받지 못한 요청을 다시 보내면 같은 메모가 두 번 남을 수 있으니 먼저 다시 읽는다.
+- `updated_at`은 평가, 상태 변경, 담당자 변경 때 바뀐다. 메모를 덧붙일 때는 바뀌지 않는다. 억제 구간의 갱신은 담당자와 메모를 건드리지 않는다.
 - 억제 구간에서 갱신된 Alert는 `first_seen`이 처음 값으로 남고 `event_count`, `summary`, 근거는 더하지 않고 마지막 평가의 것으로 바뀐다. 다만 `last_seen`이 늦어지지 않고 건수만 줄었으면 `updated_at`까지 그대로 둔다. 이때는 서로 다른 값의 수가 늘었어도 `summary`에 이전 수가 남는다. 발생 시각이 이른 이벤트가 늦게 수집되거나 규칙을 고치면 `first_seen`보다 이른 근거가 있을 수 있다.
 - 새 이벤트가 적게 이어지면 앞선 이벤트가 평가 구간에서 빠져 `event_count`가 줄 수 있다. 반대로 `last_seen`보다 이른 이벤트가 늦게 수집되면, 건수가 줄어든 평가에서는 근거에 들어가지 않을 수 있다. 원본은 검색으로 찾을 수 있다.
 - `evidence.events`는 `raw`가 없는 이벤트의 최신순 목록이다. 두 번 저장된 이벤트는 먼저 수집된 것 하나만 나온다.
@@ -587,10 +595,11 @@ curl -X PATCH -H 'Content-Type: application/json' -d '{"status":"investigating"}
 
 | 상태 | `code` | 뜻 |
 |---|---|---|
-| 400 | `invalid_filter`, `invalid_status` | `details.errors`에 필드마다 `field`와 `message`가 있다. 조건의 이름을 알 수 없으면 `field`가 없다 |
-| 400 | `invalid_cursor`, `invalid_request`, `invalid_id` | 다른 조건의 커서다. `status`만 있는 JSON 객체가 아니다. id가 UUID가 아니다 |
+| 400 | `invalid_filter`, `invalid_status`, `invalid_assignee`, `invalid_note` | `details.errors`에 필드마다 `field`와 `message`가 있다. 조건의 이름을 알 수 없으면 `field`가 없다 |
+| 400 | `invalid_cursor`, `invalid_request`, `invalid_id` | 다른 조건의 커서다. 정해진 필드만 있는 JSON 객체가 아니다. id가 UUID가 아니다 |
 | 404 | `alert_not_found` | 그 id의 Alert가 없다 |
 | 409 | `invalid_transition` | 지금 상태에서 바꿀 수 없다. 다른 곳에서 먼저 바꿨을 수도 있으니 다시 읽는다 |
+| 409 | `alert_note_limit` | 메모가 이미 100개다 |
 | 503 | `alert_store_failed` | PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다 |
 
 원인은 API 로그의 `alert request failed`, `alert evidence failed`에서 `cause`로 확인한다.
