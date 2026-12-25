@@ -61,6 +61,7 @@
 				<li>메시지는 단어 단위로 찾습니다. 한국어는 띄어쓰기 단위라 <code>로그인</code>으로 <code>로그인이</code>를 찾지 못합니다.</li>
 				<li><code>attributes.dst_port=443</code> 정규화되지 않은 필드는 경로로 찾습니다.</li>
 				<li><code>| stats count by src_ip</code>, <code>| sort severity desc</code>, <code>| limit 50</code>은 조건 뒤에 씁니다.</li>
+				<li><code>| stats dc(src_ip) by username</code> 이벤트 수 대신 서로 다른 값의 수를 셉니다. <code>| sort dc desc</code>로 정렬합니다.</li>
 				<li>기간의 시작은 포함하고 끝은 포함하지 않습니다. 최대 30일입니다.</li>
 			</ul>
 		</details>
@@ -276,15 +277,19 @@
 
 	// ---- 결과 ----
 
-	function groupField() {
-		const match = format.splitQuery(search.query).commands.match(/^\|\s*stats\s+count\s+by\s+([^\s|]+)/i);
-		return match ? match[1] : null;
+	// 검색식의 집계. group은 묶은 필드(없으면 null), name은 응답에서 센 수의 이름, title은 표의 제목이다. 집계가 아니면 null이다.
+	function readStats() {
+		const match = format.splitQuery(search.query).commands
+			.match(/^\|\s*stats\s+(?:count(?!\S)|dc\s*\(\s*([^\s()|]+)\s*\))(?:\s*by\s+([^\s|]+))?/i);
+		if (!match) return null;
+		return { group: match[2] || null, name: match[1] ? "dc" : "count", title: match[1] ? "서로 다른 " + match[1] + " 수" : "이벤트 수" };
 	}
 
 	function render() {
 		const { page, data } = current;
 		const { items, total, histogram, facets } = data;
-		const field = groupField();
+		const stats = readStats();
+		const field = stats && stats.group;
 		const { commands } = format.splitQuery(search.query);
 		const took = " · " + format.count(data.took_ms) + "ms";
 
@@ -296,7 +301,7 @@
 		}
 
 		// 커서가 없는 정렬과 집계는 페이지 크기에서 잘리며, API가 이를 알려 주지 않는다.
-		const cut = !/^$|\|\s*(limit|stats\s+count\s*$)/i.test(commands) &&
+		const cut = !/^$|\|\s*limit/i.test(commands) && (!stats || field) &&
 			(field ? items.length === prefs.size : page === 0 && !data.next_cursor && total > items.length);
 
 		let text = "이벤트 " + format.count(total) + "건";
@@ -349,21 +354,22 @@
 	}
 
 	function table(data) {
-		const field = groupField();
+		const stats = readStats();
+		const field = stats && stats.group;
 		const { items } = data;
 		let head, rows;
 		if (field) {
-			head = [$("<th>").text(field), $("<th>").addClass("number").text("이벤트 수")];
+			head = [$("<th>").text(field), $("<th>").addClass("number").text(stats.title)];
 			rows = items.map(function (group) {
 				// 그룹을 누르면 집계를 빼고 그 그룹의 이벤트를 보여 준다.
 				const extra = format.condition(field, group.key);
 				const query = extra === null ? null : format.addCondition(format.splitQuery(search.query).filter, extra);
 				return $("<tr>").append($("<td>").append(valueButton(format.valueText(field, group.key), query)),
-					$("<td>").addClass("number").text(format.count(group.count)));
+					$("<td>").addClass("number").text(format.count(group[stats.name])));
 			});
-		} else if (items.length && !items[0].id) { // stats count
-			head = [$("<th>").addClass("number").text("이벤트 수")];
-			rows = [$("<tr>").append($("<td>").addClass("number").text(format.count(items[0].count)))];
+		} else if (stats) {
+			head = [$("<th>").addClass("number").text(stats.title)];
+			rows = [$("<tr>").append($("<td>").addClass("number").text(format.count(items[0][stats.name])))];
 		} else {
 			head = ["timestamp (" + format.utcOffset(search.to) + ")", ...prefs.columns].map(function (name) { return $("<th>").text(name); });
 			rows = items.map(eventRow);
@@ -417,10 +423,11 @@
 	// 기간은 화면의 결과를 만든 것으로 고정한다. 화면에서 페이지를 넘겨도 그대로 이어 받는다.
 	function startExport(kind) {
 		const { commands } = format.splitQuery(search.query);
+		const stats = readStats();
 		const limit = commands.match(/\|\s*limit\s+(\d+)/i);
 		runExport({
 			kind: kind, query: search.query, from: search.from, to: search.to,
-			group: groupField(), stats: /\|\s*stats\s/i.test(commands), limit: limit && Number(limit[1]),
+			stats: stats, group: stats && stats.group, limit: limit && Number(limit[1]),
 			paged: !/\|\s*(stats|limit)\s|\|\s*sort\s+(?!timestamp\s)/i.test(commands), // 서버의 Query.Paged와 같다.
 			parts: [], rows: 0, bytes: 0, total: 0, size: EXPORT_PAGE, cursor: undefined, done: false,
 			cut: "", // 다 받지 못한 이유. "cap"(상한), "sort"(이어 읽을 수 없는 정렬), "arrived"(받는 동안 들어온 이벤트)
@@ -452,6 +459,7 @@
 		const $progress = $("#export-progress");
 		const asked = Math.min(job.size, EXPORT_ROWS - job.rows);
 		$progress.text(format.count(job.rows) + (job.total ? " / " + format.count(job.total) : "") + (job.stats ? "행" : "건"));
+		const single = job.stats && !job.group; // 수 하나는 page_size를 줄여도 그대로다.
 		let reply;
 		for (let busy = 1; !reply; busy++) {
 			try {
@@ -462,7 +470,7 @@
 					$progress.text("서버가 바빠 " + error.retryAfter + "초 기다리는 중");
 					await new Promise(function (resolve) { setTimeout(resolve, error.retryAfter * 1000); });
 					if (signal.aborted) return;
-				} else if (asked > 1 && !job.limit && (EXPORT_LARGE.includes(error.code) || job.paged && EXPORT_SLOW.includes(error.code))) {
+				} else if (asked > 1 && !job.limit && (EXPORT_LARGE.includes(error.code) && !single || job.paged && EXPORT_SLOW.includes(error.code))) {
 					job.size = Math.floor(asked / 4) || 1; // 커서는 그대로 쓸 수 있다.
 					return;
 				} else {
@@ -503,10 +511,10 @@
 	}
 
 	function csvPart(job, items, text) {
-		const header = job.stats ? [job.group, "count"].filter(Boolean) : [...DETAIL_FIELDS, "attributes"];
+		const header = job.stats ? [job.group, job.stats.name].filter(Boolean) : [...DETAIL_FIELDS, "attributes"];
 		const sources = job.stats ? [] : format.jsonItems(itemsText(text));
 		const lines = items.map(function (item, i) {
-			if (job.stats) return format.csvRow(job.group ? [item.key, item.count] : [item.count]);
+			if (job.stats) return format.csvRow(job.group ? [item.key, item[job.stats.name]] : [item[job.stats.name]]);
 			const { attributes } = Object.fromEntries(format.jsonMembers(sources[i]));
 			return format.csvRow([...DETAIL_FIELDS.map(function (name) {
 				return name === "tags" && item.tags ? JSON.stringify(item.tags) : item[name];

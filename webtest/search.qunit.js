@@ -205,6 +205,26 @@ QUnit.module("search.js", function (hooks) {
 		assert.equal(network.take().body.query, 'source=sshd src_ip=""');
 	});
 
+	QUnit.test.each("서로 다른 값의 수도 건수처럼 보여 준다", {
+		"그룹": ["source=sshd | stats dc(src_ip) by host | sort dc asc", [{ key: "h", dc: 1200 }, { key: "", dc: 0 }],
+			["host", "서로 다른 src_ip 수"], ["h", "1,200", "(값 없음)", "0"], " · 그룹 2개"],
+		"띄어 쓴 그룹": ["| STATS Dc ( attributes.a-b )by src_ip", [{ key: null, dc: 2 }], ["src_ip", "서로 다른 attributes.a-b 수"], ["(값 없음)", "2"], " · 그룹 1개"],
+		"수 하나": ["| stats dc(src_ip)", [{ dc: 3 }], ["서로 다른 src_ip 수"], ["3"], ""],
+		"0": ["| stats dc( src_ip )", [{ dc: 0 }], ["서로 다른 src_ip 수"], ["0"], ""],
+	}, async function (assert, [query, items, head, cells, groups]) {
+		await (await start(query)).reply(200, result(items, { total: 5001 }));
+		assert.equal($("#search-status").text(), "이벤트 5,001건" + groups + " · 41ms");
+		assert.deepEqual($("#search-table th").map(function () { return $(this).text(); }).get(), head);
+		assert.deepEqual($("#search-table td").map(function () { return $(this).text(); }).get(), cells);
+		assert.equal($("#search-results .note").length, 0);
+		if (query.startsWith("source")) {
+			const changed = hashChanged();
+			$("#search-table button").first().trigger("click");
+			await changed;
+			assert.equal(network.take().body.query, "source=sshd host=h");
+		}
+	});
+
 	QUnit.test("조건으로 만들 수 없는 그룹은 누를 수 없다", async function (assert) {
 		await (await start("| stats count by attributes.x")).reply(200, result([{ key: "a".repeat(5000), count: 1 }]));
 		assert.equal($("#search-table button").length, 0);
@@ -429,6 +449,8 @@ QUnit.module("search.js", function (hooks) {
 			"그룹 limit": ["| stats count by host | limit 1", [{ key: "a", count: 2 }], 3, "그룹 1개를 저장했습니다. 1개까지만 받아 그룹이 더 있을 수 있습니다. 더 있는지는 API가 알려 주지 않습니다.", ""],
 			"그룹 1,000개": ["| stats count by host", Array(1000).fill({ key: "a", count: 1 }), 1000, "그룹 1,000개를 저장했습니다. 1,000개까지만 받아 그룹이 더 있을 수 있습니다. 더 있는지는 API가 알려 주지 않습니다.", ""],
 			"건수 하나": ["| stats count", [{ count: 7 }], 7, "집계 결과를 저장했습니다.", ""],
+			"서로 다른 값의 그룹": ["| stats dc(host) by src_ip | sort dc desc", [{ key: "::1", dc: 2 }, { key: null, dc: 1 }], 9, "그룹 2개를 저장했습니다.", ""],
+			"서로 다른 값의 수 하나": ["| stats dc(host)", [{ dc: 7 }], 9, "집계 결과를 저장했습니다.", ""],
 			"limit": ["x | limit 1", [event(1)], 5, "이벤트 5건 중 검색식의 limit에 따라 앞 1건을 저장했습니다.", ""],
 			"limit보다 적음": ["x | limit 9", [event(1)], 1, "이벤트 1건을 모두 저장했습니다.", ""],
 			"다른 정렬": ["| sort host asc", [event(1)], 5, "이벤트 5건 중 앞 1건만 저장했습니다. 이 정렬은 이어 받을 수 없습니다. 시각으로 정렬하거나 조건을 더하세요.", "-partial"],
@@ -440,7 +462,8 @@ QUnit.module("search.js", function (hooks) {
 			assert.equal(files[0].name, FILE + suffix + ".csv");
 			assert.equal($("#export-result .state-warning").length, suffix ? 1 : 0);
 			const lines = (await text(files[0])).split("\r\n");
-			if (query.includes("src_ip")) assert.deepEqual(lines, ['\ufeff"src_ip","count"', '"::1","2"', '"","1"', ""]);
+			if (query === "| stats dc(host)") assert.deepEqual(lines, ['\ufeff"dc"', '"7"', ""]);
+			if (query.includes("by src_ip")) assert.deepEqual(lines, [query.includes("dc") ? '\ufeff"src_ip","dc"' : '\ufeff"src_ip","count"', '"::1","2"', '"","1"', ""]);
 			if (query === "| stats count") assert.deepEqual(lines, ['\ufeff"count"', '"7"', ""]);
 		});
 
@@ -463,6 +486,9 @@ QUnit.module("search.js", function (hooks) {
 			// limit이 있으면 page_size를 줄여도 결과가 같다.
 			await (await begin("| limit 5", "json")).reply(422, large);
 			assert.true(message().includes("처리할 수 없는 결과"));
+			// 수 하나도 page_size와 관계없다.
+			await (await begin("| stats dc(host)", "json", [{ dc: 1 }])).reply(503, { ...large, code: "search_memory_limit" });
+			assert.true(message().includes("m 파일은 만들지 않았습니다."));
 			assert.equal(files.length, 0);
 		});
 

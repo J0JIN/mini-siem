@@ -67,8 +67,16 @@ type name struct {
 }
 
 type argument struct {
-	Pos   lexer.Position
-	Value string `parser:"@(Word | String | Op)"`
+	Pos      lexer.Position
+	Distinct *distinct `parser:"  (?= 'dc' '(') @@"` // 있으면 Value는 비어 있다.
+	Value    string    `parser:"| @(Word | String | Op)"`
+}
+
+func (a argument) word() word { return word{a.Pos, a.Value} }
+
+// distinct는 명령에서 괄호를 쓸 수 있는 유일한 자리다.
+type distinct struct {
+	Fields []word `parser:"'dc' '(' @@* ')'"`
 }
 
 var (
@@ -83,6 +91,7 @@ var (
 			{Name: "Illegal", Pattern: `[\s\S]`},
 		})),
 		participle.Elide("Space"),
+		participle.CaseInsensitive("Word"),
 	)
 	illegalToken = parser.Lexer().Symbols()["Illegal"]
 	pipeToken    = parser.Lexer().Symbols()["Pipe"]
@@ -101,11 +110,11 @@ func ParseFilter(input string) ([]Condition, error) {
 	return q.Filter, err
 }
 
-// ParseGroupField는 stats count by에 쓸 수 있는 필드만 받는다. 오류에는 입력값이 없다.
+// ParseGroupField는 stats의 by와 dc()에 쓸 수 있는 필드만 받는다. 오류에는 입력값이 없다.
 func ParseGroupField(input string) (Field, error) {
 	f, err := parseField(word{Value: input})
 	if err == nil && !f.kind().groupable() {
-		err = errors.New("events cannot be grouped by this field")
+		err = errors.New("this field cannot be used to group events or count distinct values")
 	}
 	return f, err
 }
@@ -500,7 +509,7 @@ func parseCommands(q *Query, commands []rawCommand) error {
 		}
 		next = i + 1
 		if i > 0 && q.Stats != nil && q.Stats.By == nil {
-			return errorAt(word(c.Name), "stats count returns a single number, so it cannot be sorted or limited")
+			return errorAt(word(c.Name), "stats without by returns a single number, so it cannot be sorted or limited")
 		}
 
 		var err error
@@ -521,41 +530,56 @@ func parseCommands(q *Query, commands []rawCommand) error {
 
 func parseStats(c rawCommand) (*Stats, error) {
 	args := c.Args
-	if len(args) == 0 || !strings.EqualFold(args[0].Value, "count") ||
+	if len(args) == 0 || args[0].Distinct == nil && !strings.EqualFold(args[0].Value, "count") ||
 		len(args) != 1 && (len(args) != 3 || !strings.EqualFold(args[1].Value, "by")) {
-		return nil, errorAt(word(c.Name), "use stats count or stats count by <field>")
+		return nil, errorAt(word(c.Name), "use stats count or stats dc(<field>), optionally with by <field>")
+	}
+	var stats Stats
+	if d := args[0].Distinct; d != nil {
+		if len(d.Fields) != 1 {
+			return nil, errorAt(args[0].word(), "dc needs exactly one field, as in dc(src_ip)")
+		}
+		field, err := parseField(d.Fields[0])
+		if err != nil {
+			return nil, err
+		}
+		if !field.kind().groupable() {
+			return nil, errorAt(d.Fields[0], "stats cannot count distinct values of this field")
+		}
+		stats.Distinct = &field
 	}
 	if len(args) == 1 {
-		return &Stats{}, nil
+		return &stats, nil
 	}
-	field, err := parseField(word(args[2]))
+	field, err := parseField(args[2].word())
 	if err != nil {
 		return nil, err
 	}
 	if !field.kind().groupable() {
-		return nil, errorAt(word(args[2]), "stats cannot group by this field")
+		return nil, errorAt(args[2].word(), "stats cannot group by this field")
 	}
-	return &Stats{By: &field}, nil
+	stats.By = &field
+	return &stats, nil
 }
 
 func parseSort(c rawCommand, stats *Stats) (*Sort, error) {
 	if len(c.Args) != 2 {
 		return nil, errorAt(word(c.Name), "use sort <field> asc or sort <field> desc")
 	}
-	tok, direction := word(c.Args[0]), word(c.Args[1])
+	tok, direction := c.Args[0].word(), c.Args[1].word()
 	desc := strings.EqualFold(direction.Value, "desc")
 	if !desc && !strings.EqualFold(direction.Value, "asc") {
 		return nil, errorAt(direction, "the sort direction must be asc or desc")
 	}
-	if stats != nil && tok.Value == countField.Name {
-		return &Sort{countField, desc}, nil
+	if stats != nil && tok.Value == stats.result().Name {
+		return &Sort{stats.result(), desc}, nil
 	}
 	field, err := parseField(tok)
 	if err != nil {
 		return nil, err
 	}
 	if stats != nil && field != *stats.By {
-		return nil, errorAt(tok, "after stats, sort by count or the grouped field")
+		return nil, errorAt(tok, "after stats, sort by %s or the grouped field", stats.result().Name)
 	}
 	if stats == nil && !field.kind().sortable() {
 		return nil, errorAt(tok, "events cannot be sorted by this field")
@@ -569,7 +593,7 @@ func parseLimit(c rawCommand) (int, error) {
 	}
 	n, err := strconv.ParseUint(c.Args[0].Value, 10, 16)
 	if err != nil || n < 1 || n > MaxLimit {
-		return 0, errorAt(word(c.Args[0]), "limit must be an integer between 1 and %d", MaxLimit)
+		return 0, errorAt(c.Args[0].word(), "limit must be an integer between 1 and %d", MaxLimit)
 	}
 	return int(n), nil
 }

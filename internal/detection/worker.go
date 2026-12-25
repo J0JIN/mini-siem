@@ -134,7 +134,7 @@ type detachedEvents struct {
 	running sync.WaitGroup
 }
 
-func (e *detachedEvents) MatchGroups(ctx context.Context, filter []search.Condition, by *search.Field, scope search.Scope, threshold, limit int) ([]eventstore.MatchedGroup, error) {
+func (e *detachedEvents) MatchGroups(ctx context.Context, filter []search.Condition, by, distinct *search.Field, scope search.Scope, threshold, limit int) ([]eventstore.MatchedGroup, error) {
 	type result struct {
 		groups []eventstore.MatchedGroup
 		err    error
@@ -143,7 +143,7 @@ func (e *detachedEvents) MatchGroups(ctx context.Context, filter []search.Condit
 	e.running.Go(func() {
 		var res result
 		res.err = guard(e.logger, func() (err error) {
-			res.groups, err = e.store.MatchGroups(ctx, filter, by, scope, threshold, limit)
+			res.groups, err = e.store.MatchGroups(ctx, filter, by, distinct, scope, threshold, limit)
 			return err
 		})
 		done <- res

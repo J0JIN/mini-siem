@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -16,24 +17,32 @@ import (
 	"minisiem/internal/search"
 )
 
-// match는 검색식과 group_by를 받아 MatchGroups를 실행한다.
+// match는 검색식과 group_by를 받아 이벤트 수로 MatchGroups를 실행한다.
 func match(t *testing.T, ctx context.Context, s *Store, query, by string, scope search.Scope, threshold, limit int) []MatchedGroup {
+	t.Helper()
+	return matchDistinct(t, ctx, s, query, by, "", scope, threshold, limit)
+}
+
+func matchDistinct(t *testing.T, ctx context.Context, s *Store, query, by, distinct string, scope search.Scope, threshold, limit int) []MatchedGroup {
 	t.Helper()
 	filter, err := search.ParseFilter(query)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var field *search.Field
-	if by != "" {
-		f, err := search.ParseGroupField(by)
+	var fields [2]*search.Field
+	for i, name := range []string{by, distinct} {
+		if name == "" {
+			continue
+		}
+		f, err := search.ParseGroupField(name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		field = &f
+		fields[i] = &f
 	}
-	groups, err := s.MatchGroups(ctx, filter, field, scope, threshold, limit)
+	groups, err := s.MatchGroups(ctx, filter, fields[0], fields[1], scope, threshold, limit)
 	if err != nil {
-		t.Fatalf("%s by %s: %v", query, by, err)
+		t.Fatalf("%s by %s, distinct %s: %v", query, by, distinct, err)
 	}
 	return groups
 }
@@ -113,8 +122,132 @@ func TestMatchGroups(t *testing.T) {
 			t.Errorf("%v: %+v", settings, got)
 		}
 	}
-	if _, err := store.MatchGroups(ctx, nil, &search.Field{Name: "message"}, scope, 1, 1); err == nil {
+	if _, err := store.MatchGroups(ctx, nil, &search.Field{Name: "message"}, nil, scope, 1, 1); err == nil {
 		t.Error("묶을 수 없는 필드에서 오류가 없다")
+	}
+	if _, err := store.MatchGroups(ctx, nil, nil, &search.Field{Name: "message"}, scope, 1, 1); err == nil {
+		t.Error("서로 다른 값을 셀 수 없는 필드에서 오류가 없다")
+	}
+}
+
+// 서로 다른 값의 수는 규칙과 검색이 같고, 무작위 이벤트를 하나씩 =로 나눈 결과와 정확히 맞아야 한다.
+func TestDistinctCount(t *testing.T) {
+	store, conn, ctx := openStore(t)
+	seed := uint64(time.Now().UnixNano())
+	t.Logf("seed = %d", seed)
+	r := rand.New(rand.NewPCG(seed, 0))
+	base := time.Now().UTC().Truncate(time.Hour).Add(-time.Hour)
+	scope := search.Scope{TenantID: "default", From: base, To: base.Add(time.Minute)}
+	long := strings.Repeat("가", 1000)
+	// 같은 줄의 값은 =로 같다. 빈 문자열과 nil은 값이 없는 것이다.
+	ips := [][]any{{nil}, {"10.0.0.8", "::ffff:10.0.0.8", "::ffff:a00:8"}, {"10.0.0.9"}, {"2001:db8::1", "2001:DB8:0::1"}, {"::a00:8"}}
+	names := [][]any{{""}, {"kim"}, {"Kim"}, {"kim "}, {"a\x00b"}, {"a\x00c"}, {long + "1"}, {long + "2"}, {"\xff"}, {"\xfe"}}
+	values := [][]any{{`{}`, `{"v":""}`, `{"v":null}`, `{"v":{"x":1}}`}, {`{"v":443}`, `{"v":"443"}`}, {`{"v":"0443"}`}, {`{"v":true}`, `{"v":"true"}`},
+		{`{"v":"` + long + `1"}`}, {`{"v":"` + long + `2"}`}, {`{"v":" "}`}}
+	severities := [][]any{{}, {uint8(1)}, {uint8(2)}, {uint8(3)}, {uint8(4)}, {uint8(5)}}
+	pick := func(classes [][]any) (int, any) {
+		class := r.IntN(len(classes))
+		for len(classes[class]) == 0 {
+			class = r.IntN(len(classes))
+		}
+		return class, classes[class][r.IntN(len(classes[class]))]
+	}
+
+	type counted struct {
+		events uint64
+		seen   map[string]map[int]bool
+	}
+	want := map[string]*counted{}
+	fields := []string{"src_ip", "username", "attributes.v", "severity"}
+	batch, err := conn.PrepareBatch(ctx, "INSERT INTO events (id, tenant_id, timestamp, source_type, host, src_ip, username, attributes, severity)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer batch.Close()
+	for i := range 400 {
+		host := fmt.Sprintf("h%d", min(r.IntN(60), 49)) // 호스트마다 이벤트가 몇 건뿐이라 값의 수가 제각각이다.
+		var class [4]int
+		row := []any{fmt.Sprintf("00000000-0000-4000-8000-%012d", i), "default", base.Add(time.Duration(i) * time.Millisecond), "auth", host}
+		for f, classes := range [][][]any{ips, names, values, severities} {
+			var value any
+			class[f], value = pick(classes)
+			row = append(row, value)
+		}
+		for _, key := range []string{host, ""} {
+			c := want[key]
+			if c == nil {
+				c = &counted{seen: map[string]map[int]bool{}}
+				want[key] = c
+			}
+			for f, name := range fields {
+				if c.seen[name] == nil {
+					c.seen[name] = map[int]bool{}
+				}
+				if class[f] > 0 {
+					c.seen[name][class[f]] = true
+				}
+			}
+			c.events += uint64(i%3 + 1)
+		}
+		for range i%3 + 1 { // 같은 이벤트가 여러 번 저장돼도 서로 다른 값의 수는 같다.
+			if err := batch.Append(row...); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := batch.Send(); err != nil {
+		t.Fatal(err)
+	}
+	// 다른 tenant와 기간 밖의 값은 세지 않는다.
+	clickhousetest.Exec(t, ctx, conn, `INSERT INTO events (id, tenant_id, timestamp, source_type, host, src_ip, username, attributes, severity)
+		SELECT generateUUIDv4(), scope.1, timestamp + INTERVAL scope.2 MINUTE, source_type, host, toIPv6('10.9.9.9'), 'other', '{"v":"other"}', 9
+		FROM events ARRAY JOIN [('other', 0), ('default', 1), ('default', -1)] AS scope`)
+
+	for _, s := range []*Store{store, storeWith(t, ctx, conn, clickhouse.Settings{"count_distinct_implementation": "uniq"}),
+		storeWith(t, ctx, conn, clickhouse.Settings{"group_by_use_nulls": 1}), storeWith(t, ctx, conn, clickhouse.Settings{"max_threads": 1})} {
+		for _, name := range fields {
+			for _, threshold := range []int{1, 2, 3} {
+				groups := matchDistinct(t, ctx, s, "", "host", name, scope, threshold, 100)
+				expected := 0
+				for key, c := range want {
+					if key != "" && len(c.seen[name]) >= threshold {
+						expected++
+					}
+				}
+				if len(groups) != expected {
+					t.Errorf("%s %d개 이상: 그룹 %d개, want %d", name, threshold, len(groups), expected)
+				}
+				last := ^uint64(0)
+				for _, g := range groups {
+					c := want[g.Value]
+					if g.DistinctCount != uint64(len(c.seen[name])) || g.EventCount != c.events || g.DistinctCount > last {
+						t.Errorf("%s의 %s = %d개, 이벤트 %d건, want %d개, %d건", g.Value, name, g.DistinctCount, g.EventCount, len(c.seen[name]), c.events)
+					}
+					last = g.DistinctCount
+				}
+			}
+			whole := matchDistinct(t, ctx, s, "", "", name, scope, 1, 1)
+			if len(whole) != 1 || whole[0].DistinctCount != uint64(len(want[""].seen[name])) || whole[0].EventCount != want[""].events {
+				t.Errorf("전체 %s = %+v", name, whole)
+			}
+			single, err := s.Search(ctx, mustParse(t, "| stats dc("+name+")"), scope, search.Page{Size: 1})
+			if err != nil || single.Distinct != uint64(len(want[""].seen[name])) || single.Total != want[""].events {
+				t.Errorf("stats dc(%s) = %d, 전체 %d, %v", name, single.Distinct, single.Total, err)
+			}
+			res, err := s.Search(ctx, mustParse(t, "| stats dc("+name+") by host"), scope, search.Page{Size: 100})
+			if err != nil || len(res.Groups) != len(want)-1 || res.Total != want[""].events {
+				t.Errorf("stats dc(%s) by host: 그룹 %d개, 전체 %d, %v", name, len(res.Groups), res.Total, err)
+			}
+			for _, g := range res.Groups { // 값이 하나도 없는 그룹은 0이다.
+				if g.Count != uint64(len(want[g.Key.(string)].seen[name])) {
+					t.Errorf("stats dc(%s) by host: %v = %d", name, g.Key, g.Count)
+				}
+			}
+			// 서로 다른 값의 수는 =로 하나씩 묶은 그룹의 수와 같다.
+			if by := match(t, ctx, s, "", name, scope, 1, 100); len(by) != len(want[""].seen[name]) {
+				t.Errorf("%s로 묶은 그룹 %d개", name, len(by))
+			}
+		}
 	}
 }
 
@@ -160,12 +293,14 @@ func TestMatchGroupsErrors(t *testing.T) {
 	clickhousetest.Exec(t, t.Context(), conn, `CREATE VIEW events AS SELECT 'default' AS tenant_id, now64(3, 'UTC') AS timestamp,
 		generateUUIDv4() AS id, toString(length(range(toUInt64(100000000 + number)))) AS action FROM numbers(1)`)
 	field := search.Field{Name: "action"}
-	if _, err := New(conn).MatchGroups(t.Context(), nil, &field, recent(), 1, 1); !errors.Is(err, ErrMemoryLimit) {
-		t.Errorf("err = %v", err)
+	for _, by := range [][2]*search.Field{{&field, nil}, {nil, &field}} {
+		if _, err := New(conn).MatchGroups(t.Context(), nil, by[0], by[1], recent(), 1, 1); !errors.Is(err, ErrMemoryLimit) {
+			t.Errorf("err = %v", err)
+		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := New(conn).MatchGroups(ctx, nil, &field, recent(), 1, 1); !errors.Is(err, context.Canceled) {
+	if _, err := New(conn).MatchGroups(ctx, nil, &field, nil, recent(), 1, 1); !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v", err)
 	}
 }

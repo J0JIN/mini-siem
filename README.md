@@ -330,7 +330,7 @@ go run ./cmd/collector -format windows-security -file "$HOME/security.xml" -stat
 
 "CSV 받기"와 "JSON 받기"는 화면에 보이는 검색의 처음부터 끝까지를 그 기간 그대로 파일로 저장한다.
 
-- 한 번에 5만 건, 100MiB까지다. 여기서 멈추거나, 시각이 아닌 필드로 정렬한 이벤트가 1,000건을 넘거나, 받는 동안 들어온 이벤트가 빠지면 화면에 저장한 건수와 전체 건수를 알리고 파일 이름에 `-partial`을 붙인다. `stats count by`는 1,000개 그룹(결과가 너무 크면 더 적게)까지이고, 더 있는지는 API가 알려 주지 않아 그렇게 표시한다. 이벤트가 계속 들어오는 기간은 다시 받아도 빠지므로 끝 시각을 몇 분 앞으로 잡는다.
+- 한 번에 5만 건, 100MiB까지다. 여기서 멈추거나, 시각이 아닌 필드로 정렬한 이벤트가 1,000건을 넘거나, 받는 동안 들어온 이벤트가 빠지면 화면에 저장한 건수와 전체 건수를 알리고 파일 이름에 `-partial`을 붙인다. `stats`의 `by`는 1,000개 그룹(결과가 너무 크면 더 적게)까지이고, 더 있는지는 API가 알려 주지 않아 그렇게 표시한다. 이벤트가 계속 들어오는 기간은 다시 받아도 빠지므로 끝 시각을 몇 분 앞으로 잡는다.
 - JSON은 API의 `items`를 원문 그대로 이은 배열이다.
 - CSV는 BOM이 있는 UTF-8이고 모든 이벤트 필드가 들어 있다. `tags`와 `attributes`는 한 칸에 JSON으로 담는다. 공백과 제어 문자를 뺀 첫 글자가 `=`, `+`, `-`, `@`(전각 포함)인 값은 Excel이 수식으로 실행하지 않게 앞에 `'`를 붙인다. 원래 값은 JSON에서 확인한다.
 - CSV는 쉼표로 구분해 연다. 세미콜론이나 탭으로 나누면 값 중간이 다른 칸이 되어 수식으로 실행될 수 있다.
@@ -356,7 +356,7 @@ curl -H 'Content-Type: application/json' http://127.0.0.1:8080/api/v1/events/sea
 | `page_size` | 1~1,000, 기본 100. 검색식에 `\| limit`이 있으면 쓰지 않는다 |
 | `cursor` | 앞 응답의 `next_cursor`. `query`, `from`, `to`는 처음 요청과 같아야 한다. `page_size`는 바꿔도 된다 |
 
-- `items`는 이벤트 목록이다. 값이 없는 필드는 빠지고 `raw`는 상세 조회에만 있다. `stats count by`는 `{"key":...,"count":...}`(IP가 없는 그룹의 `key`는 `null`), `stats count`는 `{"count":...}` 하나다.
+- `items`는 이벤트 목록이다. 값이 없는 필드는 빠지고 `raw`는 상세 조회에만 있다. `stats count by`는 `{"key":...,"count":...}`(IP가 없는 그룹의 `key`는 `null`), `stats count`는 `{"count":...}` 하나다. `stats dc()`는 `count` 대신 `dc`에 서로 다른 값의 수를 담는다.
 - `total`, `histogram`, `facets`는 페이지와 관계없이 조건에 맞는 이벤트 전체를 센다. `total`은 히스토그램의 합과 같다. 히스토그램은 빈 구간도 포함해 최대 121개이고, UTC 눈금에 맞추므로 첫 구간이 `from`보다 앞서 시작할 수 있다. facet은 상위 10개다.
 - `next_cursor`는 시각으로 정렬한 목록에 다음 페이지가 있을 때만 있다. `| limit`, 다른 필드 정렬, 집계에서는 항상 `null`이다. 이 결과가 상한에서 잘렸는지는 따로 알리지 않는다.
 - 두 번 저장된 이벤트는 목록과 건수에 두 번 나온다.
@@ -381,7 +381,7 @@ curl -H 'Content-Type: application/json' http://127.0.0.1:8080/api/v1/events/sea
 
 ## 탐지 규칙
 
-규칙은 최근 `window_seconds` 동안 `query`에 맞는 이벤트를 `group_by`의 값마다 세어 `threshold`건 이상이면 탐지한다. 켜진 규칙은 worker가 `schedule_seconds`마다 실행해 Alert를 만들고, `run`으로 직접 실행할 수도 있다.
+규칙은 최근 `window_seconds` 동안 `query`에 맞는 이벤트를 `group_by`의 값마다 세어 `threshold`건 이상이면 탐지한다. `distinct_field`가 있으면 이벤트 수 대신 그 필드의 서로 다른 값의 수를 비교한다. 켜진 규칙은 worker가 `schedule_seconds`마다 실행해 Alert를 만들고, `run`으로 직접 실행할 수도 있다.
 
 브라우저에서는 `http://127.0.0.1:8080/#/rules`에서 한다. 새 규칙은 꺼진 상태로 저장되므로 미리보기로 확인한 뒤 켠다.
 
@@ -420,8 +420,9 @@ curl -X POST http://127.0.0.1:8080/api/v1/rules/<id>/preview
 | `enabled` | 필수 |
 | `query` | 검색식의 조건만 쓴다. `\|` 뒤의 명령은 거부한다. 조건이 하나 이상 있어야 한다 |
 | `window_seconds` | 86,400(1일)까지. `2 × (schedule_seconds + 30)` 이상이어야 한다. 짧으면 실행 사이의 이벤트를 놓친다 |
-| `threshold` | 1 이상 |
+| `threshold` | 이벤트 수나 서로 다른 값의 수의 최솟값. 1 이상 |
 | `group_by` | `stats count by`에 쓸 수 있는 필드. 비우면 전체를 한 그룹으로 센다 |
+| `distinct_field` | 서로 다른 값을 셀 필드. `stats dc()`에 쓸 수 있는 필드이고 `group_by`와 달라야 한다. 비우거나 빼면 이벤트 수를 센다. `severity`면 `threshold`는 5까지다 |
 | `severity` | 만들 Alert의 심각도, 1~5 |
 | `cooldown_seconds` | 2,592,000(30일)까지. `window_seconds` 이상이어야 한다. 짧으면 새 이벤트가 없어도 같은 이벤트로 Alert가 되풀이된다. Alert를 만든 뒤 이 시간 동안은 같은 그룹의 Alert를 새로 만들지 않고 갱신한다 |
 | `schedule_seconds` | 실행 간격. 1~43,170 |
@@ -429,12 +430,14 @@ curl -X POST http://127.0.0.1:8080/api/v1/rules/<id>/preview
 - 평가 구간은 `from`을 포함하고 `to`를 포함하지 않는다. `to`는 PostgreSQL의 현재 시각이다.
 - 발생한 뒤 `window_seconds`보다 늦게 도착한 이벤트는 저장되고 검색되지만 탐지되지 않는다.
 - 실패하거나 취소된 실행은 예정된 실행을 미루지 않는다. 예정이 이미 지났거나 가까우면 최대 60초 뒤로 잡는다.
-- `group_by`의 값이 없는 이벤트는 세지 않는다. 건수가 많은 그룹부터 1,000개까지 다루고, 더 있으면 `truncated`가 `true`다.
+- `group_by`의 값이 없는 이벤트는 세지 않는다. 건수(`distinct_field`가 있으면 서로 다른 값의 수)가 많은 그룹부터 1,000개까지 다루고, 더 있으면 `truncated`가 `true`다.
+- `distinct_field`의 서로 다른 값은 [`stats dc()`](docs/SEARCH_SYNTAX.md#명령)와 똑같이 정확하게 센다. 값이 없는 이벤트는 이 수에만 들어가지 않고 `event_count`와 근거에는 들어간다. 결과의 `distinct_count`에 그 수가 있다.
+- `PUT`은 전체 교체이므로 `distinct_field`를 빼면 이벤트 수를 세는 규칙이 된다. 이 필드가 생기기 전의 화면을 열어 둔 탭도 빼고 보내므로, 업그레이드한 뒤 새로 고친다.
 - `group_key`는 그룹의 이벤트를 다시 찾는 검색 조건이다(`src_ip=10.0.0.8`, `username="kim"`). NUL이 있거나 아주 긴 값은 `username sha256:...`처럼 전체 값의 해시로 바꾸며, 이 형식은 검색할 수 없다.
 - `evidence_event_ids`는 최근 이벤트의 `id` 최대 100개다. 두 번 저장된 이벤트는 `event_count`에는 두 번, 여기에는 한 번 들어간다.
 - `last_run`은 마지막으로 끝난 실행의 `started_at`, `finished_at`, `success`, `error_code`다. 없으면 `null`이다.
 - `PUT`은 실행 중인 평가를 무효로 한다. 두 사람이 동시에 고치면 나중 것이 남는다.
-- 명세 7.3의 기본 규칙 4개는 migration이 한 번만 넣는다. 고치거나 지워도 되살아나지 않는다. 두 번째 규칙은 서로 다른 IP의 수를 셀 수 없어 꺼 둔 예제다.
+- 명세 7.3의 기본 규칙 4개는 migration이 한 번만 넣는다. 고치거나 지워도 되살아나지 않는다. 두 번째 규칙은 꺼 둔 예제다. 서로 다른 IP의 수를 세지 못하던 버전에서 넣은 것은, 고치거나 켠 적이 없을 때만 업그레이드하면서 바로잡는다.
 
 | 상태 | `code` | 뜻 |
 |---|---|---|
@@ -494,6 +497,7 @@ docker compose logs worker
 브라우저에서는 `http://127.0.0.1:8080/#/alerts`에서 찾고, 제목을 누르면 상세가 열린다. 조건과 열어 둔 Alert는 주소에 남는다. 목록은 스스로 갱신하지 않으므로 "조회"를 다시 누른다.
 
 - 관련 이벤트 검색은 규칙의 검색식에 그룹을 더한 조건이다. Alert를 만든 뒤 규칙이 바뀌었거나 지워졌으면 탐지할 때의 검색식을 알 수 없어 그룹만으로 찾는다. 껐다 켠 것도 바뀐 것으로 본다.
+- 서로 다른 값을 세는 규칙의 Alert는 설명(`summary`)이 "서로 다른 src_ip 4개 (임계치 3개)."로 시작한다. 근거는 최근 이벤트 100개라 그 값이 모두 들어 있지 않을 수 있다. 전체는 관련 이벤트 검색에 `| stats count by <필드>`를 붙여 본다.
 - 그룹이 해시로 저장됐거나, 그룹이 없는데 규칙이 바뀌었으면 검색을 만들지 않는다. 근거 이벤트를 하나씩 연다.
 
 아래는 화면이 쓰는 API다.
@@ -529,7 +533,7 @@ curl -X PATCH -H 'Content-Type: application/json' -d '{"status":"investigating"}
 
 - `next_cursor`는 다음 페이지가 있을 때만 있고 없으면 `null`이다.
 - 상태는 `open`에서 `investigating`과 `closed`로, `investigating`에서 `closed`로, `closed`에서 `investigating`으로 바꿀 수 있다. 같은 상태로 바꾸는 것도 거부한다.
-- 억제 구간에서 갱신된 Alert는 `first_seen`이 처음 값으로 남고 `event_count`와 근거는 더하지 않고 마지막 평가의 것으로 바뀐다. 다만 `last_seen`이 늦어지지 않고 건수만 줄었으면 `updated_at`까지 그대로 둔다. 발생 시각이 이른 이벤트가 늦게 수집되거나 규칙을 고치면 `first_seen`보다 이른 근거가 있을 수 있다.
+- 억제 구간에서 갱신된 Alert는 `first_seen`이 처음 값으로 남고 `event_count`, `summary`, 근거는 더하지 않고 마지막 평가의 것으로 바뀐다. 다만 `last_seen`이 늦어지지 않고 건수만 줄었으면 `updated_at`까지 그대로 둔다. 이때는 서로 다른 값의 수가 늘었어도 `summary`에 이전 수가 남는다. 발생 시각이 이른 이벤트가 늦게 수집되거나 규칙을 고치면 `first_seen`보다 이른 근거가 있을 수 있다.
 - 새 이벤트가 적게 이어지면 앞선 이벤트가 평가 구간에서 빠져 `event_count`가 줄 수 있다. 반대로 `last_seen`보다 이른 이벤트가 늦게 수집되면, 건수가 줄어든 평가에서는 근거에 들어가지 않을 수 있다. 원본은 검색으로 찾을 수 있다.
 - `evidence.events`는 `raw`가 없는 이벤트의 최신순 목록이다. 두 번 저장된 이벤트는 먼저 수집된 것 하나만 나온다.
 - `evidence.missing_event_ids`는 찾지 못한 근거다. 보관 기간이 지나 지워진 이벤트다.

@@ -91,6 +91,32 @@ async function fromRuleToAlert(page, act, fill) {
 	await expect(drawer(page).locator(".evidence li")).toHaveCount(6);
 }
 
+test("이벤트가 많아도 서로 다른 값이 임계치에 못 미치면 탐지하지 않고, 넘으면 Alert에 그 수가 보인다", async ({ page, request }) => {
+	await send(request, 10, (i) => ({ username: "distinct", src_ip: `192.0.2.${i % 2 + 1}` }));
+	await page.goto("/#/rules?id=new");
+	await page.getByLabel("이름").fill(name);
+	await page.getByLabel("검색식").fill(`source=${source} username=distinct`);
+	await page.getByLabel("그룹 필드").fill("username");
+	await page.getByLabel("서로 다른 값을 셀 필드").fill("username");
+	await page.getByLabel("임계치").fill("3");
+	await page.getByRole("button", { name: "저장" }).click();
+	await expect(page.getByLabel("서로 다른 값을 셀 필드")).toBeFocused(); // 그룹 필드와 같다.
+	await page.getByLabel("서로 다른 값을 셀 필드").fill("src_ip");
+	await page.getByRole("button", { name: "저장" }).click();
+	await expect(notice(page)).toContainText("꺼진 상태로 저장했습니다");
+	await page.getByRole("button", { name: "미리보기" }).click();
+	await expect(page.locator("#rule-check-status")).toHaveText("미리보기 결과: 임계치를 넘은 그룹이 없습니다.");
+
+	await send(request, 1, { username: "distinct", src_ip: "192.0.2.3" });
+	await page.getByRole("button", { name: "지금 실행" }).click();
+	await expect(page.locator(".detections li")).toContainText("서로 다른 src_ip 3개 · 이벤트 11건");
+	await page.locator("#rule-state").getByRole("link", { name: "이 규칙의 Alert" }).click();
+	await page.locator("#alerts-list li").getByRole("link").click();
+	await expect(drawer(page).locator("dl")).toContainText("서로 다른 src_ip 3개 (임계치 3개).");
+	await drawer(page).locator("#alert-related a").click();
+	await expect(found(page)).toHaveText(/^이벤트 11건/);
+});
+
 for (const [device, viewport] of Object.entries({ desktop: { width: 1280, height: 800 }, mobile: { width: 375, height: 812 } })) {
 	test.describe(device, () => {
 		test.use({ viewport });

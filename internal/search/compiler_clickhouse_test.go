@@ -79,6 +79,13 @@ func TestCompile(t *testing.T) {
 		{"| stats count by host | sort host desc | limit 7",
 			"SELECT host AS key, count() AS count FROM events WHERE " + scopeSQL +
 				" GROUP BY key ORDER BY key DESC LIMIT {p3:UInt64}", []string{"7"}},
+		{"| stats dc(severity)", "SELECT uniqExact(severity) AS dc FROM events WHERE " + scopeSQL, nil},
+		{"| stats dc(src_ip) by username",
+			"SELECT username AS key, uniqExact(toUInt128(src_ip)) AS dc FROM events WHERE " + scopeSQL +
+				" GROUP BY key ORDER BY dc DESC, key ASC LIMIT {p3:UInt64}", []string{"100"}},
+		{"| stats dc(attributes.a.b) by severity | sort dc asc | limit 7",
+			"SELECT severity AS key, uniqExactIf(reinterpretAsUInt256(SHA256(" + attrSQL + ")), " + attrSQL + " != '') AS dc FROM events WHERE " + scopeSQL +
+				" GROUP BY key ORDER BY dc ASC, key ASC LIMIT {p4:UInt64}", []string{"a.b", "7"}},
 	} {
 		got, err := Compile(mustParse(t, tc.input), testScope, testPage)
 		if err != nil || got.SQL != tc.sql {
@@ -214,6 +221,9 @@ func TestCompileRejectsUnvalidatedQuery(t *testing.T) {
 		"empty not":         filter(Condition{Op: OpNot}),
 		"many in not":       filter(Condition{Op: OpNot, Value: slices.Repeat([]Condition{text("a")}, MaxConditions+1)}),
 		"group":             {Stats: &Stats{By: &bad}, Limit: 1},
+		"distinct":          {Stats: &Stats{Distinct: &bad}},
+		"distinct by":       {Stats: &Stats{By: &host, Distinct: &bad}, Limit: 1},
+		"distinct sort":     {Stats: &Stats{By: &host, Distinct: &host}, Sort: &Sort{Field: countField}, Limit: 1},
 		"sort":              {Sort: &Sort{Field: bad}, Limit: 1},
 		"sort after stats":  {Stats: &Stats{By: &host}, Sort: &Sort{Field: field("action")}, Limit: 1},
 		"no limit":          {},
@@ -275,7 +285,8 @@ var (
 	placeholder = regexp.MustCompile(`\{(p\d+):(String|UInt8|UInt64|UUID|IPv6|DateTime64\(3, 'UTC'\))\}`)
 	// 컴파일러가 쓰는 단어의 전부다. 문자열 상수는 CAST의 타입과 빈 문자열뿐이다.
 	allowedSQL = regexp.MustCompile(`^(?:'Nullable\(String\)'|''|[ (),]|!=|>=|<=|[=<>]|\b0\b|\b(?:` +
-		`SELECT|AS|FROM|events|WHERE|AND|OR|NOT|IS|NULL|GROUP|ORDER|BY|ASC|DESC|LIMIT|key|count|` +
+		`SELECT|AS|FROM|events|WHERE|AND|OR|NOT|IS|NULL|GROUP|ORDER|BY|ASC|DESC|LIMIT|key|count|dc|` +
+		`uniqExact|uniqExactIf|toUInt128|reinterpretAsUInt256|SHA256|` +
 		`toString|hasAllTokens|match|lower|has|empty|ifNull|CAST|getSubcolumn|tenant_id|` +
 		strings.ReplaceAll(fieldNames, ", ", "|") + `)\b)*$`)
 )
@@ -302,6 +313,7 @@ func FuzzParseAndCompile(f *testing.F) {
 		"category=authentication | stats count by src_ip", "severity>=4 | sort timestamp desc | limit 50",
 		`src_ip!=::1 AND dst_ip="" tags!=a attributes.a.b="\"\\" | stats count by attributes.a | sort count asc`,
 		"timestamp<2026-12-23T00:00:00Z id!=0197f0a0-0000-7000-8000-000000000001", "한글 “x” \\ \" | |",
+		"a | stats dc(src_ip) by attributes.a | sort dc asc", "(b) | stats dc ( attributes.a )by host", "| stats dc(host",
 		`a OR NOT (b "c d" OR src_ip=::1) | stats count`, "NOT(a)or((b))", "a OR (", "NOT NOT ) (",
 	} {
 		f.Add(s)

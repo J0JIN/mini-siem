@@ -216,17 +216,47 @@ func TestWorkersMakeOneAlert(t *testing.T) {
 	env.noLeases(t)
 }
 
+// 이벤트 수가 아니라 서로 다른 IP의 수로 탐지하고, 억제 구간에서 늘어난 수는 같은 Alert에 반영한다.
+func TestWorkerCountsDistinctValues(t *testing.T) {
+	env := openWorkerEnv(t)
+	env.rule(t, "r", func(r *metastore.RuleSpec) { r.GroupBy, r.DistinctField, r.Threshold = "action", "src_ip", 3 })
+	w := startWorker(t, env.events, env.rules)
+	runs := func() {
+		t.Helper()
+		env.wait(t, 30*time.Second, env.count(t, "rule_runs")+2, "rule_runs") // 하나는 이벤트를 넣기 전에 시작했을 수 있다.
+	}
+	env.failLogins(t, "10.0.0.1", 9)
+	env.failLogins(t, "::ffff:10.0.0.1", 1)
+	env.failLogins(t, "10.0.0.2", 1)
+	runs()
+	if n := env.count(t, "alerts"); n != 0 {
+		t.Errorf("이벤트 11건, IP 2개에서 Alert %d건", n)
+	}
+	env.failLogins(t, "10.0.0.3", 1)
+	env.wait(t, 30*time.Second, 1, "alerts WHERE event_count = 12 AND summary = '서로 다른 src_ip 3개 (임계치 3개). d'")
+	env.failLogins(t, "10.0.0.4", 1)
+	env.wait(t, 30*time.Second, 1, "alerts WHERE event_count = 13 AND summary = '서로 다른 src_ip 4개 (임계치 3개). d'")
+	runs()
+	w.shutdown()
+	if n := env.count(t, "alerts"); n != 1 {
+		t.Errorf("Alert %d건", n)
+	}
+	if n := env.count(t, "rule_runs WHERE error_code NOT IN ('', 'canceled')"); n != 0 {
+		t.Errorf("실패한 실행 %d건: %s", n, w.logs.String())
+	}
+}
+
 // hookedEvents는 규칙의 첫 번째 조건 값으로 hook을 부른 뒤 실제로 평가한다.
 type hookedEvents struct {
 	*eventstore.Store
 	hook func(ctx context.Context, name string) error
 }
 
-func (h hookedEvents) MatchGroups(ctx context.Context, filter []search.Condition, by *search.Field, scope search.Scope, threshold, limit int) ([]eventstore.MatchedGroup, error) {
+func (h hookedEvents) MatchGroups(ctx context.Context, filter []search.Condition, by, distinct *search.Field, scope search.Scope, threshold, limit int) ([]eventstore.MatchedGroup, error) {
 	if err := h.hook(ctx, fmt.Sprint(filter[0].Value)); err != nil {
 		return nil, err
 	}
-	return h.Store.MatchGroups(ctx, filter, by, scope, threshold, limit)
+	return h.Store.MatchGroups(ctx, filter, by, distinct, scope, threshold, limit)
 }
 
 // 완료 조건 2: 평가 중에 죽은 worker의 규칙은 lease가 끝난 뒤 다른 worker가 이어받는다.

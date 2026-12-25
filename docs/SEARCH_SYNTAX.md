@@ -84,7 +84,9 @@ malware
 |---|---|
 | `stats count` | 이벤트 수 하나. 뒤에 다른 명령을 쓸 수 없다 |
 | `stats count by <필드>` | 값마다 센 이벤트 수. 건수가 많은 순이다. `limit`이 없으면 요청의 `page_size`(기본 100)까지만 나온다. `message`, `tags`, `id`, 시각으로는 묶을 수 없다 |
-| `sort <필드> asc`, `sort <필드> desc` | 정렬. 집계에서는 `count`나 묶은 필드만, 목록에서는 `message`, `tags`, `id`, `attributes`가 아닌 필드만 쓴다. 없으면 최신순이다 |
+| `stats dc(<필드>)` | 그 필드의 서로 다른 값의 수 하나. 뒤에 다른 명령을 쓸 수 없다 |
+| `stats dc(<필드>) by <필드>` | 묶은 값마다 센 서로 다른 값의 수. 많은 순이다. 쓸 수 있는 필드와 나오는 개수는 `stats count by`와 같다 |
+| `sort <필드> asc`, `sort <필드> desc` | 정렬. `stats count` 뒤에서는 `count`, `stats dc()` 뒤에서는 `dc`나 묶은 필드만, 목록에서는 `message`, `tags`, `id`, `attributes`가 아닌 필드만 쓴다. 없으면 최신순이다 |
 | `limit <수>` | 앞에서부터 1~1,000개 |
 
 ```search
@@ -92,11 +94,20 @@ severity>=3 | stats count
 category=authentication | stats count by src_ip
 action=failure | stats count by username | sort count desc | limit 10
 | stats count by attributes.dst_port | sort count asc
+| stats dc(src_ip)
+category=authentication | stats dc(src_ip) by username | sort dc desc | limit 10
 severity>=4 | sort timestamp desc | limit 50
 | sort severity desc
 ```
 
-`sort`와 `limit`은 결과의 목록에만 적용된다. 전체 건수와 히스토그램은 조건에 맞는 이벤트를 모두 센다.
+`sort`와 `limit`은 결과의 목록에만 적용된다. 전체 건수와 히스토그램은 `stats dc()`에서도 조건에 맞는 이벤트를 모두 센다.
+
+`stats dc()`는 근삿값이 아니라 정확한 수를 센다.
+
+- 두 값이 같은지는 `=`와 같은 기준으로 본다. 대소문자가 다르면 다른 값이고, IPv4 주소와 `::ffff:`를 붙인 같은 주소는 한 값이며, `attributes`의 수 `443`과 문자열 `"443"`도 한 값이다.
+- 값이 없는 이벤트는 세지 않는다. 그룹의 이벤트에 모두 값이 없으면 0이다. 두 번 저장된 이벤트의 값은 한 번만 센다.
+- 서로 다른 값이 아주 많아 쿼리의 메모리 상한을 넘으면 틀린 수 대신 `search_memory_limit` 오류가 된다. 기간을 좁히거나 조건을 더한다.
+- `dc()`의 괄호는 조건을 묶는 괄호가 아니다. `stats` 뒤에서만 쓰고 필드 하나만 넣는다.
 
 ## 쓸 수 없는 것
 
@@ -120,6 +131,9 @@ message='failed password'
 | limit 1001
 | limit 10 | sort severity desc
 | stats count by message
+| stats dc(message)
+| stats dc(src_ip, host)
+| stats dc(src_ip) by username | sort count desc
 | eval x=1
 ```
 

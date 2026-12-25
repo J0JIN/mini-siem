@@ -194,6 +194,11 @@ test("집계의 그룹을 누르면 그 그룹의 이벤트가 나온다", async
 	await expect(status(page)).toHaveText(/^이벤트 120건/);
 	await openSearch(page, `source=${source} | stats count`);
 	await expect(rows(page).locator("td")).toHaveText(["121"]);
+	await openSearch(page, `source=${source} | stats dc(src_ip)`);
+	await expect(status(page)).toHaveText(/^이벤트 121건/);
+	await expect(rows(page).locator("td")).toHaveText(["4"]);
+	await openSearch(page, `source=${source} | stats dc(src_ip) by host | sort dc desc`);
+	await expect(rows(page).first().locator("td")).toHaveText(["(값 없음)", "3"]);
 });
 
 test("OR가 있는 검색에서 값과 묶음을 눌러도 조건이 식 전체에 걸린다", async ({ page }) => {

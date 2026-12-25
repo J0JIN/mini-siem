@@ -128,7 +128,7 @@ func TestRuleCRUD(t *testing.T) {
 	}
 
 	changed := RuleSpec{
-		Name: "바뀜", Query: "severity>=4", WindowSeconds: 1, Threshold: 2, Severity: 1, CooldownSeconds: 3, ScheduleSeconds: 4,
+		Name: "바뀜", Query: "severity>=4", DistinctField: "username", WindowSeconds: 1, Threshold: 2, Severity: 1, CooldownSeconds: 3, ScheduleSeconds: 4,
 	}
 	updated := must[Rule](t)(s.at(time.Minute).UpdateRule(ctx, first.ID, changed))
 	if updated.RuleSpec != changed || updated.ID != first.ID || !updated.CreatedAt.Equal(base) || !updated.UpdatedAt.Equal(base.Add(time.Minute)) {
@@ -155,7 +155,7 @@ func TestLimits(t *testing.T) {
 	s, ctx := openStore(t)
 	longest := spec(strings.Repeat("가", 66) + "aa")
 	longest.Description, longest.Query, longest.GroupBy = strings.Repeat("d", 4096), strings.Repeat("q", 4096), strings.Repeat("g", 200)
-	longest.Severity, longest.WindowSeconds = 5, 1<<31-1
+	longest.DistinctField, longest.Severity, longest.WindowSeconds = strings.Repeat("d", 200), 5, 1<<31-1
 	rule := must[Rule](t)(s.CreateRule(ctx, longest))
 
 	for _, tt := range []struct {
@@ -171,6 +171,7 @@ func TestLimits(t *testing.T) {
 		{"query", func(r *RuleSpec) { r.Query = "" }},
 		{"query", func(r *RuleSpec) { r.Query = strings.Repeat("q", 4097) }},
 		{"group_by", func(r *RuleSpec) { r.GroupBy = strings.Repeat("g", 201) }},
+		{"distinct_field", func(r *RuleSpec) { r.DistinctField = strings.Repeat("d", 201) }},
 		{"severity", func(r *RuleSpec) { r.Severity = 0 }},
 		{"severity", func(r *RuleSpec) { r.Severity = 6 }},
 		{"window_seconds", func(r *RuleSpec) { r.WindowSeconds = 0 }},
@@ -226,6 +227,7 @@ func TestLimits(t *testing.T) {
 	for _, statement := range []string{
 		"UPDATE rules SET name = ''", "UPDATE rules SET name = repeat('n', 201)", "UPDATE rules SET description = repeat('d', 4097)",
 		"UPDATE rules SET query = ''", "UPDATE rules SET query = repeat('q', 4097)", "UPDATE rules SET group_by = repeat('g', 201)",
+		"UPDATE rules SET distinct_field = repeat('d', 201)",
 		"UPDATE rules SET severity = 0", "UPDATE rules SET severity = 6",
 		"UPDATE rules SET window_seconds = 0", "UPDATE rules SET threshold = 0",
 		"UPDATE rules SET cooldown_seconds = 0", "UPDATE rules SET schedule_seconds = 0",
@@ -867,6 +869,7 @@ func TestCooldown(t *testing.T) {
 			want := first
 			if status != StatusClosed {
 				want.LastSeen, want.EventCount, want.EvidenceEventIDs, want.UpdatedAt = newer.LastSeen, 5, []string{eventB}, base.Add(last)
+				want.Summary = newer.Summary // 건수와 함께 바뀐다.
 			}
 			if n := count(t, ctx, s, "alerts"); n != 2 {
 				t.Errorf("alerts = %d, want 2", n)

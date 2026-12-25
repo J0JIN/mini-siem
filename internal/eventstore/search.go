@@ -41,7 +41,8 @@ var (
 // 목록과 건수는 따로 읽으므로, 그사이 저장된 이벤트가 한쪽에만 있을 수 있다.
 type SearchResult struct {
 	Events    []event.Event // 집계가 아닐 때. Raw는 비어 있다.
-	Groups    []Group       // stats count by일 때
+	Groups    []Group       // stats에 by가 있을 때
+	Distinct  uint64        // by가 없는 stats dc()일 때
 	Next      *search.Position
 	Total     uint64
 	Histogram Histogram
@@ -49,6 +50,7 @@ type SearchResult struct {
 }
 
 // Group의 Key는 string, uint8(severity), netip.Addr 중 하나이며, IP가 없는 그룹은 nil이다.
+// Count는 이벤트 수이고, stats dc()면 서로 다른 값의 수다.
 type Group struct {
 	Key   any    `json:"key"`
 	Count uint64 `json:"count"`
@@ -79,7 +81,7 @@ type FacetValue struct {
 // Search는 Parse를 통과한 검색식을 실행한다. 기간은 30일 이하여야 한다. 오류는 Insert와 같은 방식으로 바꾼다.
 func (s *Store) Search(ctx context.Context, q search.Query, scope search.Scope, page search.Page) (SearchResult, error) {
 	res, err := s.summarize(ctx, q, scope)
-	if err == nil && res.Total > 0 && (q.Stats == nil || q.Stats.By != nil) {
+	if err == nil && res.Total > 0 && (q.Stats == nil || *q.Stats != search.Stats{}) {
 		err = s.readItems(ctx, &res, q, scope, page)
 	}
 	if err != nil {
@@ -175,6 +177,12 @@ func (s *Store) readItems(ctx context.Context, res *SearchResult, q search.Query
 	}
 	defer rows.Close()
 	for rows.Next() {
+		if q.Stats != nil && q.Stats.By == nil {
+			if err := rows.Scan(&res.Distinct); err != nil {
+				return err
+			}
+			continue
+		}
 		if q.Stats != nil {
 			g, err := scanGroup(rows, q.Stats.By.Name)
 			if err != nil {

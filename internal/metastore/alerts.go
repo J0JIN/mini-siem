@@ -40,6 +40,7 @@ type Detection struct {
 	FirstSeen        time.Time
 	LastSeen         time.Time
 	EventCount       int64
+	DistinctCount    int64    // 서로 다른 값을 세는 규칙에서만 있다. Alert에는 Summary로만 남는다.
 	EvidenceEventIDs []string // 최근 이벤트의 UUID
 }
 
@@ -84,6 +85,7 @@ func (s *Store) recordDetections(ctx context.Context, tx pgx.Tx, rule Rule, dete
 				-- 규칙을 고친 뒤에는 이전보다 이른 이벤트만 잡힐 수 있다.
 				last_seen = greatest(alerts.last_seen, excluded.last_seen),
 				event_count = excluded.event_count,
+				summary = excluded.summary, -- 서로 다른 값의 수가 들어 있을 수 있어 event_count와 함께 바꾼다.
 				evidence_event_ids = excluded.evidence_event_ids,
 				updated_at = excluded.updated_at
 			WHERE alerts.status <> 'closed'

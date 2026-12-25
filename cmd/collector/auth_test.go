@@ -269,7 +269,7 @@ func TestAuthDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	groups, err := store.MatchGroups(ctx, query.Filter, &by, search.Scope{TenantID: event.DefaultTenant, From: now.Add(-time.Hour), To: now.Add(time.Hour)}, 1, 10)
+	groups, err := store.MatchGroups(ctx, query.Filter, &by, nil, search.Scope{TenantID: event.DefaultTenant, From: now.Add(-time.Hour), To: now.Add(time.Hour)}, 1, 10)
 	if err != nil || len(groups) != 1 || groups[0].EventCount != 5 || !strings.HasSuffix(groups[0].Value, "192.0.2.1") {
 		t.Errorf("%+v, %v", groups, err)
 	}

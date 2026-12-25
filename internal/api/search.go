@@ -69,7 +69,7 @@ type searchRequest struct {
 	Cursor   string `json:"cursor"`
 }
 
-// searchResponse의 Items는 이벤트, stats count by의 그룹, stats count의 건수 하나 중 하나다.
+// searchResponse의 Items는 이벤트, stats by의 그룹, by가 없는 stats의 수 하나 중 하나다.
 type searchResponse struct {
 	Items      any                  `json:"items"`
 	Total      uint64               `json:"total"`
@@ -77,6 +77,12 @@ type searchResponse struct {
 	NextCursor *string              `json:"next_cursor"`
 	Histogram  eventstore.Histogram `json:"histogram"`
 	Facets     eventstore.Facets    `json:"facets"`
+}
+
+// distinctGroup은 stats dc()의 그룹이다. Group과 이름만 다르다.
+type distinctGroup struct {
+	Key   any    `json:"key"`
+	Count uint64 `json:"dc"`
 }
 
 func (s *searcher) search(w http.ResponseWriter, r *http.Request) {
@@ -145,8 +151,16 @@ func (s *searcher) search(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case q.Stats == nil:
 		resp.Items = append([]event.Event{}, res.Events...)
+	case q.Stats.By == nil && q.Stats.Distinct != nil:
+		resp.Items = []map[string]uint64{{"dc": res.Distinct}}
 	case q.Stats.By == nil:
 		resp.Items = []map[string]uint64{{"count": res.Total}}
+	case q.Stats.Distinct != nil:
+		groups := make([]distinctGroup, len(res.Groups))
+		for i, g := range res.Groups {
+			groups[i] = distinctGroup(g)
+		}
+		resp.Items = groups
 	default:
 		resp.Items = append([]eventstore.Group{}, res.Groups...)
 	}

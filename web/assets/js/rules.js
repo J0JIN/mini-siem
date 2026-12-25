@@ -9,11 +9,11 @@
 
 	const NAMES = {
 		name: "이름", severity: "심각도", description: "설명", query: "검색식", group_by: "그룹 필드",
-		threshold: "임계치 (건)", window_seconds: "평가 구간 (초)", schedule_seconds: "실행 간격 (초)", cooldown_seconds: "재알림 억제 시간 (초)",
+		distinct_field: "서로 다른 값을 셀 필드", threshold: "임계치", window_seconds: "평가 구간 (초)", schedule_seconds: "실행 간격 (초)", cooldown_seconds: "재알림 억제 시간 (초)",
 	};
 	const FIELDS = Object.keys(NAMES); // enabled는 폼에 없다. 켜고 끄는 것은 따로 한다.
 	const NUMBERS = ["severity", "threshold", "window_seconds", "schedule_seconds", "cooldown_seconds"];
-	const DEFAULTS = { name: "", severity: 3, description: "", query: "", group_by: "", threshold: 5, window_seconds: 300, schedule_seconds: 60, cooldown_seconds: 600 };
+	const DEFAULTS = { name: "", severity: 3, description: "", query: "", group_by: "", distinct_field: "", threshold: 5, window_seconds: 300, schedule_seconds: 60, cooldown_seconds: 600 };
 
 	const ERROR_CODES = {
 		timeout: "시간 초과", pool_timeout: "DB 연결을 얻지 못함", memory_limit: "메모리 부족", canceled: "실행이 취소됨",
@@ -52,7 +52,9 @@
 							"조건을 하나 이상 씁니다. <code>|</code> 뒤의 명령은 쓸 수 없습니다. 예: <code>category=authentication action=failure</code>", true)}
 						${field("group_by", '<input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" list="rule-groups">',
 							"이 필드의 값마다 따로 셉니다. 비우면 전체를 한 그룹으로 셉니다. <code>attributes.경로</code>도 됩니다.")}
-						${field("threshold", '<input type="number" min="1">', "그룹의 이벤트가 이 건수 이상이면 탐지합니다.")}
+						${field("distinct_field", '<input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" list="rule-groups">',
+							"비우면 그룹의 이벤트 수를, 쓰면 이 필드의 서로 다른 값의 수를 임계치와 비교합니다. 그룹 필드와 달라야 합니다.")}
+						${field("threshold", '<input type="number" min="1">', "그룹의 이벤트나 서로 다른 값이 이 수 이상이면 탐지합니다.")}
 						${field("window_seconds", '<input type="number" min="1">', "")}
 						${field("schedule_seconds", '<input type="number" min="1">', "")}
 						${field("cooldown_seconds", '<input type="number" min="1">', "")}
@@ -278,9 +280,11 @@
 			$("<span>").addClass("state state-" + state).text(text));
 	}
 
+	function distinctText(field, count) { return "서로 다른 " + field + " " + format.count(count) + "개"; }
+
 	function summary(rule) {
-		return (rule.group_by && rule.group_by + "마다 ") + format.interval(rule.window_seconds) + " 동안 " + format.count(rule.threshold) +
-			"건 이상 · " + format.interval(rule.schedule_seconds) + "마다 실행";
+		return (rule.group_by && rule.group_by + "마다 ") + format.interval(rule.window_seconds) + " 동안 " +
+			(rule.distinct_field ? distinctText(rule.distinct_field, rule.threshold) : format.count(rule.threshold) + "건") + " 이상 · " + format.interval(rule.schedule_seconds) + "마다 실행";
 	}
 
 	// 마지막 실행이 지금도 규칙이 잘 돌고 있다는 뜻인지 판단한다. [상단과 같은 상태 이름, 글]을 돌려준다.
@@ -606,19 +610,21 @@
 	// rule은 평가한 규칙이다. 알 수 없으면 null이다.
 	function result(rule, data, run) {
 		const { detections } = data;
+		const most = detections.some(function (found) { return found.distinct_count; }) ? "서로 다른 값이 많은" : "건수가 많은";
 		return [
 			$("<p>").addClass("note").text(format.range(data.from, data.to) + "의 이벤트를 저장된 규칙으로 평가했습니다. " +
 				(!run ? "Alert는 만들지 않았습니다." : detections.length ? "Alert를 만들거나 갱신했습니다. 억제 시간 안에 이미 닫은 Alert는 바뀌지 않습니다." : "")),
 			data.truncated ? $("<p>").append($("<span>").addClass("state state-warning")
-				.text("그룹이 너무 많아 건수가 많은 " + format.count(detections.length) + "개만 다뤘습니다. 나머지는 탐지에서 빠집니다. 조건을 더하거나 임계치를 올리세요.")) : null,
-			detections.length > MAX_RESULTS ? $("<p>").addClass("note").text("건수가 많은 앞 " + MAX_RESULTS + "개만 표시합니다.") : null,
+				.text("그룹이 너무 많아 " + most + " " + format.count(detections.length) + "개만 다뤘습니다. 나머지는 탐지에서 빠집니다. 조건을 더하거나 임계치를 올리세요.")) : null,
+			detections.length > MAX_RESULTS ? $("<p>").addClass("note").text(most + " 앞 " + MAX_RESULTS + "개만 표시합니다.") : null,
 			$("<ul>").addClass("detections plain-list").append(detections.slice(0, MAX_RESULTS).map(function (found) {
 				const query = rule && format.groupQuery(rule.query, found.group_key);
 				const name = format.clip(found.group_key || "전체");
 				return $("<li>").append(
 					query === null ? $("<span>").attr("title", rule ? "검색 조건으로 만들 수 없는 그룹" : null).text(name) :
 						$("<a>").attr({ href: format.link("search", { q: query, from: data.from, to: data.to }), title: "이 구간에서 검색" }).text(name),
-					$("<span>").addClass("number").text(format.count(found.event_count) + "건"),
+					$("<span>").addClass("number").text((found.distinct_count ?
+						distinctText(rule ? rule.distinct_field : "값", found.distinct_count) + " · 이벤트 " : "") + format.count(found.event_count) + "건"),
 					$("<small>").text(format.time(found.first_seen) + " ~ " + format.time(found.last_seen)));
 			})),
 		];
