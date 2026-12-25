@@ -282,6 +282,36 @@ func TestSameHeader(t *testing.T) {
 		}, func() { f.intercept = nil }, func() { f.append(f.path, "넷\n") })
 		check(t, f)
 	})
+	// 요청이 한 번에 성공해도 오래 걸렸으면 그동안 파일을 보지 못했다.
+	change := func(f *fixture) {
+		f.append(f.path, "둘\n")
+		f.copyTruncate()
+		f.append(f.path, "머리말\n셋\n")
+	}
+	inBubble(t, "느린 응답 중 copytruncate", func(t *testing.T, f *fixture) {
+		f.append(f.path, "머리말\n")
+		f.intercept = func(w http.ResponseWriter, r *http.Request) error {
+			f.intercept = nil
+			time.Sleep(5 * time.Second)
+			change(f)
+			f.api.ServeHTTP(w, r)
+			return nil
+		}
+		f.during(func() { f.append(f.path, "넷\n") })
+		check(t, f)
+	})
+	inBubble(t, "상태 저장이 막힌 동안 copytruncate", func(t *testing.T, f *fixture) {
+		f.append(f.path, "머리말\n")
+		blocker := f.statePath() + tmpSuffix
+		f.intercept = func(w http.ResponseWriter, r *http.Request) error {
+			f.intercept = nil
+			f.must(os.Mkdir(blocker, 0o700))
+			f.api.ServeHTTP(w, r)
+			return nil
+		}
+		f.during(func() { change(f); f.must(os.Remove(blocker)) }, func() { f.append(f.path, "넷\n") })
+		check(t, f)
+	})
 }
 
 // 지금 파일이 상태와 맞으면 앞부분이 같은 옆 파일로 옮기지 않는다. 옮기면 다른 로그가 섞이거나 처음부터 중복된다.
@@ -353,8 +383,69 @@ func TestUnreadableNewFile(t *testing.T) {
 			}
 			f.wantLog("file problem", true)
 			f.wantLog("lost", false)
+			f.wantLog("may be stored twice", !running) // 복사본을 읽었을 수도 있다.
 		})
 	}
+}
+
+// 잠깐 열 수 없는 동안 옆의 복사본을 이전 파일로 보면, 풀린 뒤 처음부터 다시 보낸다.
+func TestBrieflyLockedFile(t *testing.T) {
+	wait := func(d time.Duration) { time.Sleep(d); synctest.Wait() }
+	// lock은 20초 동안 파일을 열 수 없게 한다. 한 번은 openRetries보다 짧고 두 번을 더하면 길다.
+	lock := func(f *fixture, added string) {
+		body, err := os.ReadFile(f.path)
+		f.must(err)
+		f.write(f.path, "") // 읽는 중이면 닫고 다시 열게 한다.
+		f.must(os.Remove(f.path))
+		f.must(os.Mkdir(f.path, 0o700))
+		wait(20 * time.Second)
+		f.must(os.Remove(f.path))
+		f.append(f.path, string(body)+added)
+		wait(20 * time.Second)
+	}
+	inBubble(t, "켤 때와 실행 중", func(t *testing.T, f *fixture) {
+		f.append(f.path, "하나\n둘\n")
+		f.during()
+		f.append(f.path+".bak", "하나\n둘\n")
+		f.must(os.Rename(f.path, filepath.Join(f.dir, "kept")))
+		f.must(os.Mkdir(f.path, 0o700))
+		stop := f.start()
+		wait(20 * time.Second)
+		f.must(os.Remove(f.path))
+		f.must(os.Rename(filepath.Join(f.dir, "kept"), f.path))
+		wait(20 * time.Second)
+		lock(f, "셋\n")
+		f.must(stop())
+		f.want("하나", "둘", "셋")
+		f.wantLog("stored twice", false)
+	})
+	inBubble(t, "한도를 넘긴 뒤 다시", func(t *testing.T, f *fixture) {
+		f.append(f.path, "하나\n")
+		f.during()
+		f.append(f.path, "둘\n")
+		f.rotate()
+		f.must(os.Mkdir(f.path, 0o700))
+		stop := f.start()
+		wait(40 * time.Second)
+		f.must(os.Remove(f.path))
+		f.append(f.path, "셋\n")
+		wait(10 * time.Second)
+		f.append(f.path+".bak", "셋\n")
+		lock(f, "넷\n")
+		f.must(stop())
+		f.want("하나", "둘", "셋", "넷")
+	})
+	inBubble(t, "파일이 없으면 바로 옆 파일을 읽음", func(t *testing.T, f *fixture) {
+		f.append(f.path, "하나\n")
+		f.during()
+		f.append(f.path, "둘\n")
+		f.rotate()
+		stop := f.start()
+		wait(time.Second)
+		f.must(stop())
+		f.want("하나", "둘")
+		f.wantLog("stored twice", false)
+	})
 }
 
 func TestRotatedName(t *testing.T) {
