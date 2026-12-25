@@ -236,6 +236,9 @@ func TestLimits(t *testing.T) {
 		"UPDATE alerts SET group_key = repeat('k', 2049)", "UPDATE alerts SET title = ''", "UPDATE alerts SET summary = repeat('s', 4097)",
 		"UPDATE alerts SET last_seen = first_seen - interval '1 second'", "UPDATE alerts SET event_count = 0",
 		"UPDATE alerts SET evidence_event_ids = array_fill(gen_random_uuid(), ARRAY[101])",
+		"UPDATE alerts SET assignee = repeat('a', 201)",
+		"INSERT INTO alert_notes (alert_id, body, created_at) SELECT id, '', now() FROM alerts",
+		"INSERT INTO alert_notes (alert_id, body, created_at) SELECT id, repeat('b', 4097), now() FROM alerts",
 		"UPDATE rule_runs SET error_code = 'a b'", "UPDATE rule_runs SET error_code = repeat('a', 65)",
 	} {
 		var pgErr *pgconn.PgError

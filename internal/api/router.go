@@ -54,6 +54,8 @@ func routes(logger *slog.Logger, clickhouse, postgres Pinger, store EventStore, 
 		{"/api/v1/alerts", []string{"GET", "HEAD"}, alert.list},
 		{"/api/v1/alerts/{id}", []string{"GET", "HEAD"}, alert.detail},
 		{"/api/v1/alerts/{id}/status", []string{"PATCH"}, alert.setStatus},
+		{"/api/v1/alerts/{id}/assignee", []string{"PATCH"}, alert.setAssignee},
+		{"/api/v1/alerts/{id}/notes", []string{"POST"}, alert.addNote},
 		{"/api/v1/dashboard/summary", []string{"GET", "HEAD"}, alert.dashboard},
 	}
 }

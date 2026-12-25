@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -28,6 +29,9 @@ const (
 	maxEvidence  = 100
 	maxAlertPage = 1000
 )
+
+// MaxAlertNotes는 Alert 하나의 메모 수다. 메모는 상세 응답에 모두 들어가므로 합쳐 400KiB를 넘지 않게 한다.
+const MaxAlertNotes = 100
 
 // Detection은 평가에서 임계치를 넘은 그룹 하나다.
 //
@@ -113,12 +117,13 @@ type Alert struct {
 	LastSeen         time.Time
 	EventCount       int64
 	EvidenceEventIDs []string
+	Assignee         string // 비어 있으면 담당자가 없다. 사용자가 적은 이름이고 본인인지는 확인하지 않는다.
 	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	UpdatedAt        time.Time // 평가, 상태, 담당자가 바꾼 시각. 메모는 바꾸지 않는다.
 }
 
 const alertColumns = `id, rule_id, rule_name, severity, status, group_key, title, summary,
-	first_seen, last_seen, event_count, evidence_event_ids, created_at, updated_at`
+	first_seen, last_seen, event_count, evidence_event_ids, assignee, created_at, updated_at`
 
 // AlertFilter에서 값이 없는 조건은 적용하지 않는다.
 type AlertFilter struct {
@@ -218,4 +223,67 @@ func (s *Store) SetAlertStatus(ctx context.Context, id, status string) (Alert, e
 		return Alert{}, fmt.Errorf("set alert status: %w", safeError(ctx, err))
 	}
 	return alert, nil
+}
+
+// SetAlertAssignee는 상태와 관계없이 담당자만 바꾼다. 빈 문자열이면 담당자를 비운다. 동시에 바꾸면 나중 것이 남는다.
+// Alert가 없으면 ErrNotFound를 반환한다.
+func (s *Store) SetAlertAssignee(ctx context.Context, id, assignee string) (Alert, error) {
+	var v validator
+	v.text("assignee", assignee, 0, 200)
+	if err := v.err(); err != nil {
+		return Alert{}, err
+	}
+	rows, _ := s.pool.Query(ctx, "UPDATE alerts SET assignee = $2, updated_at = "+s.clock+" WHERE id = $1 RETURNING "+alertColumns, parseID(id), assignee)
+	alert, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Alert])
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = ErrNotFound
+	}
+	if err != nil {
+		return Alert{}, fmt.Errorf("set alert assignee: %w", safeError(ctx, err))
+	}
+	return alert, nil
+}
+
+// AlertNote는 Alert에 덧붙인 메모다. 고치거나 지우지 않는다.
+type AlertNote struct {
+	Body      string    `json:"body"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// AddAlertNote는 메모를 덧붙인다. alerts의 행은 바꾸지 않는다.
+// Alert가 없으면 ErrNotFound, 이미 MaxAlertNotes개면 ErrNoteLimit를 반환한다.
+func (s *Store) AddAlertNote(ctx context.Context, id, body string) (AlertNote, error) {
+	var v validator
+	v.text("body", body, 1, 4096)
+	v.check(body == "" || strings.TrimSpace(body) != "", "body", "must not be blank")
+	if err := v.err(); err != nil {
+		return AlertNote{}, err
+	}
+	// CreateSavedSearch처럼 잠그지 않고 센다. 동시에 덧붙이면 그 요청 수만큼 상한을 넘을 수 있지만 다음 메모부터는 막힌다.
+	rows, _ := s.pool.Query(ctx, `
+		INSERT INTO alert_notes (alert_id, body, created_at)
+		SELECT id, $2::text, `+s.clock+` FROM alerts
+		WHERE id = $1 AND (SELECT count(*) FROM alert_notes WHERE alert_id = $1) < $3
+		RETURNING body, created_at`, parseID(id), body, MaxAlertNotes)
+	note, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[AlertNote])
+	if errors.Is(err, pgx.ErrNoRows) {
+		if _, err := s.GetAlert(ctx, id); err != nil {
+			return AlertNote{}, err
+		}
+		err = ErrNoteLimit
+	}
+	if err != nil {
+		return AlertNote{}, fmt.Errorf("add alert note: %w", safeError(ctx, err))
+	}
+	return note, nil
+}
+
+// ListAlertNotes는 Alert의 메모를 오래된 것부터 모두 반환한다. Alert가 없어도 빈 목록이다.
+func (s *Store) ListAlertNotes(ctx context.Context, id string) ([]AlertNote, error) {
+	rows, _ := s.pool.Query(ctx, "SELECT body, created_at FROM alert_notes WHERE alert_id = $1 ORDER BY created_at, id", parseID(id))
+	notes, err := pgx.CollectRows(rows, pgx.RowToStructByName[AlertNote])
+	if err != nil {
+		return nil, fmt.Errorf("list alert notes: %w", safeError(ctx, err))
+	}
+	return notes, nil
 }

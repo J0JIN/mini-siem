@@ -11,7 +11,7 @@ QUnit.module("alerts.js", function (hooks) {
 	function alert(i, fields) {
 		return {
 			id: "a" + i, rule_id: RULE, rule_name: "규칙 이름", severity: 4, status: "open", group_key: "src_ip=10.0.0.8", title: "Alert " + i, summary: "",
-			first_seen: "2026-12-24T01:00:00Z", last_seen: "2026-12-24T01:04:00.5Z", event_count: 7, evidence_event_ids: ["e1", "e2"],
+			first_seen: "2026-12-24T01:00:00Z", last_seen: "2026-12-24T01:04:00.5Z", event_count: 7, evidence_event_ids: ["e1", "e2"], assignee: "",
 			created_at: "2026-12-24T01:05:00.123456Z", updated_at: "2026-12-24T01:05:00.123456Z", ...fields,
 		};
 	}
@@ -21,7 +21,7 @@ QUnit.module("alerts.js", function (hooks) {
 	}
 
 	function detail(fields, evidence) {
-		return alert(1, { evidence: { events: [event("e1", { message: HTML }), event("e2", { timestamp: "2026-12-24T00:59:00Z" })], missing_event_ids: [], error: null, ...evidence }, ...fields });
+		return alert(1, { notes: [], evidence: { events: [event("e1", { message: HTML }), event("e2", { timestamp: "2026-12-24T00:59:00Z" })], missing_event_ids: [], error: null, ...evidence }, ...fields });
 	}
 
 	function rule(fields) {
@@ -270,7 +270,7 @@ QUnit.module("alerts.js", function (hooks) {
 
 	QUnit.test.each("상세를 닫자마자 다른 Alert를 열면 그 상세가 남는다", {
 		"닫기 버튼": function () { $("#alert-close").trigger("click"); },
-		"바깥": function () { $("#alert-drawer").trigger("click"); },
+		"바깥": function () { $("#alert-drawer").trigger("mousedown").trigger("click"); },
 		"Escape": function () { drawer().requestClose(); }, // 브라우저가 하는 것과 같이 cancel을 거쳐 닫는다.
 	}, async function (assert, dismiss) {
 		await (await start("#/alerts?id=a1")).reply(200, { items: [alert(1), alert(2)], next_cursor: null });
@@ -444,5 +444,343 @@ QUnit.module("alerts.js", function (hooks) {
 		await failed.reply(503, DOWN);
 		assert.equal($("#app-reports strong").text(), "상태가 바뀌었는지 알 수 없음: Alert 1");
 		$("#app-reports button").trigger("click");
+	});
+
+	// ---- 담당자와 메모 ----
+
+	const AT = "2026-12-24T02:00:00.123456Z";
+	const PLACE = { assignee: "PATCH /api/v1/alerts/a1/assignee", note: "POST /api/v1/alerts/a1/notes" };
+
+	function type(kind, text) { return $("#alert-" + kind).trigger("focus").val(text).trigger("input"); }
+	function submit(kind) { return button(kind === "note" ? "메모 저장" : "담당자 저장").trigger("click"); }
+	function send(kind, text) {
+		type(kind, text);
+		submit(kind);
+		return take(PLACE[kind]);
+	}
+	function notes() { return texts($("#alert-notes p")); }
+	function message(kind) { return $("#alert-" + kind + "-status").text(); }
+	function problem(kind) { return $("#alert-" + kind + "-error").text(); }
+
+	async function reread(fields) {
+		await take("GET /api/v1/alerts/a1").reply(200, detail(fields));
+		await take("GET /api/v1/rules/" + RULE).reply(200, rule());
+	}
+
+	QUnit.test("담당자와 메모를 글자 그대로, 줄바꿈까지 보여 준다", async function (assert) {
+		await (await start("#/alerts?id=a1")).reply(200, { items: [alert(1, { assignee: HTML }), alert(2)], next_cursor: null });
+		assert.true($("#alert-note-form, #alert-assignee-form").prop("hidden"), "읽기 전에는 쓸 수 없다");
+		await reread({ assignee: HTML, notes: [{ body: "첫 줄\n  " + HTML, created_at: AT }, { body: "둘째", created_at: AT }] });
+		assert.deepEqual(texts($("#alerts-list .alert-assignee")), ["담당자 " + HTML, ""]);
+		assert.equal($("#alert-assigned").text(), HTML);
+		assert.equal($("#alert-assignee").val(), HTML);
+		assert.deepEqual(notes(), ["첫 줄\n  " + HTML, "둘째"]);
+		assert.equal($("#alert-notes small").first().text(), format.time(AT));
+		assert.equal($("#app-root img").length, 0);
+	});
+
+	QUnit.test("근거를 읽지 못해도 메모는 보인다", async function (assert) {
+		await openDetail({ notes: [{ body: "메모", created_at: AT }] }, { events: null, missing_event_ids: null, error: { code: "evidence_failed", message: "m" } });
+		assert.deepEqual(notes(), ["메모"]);
+	});
+
+	QUnit.test("담당자를 바꾸면 상세와 목록에 보이고 상태는 그대로다", async function (assert) {
+		await openDetail();
+		assert.equal($("#alert-assigned").text(), "(없음)");
+		const request = send("assignee", " 김하나 ");
+		assert.deepEqual(request.body, { assignee: " 김하나 " });
+		assert.true(button("담당자 저장").prop("disabled"), "두 번 보내지 않는다");
+		assert.false(button("메모 저장").prop("disabled"));
+		await request.reply(200, alert(1, { assignee: "김하나", status: "closed" }));
+		assert.equal($("#alert-assigned").text(), "김하나");
+		assert.equal($("#alert-assignee").val(), "김하나", "서버가 저장한 값이다");
+		assert.equal(message("assignee"), "담당자를 저장했습니다.");
+		assert.deepEqual(texts($("#alerts-list .alert-assignee")), ["담당자 김하나", ""]);
+		assert.false(button("담당자 저장").prop("disabled"));
+		await send("assignee", "").reply(200, alert(1));
+		assert.equal($("#alert-assigned").text(), "(없음)");
+		assert.equal($("#alerts-list .alert-assignee").text(), "");
+
+		const late = send("assignee", "이두리");
+		await visit("#/alerts");
+		await late.reply(200, alert(1, { assignee: "이두리" }));
+		assert.deepEqual(texts($("#alerts-list .alert-assignee")), ["담당자 이두리", ""], "저장하는 중에 닫아도 목록이 바뀐다");
+	});
+
+	QUnit.test("메모를 덧붙이고, 기다리는 동안 입력한 다음 메모는 남긴다", async function (assert) {
+		await openDetail({ notes: [{ body: "앞", created_at: AT }] });
+		const first = send("note", "a\nb");
+		assert.deepEqual(first.body, { body: "a\nb" });
+		assert.true(button("메모 저장").prop("disabled"));
+		await first.reply(201, { body: "a\nb", created_at: AT });
+		assert.deepEqual(notes(), ["앞", "a\nb"]);
+		assert.equal($("#alert-note").val(), "");
+		assert.equal(message("note"), "메모를 저장했습니다.");
+		await visit("#/alerts");
+		await visit("#/alerts?id=a1");
+		await reread({ notes: [{ body: "앞", created_at: AT }, { body: "a\nb", created_at: AT }] });
+		assert.equal($("#alert-note").val(), "", "저장한 메모는 되살아나지 않는다");
+
+		const second = send("note", "둘");
+		type("note", "둘 다음");
+		await second.reply(201, { body: "둘", created_at: AT });
+		assert.equal($("#alert-note").val(), "둘 다음");
+		assert.deepEqual(notes(), ["앞", "a\nb", "둘"]);
+		await visit("#/alerts");
+		await visit("#/alerts?id=a1");
+		await reread();
+		assert.equal($("#alert-note").val(), "둘 다음", "닫았다 열어도 남는다");
+		type("note", "");
+	});
+
+	QUnit.test("상태를 바꾸거나 다시 읽거나 상단이 갱신돼도 입력하던 것과 focus가 남는다", async function (assert) {
+		await openDetail({ assignee: "김하나" });
+		button("조사 중으로 변경").trigger("click");
+		const changing = take("PATCH /api/v1/alerts/a1/status");
+		type("assignee", "이두리");
+		type("note", "쓰는 중");
+		await changing.reply(200, alert(1, { status: "investigating" }));
+		await takeSummary();
+		assert.equal(document.activeElement, $("#alert-note")[0]);
+
+		button("닫힘으로 변경").trigger("click");
+		const conflict = take("PATCH /api/v1/alerts/a1/status");
+		$("#alert-note").trigger("focus");
+		await conflict.reply(409, { code: "invalid_transition", message: "m", details: {}, request_id: "r" });
+		await takeSummary();
+		assert.true(button("메모 저장").prop("disabled"), "다시 읽는 동안에는 보내지 않는다");
+		await reread({ status: "closed", assignee: "박세나", notes: [{ body: "남의 메모", created_at: AT }] });
+		tick();
+		while (network.count()) await network.take().reply(503, {});
+		assert.equal(document.activeElement, $("#alert-note")[0]);
+		assert.equal($("#alert-note").val(), "쓰는 중");
+		assert.equal($("#alert-assignee").val(), "이두리");
+		assert.equal($("#alert-assigned").text(), "박세나", "지금 담당자는 따로 보인다");
+		assert.deepEqual(notes(), ["남의 메모"]);
+		type("note", "");
+	});
+
+	QUnit.test.each("저장됐는지 모르면 두 번 저장하지 않게 알리고 다시 읽게 한다", {
+		"메모": ["note", "메모가 저장됐는지 알 수 없음: Alert 1", "두 번 남을 수 있습니다"],
+		"담당자": ["assignee", "담당자가 저장됐는지 알 수 없음: Alert 1", "지금 담당자가 보입니다"],
+	}, async function (assert, [kind, title, check]) {
+		await openDetail();
+		await send(kind, "값").reply(0);
+		assert.equal($("#alert-" + kind + "-error strong").text(), title);
+		assert.true(problem(kind).includes(check), problem(kind));
+		assert.equal(message(kind), "");
+		assert.equal($("#alert-" + kind).val(), "값");
+		button("Alert 다시 읽기").trigger("click");
+		await reread(kind === "note" ? { notes: [{ body: "값", created_at: AT }] } : { assignee: "값" });
+		assert.equal(problem(kind), "");
+		assert.deepEqual([notes(), $("#alert-assigned").text()], kind === "note" ? [["값"], "(없음)"] : [[], "값"]);
+		assert.equal($("#alert-" + kind).val(), "값", "저장됐는지는 사용자가 판단한다");
+		type("note", "");
+	});
+
+	QUnit.test("거부된 메모는 이유를 보여 주고 다시 읽게 하지 않는다", async function (assert) {
+		await openDetail();
+		await send("note", " ").reply(400, { code: "invalid_note", message: "m", details: { errors: [{ field: "body", message: HTML }] }, request_id: "r" });
+		assert.equal($("#alert-note-error strong").text(), "메모를 저장하지 못함: Alert 1");
+		assert.true(problem("note").includes(HTML));
+		assert.equal(button("Alert 다시 읽기").length, 0);
+		await send("note", "a").reply(201, { body: "a", created_at: AT });
+		assert.equal(problem("note"), "", "다시 저장하면 지운다");
+	});
+
+	QUnit.test.each("저장하는 중에 떠나도 실패를 알리고 입력한 메모는 남긴다", {
+		"상세를 닫음": ["#/alerts"], "다른 화면": ["#/blank"],
+	}, async function (assert, [hash]) {
+		await openDetail();
+		const request = send("note", "잃으면 안 되는 메모");
+		await visit(hash);
+		assert.false(request.aborted);
+		await request.reply(503, DOWN);
+		const $report = $("#app-reports");
+		assert.equal($report.find("strong").text(), "메모가 저장됐는지 알 수 없음: Alert 1");
+		assert.true($report.text().includes("입력한 메모는 남아 있습니다"));
+		assert.deepEqual(target($report.find("a")), ["#/alerts", { id: "a1" }]);
+		$report.find("button").trigger("click");
+		if (hash === "#/blank") await openDetail();
+		else {
+			await visit("#/alerts?id=a1");
+			await reread();
+		}
+		assert.equal($("#alert-note").val(), "잃으면 안 되는 메모");
+		type("note", "");
+	});
+
+	QUnit.test("저장하는 중에 닫았다 다시 열면 두 번 보내지 않고, 끝나면 다시 읽는다", async function (assert) {
+		await openDetail();
+		const saving = send("note", "메모");
+		await visit("#/alerts");
+		await visit("#/alerts?id=a1");
+		await reread(); // 저장이 끝나기 전에 읽은 값이라 메모가 없다.
+		assert.true(button("메모 저장").prop("disabled"));
+		assert.equal(message("note"), "메모를 저장하는 중…");
+		await saving.reply(201, { body: "메모", created_at: AT });
+		// 담당자와 메모만 다시 그린다. 규칙과 상태는 다시 읽지 않는다.
+		await take("GET /api/v1/alerts/a1").reply(200, detail({ notes: [{ body: "메모", created_at: AT }] }));
+		assert.deepEqual(notes(), ["메모"], "한 번만 보인다");
+		assert.equal($("#alert-note").val(), "");
+		assert.false(button("메모 저장").prop("disabled"));
+
+		const failing = send("note", "실패");
+		await visit("#/alerts");
+		await visit("#/alerts?id=a1");
+		await failing.reply(503, DOWN);
+		await reread();
+		assert.true(problem("note").includes("저장됐는지 알 수 없음"), "다시 읽는 중에 온 실패도 그 자리에 남는다");
+		type("note", "");
+	});
+
+	// ---- 저장과 상태 변경이 겹칠 때 ----
+
+	const NOTE = { body: "메모", created_at: AT };
+	const CONFLICT = { code: "invalid_transition", message: "m", details: {}, request_id: "r" };
+
+	async function reopen(fields) {
+		await visit("#/alerts");
+		await visit("#/alerts?id=a1");
+		await reread(fields);
+	}
+
+	function change(name) {
+		button(name + "으로 변경").trigger("click");
+		return take("PATCH /api/v1/alerts/a1/status");
+	}
+
+	// 끝난 저장이나 상태 변경 때문에 보낸 읽기에 서버의 지금 값으로 답한다.
+	async function answer(fields) {
+		while (network.count()) {
+			const request = network.take();
+			if (request.aborted) continue;
+			if (request.name === "GET /api/v1/alerts/a1") await request.reply(200, detail(fields));
+			else if (request.name.startsWith("GET /api/v1/rules/")) await request.reply(200, rule());
+			else await request.reply(503, {});
+		}
+	}
+
+	QUnit.test("메모를 저장하는 중에 상태 변경이 409로 끝나도 그 안내가 남는다", async function (assert) {
+		await openDetail();
+		const saving = send("note", "메모");
+		await change("닫힘").reply(409, CONFLICT);
+		await answer({ status: "investigating" });
+		await saving.reply(201, NOTE);
+		await answer({ status: "investigating", notes: [NOTE] });
+		assert.true($("#alert-notice").text().startsWith("상태를 바꾸지 않았습니다."), $("#alert-notice").text());
+		assert.equal($("#alert-state b").text(), "조사 중");
+		assert.deepEqual(notes(), ["메모"]);
+	});
+
+	QUnit.test("409 뒤에 다시 읽는 중에 저장이 끝나도 메모가 빠지지 않는다", async function (assert) {
+		await openDetail();
+		const saving = send("note", "메모");
+		await change("닫힘").reply(409, CONFLICT);
+		await takeSummary();
+		const old = take("GET /api/v1/alerts/a1");
+		await saving.reply(201, NOTE);
+		await old.reply(200, detail({ status: "closed" })); // 저장되기 전의 값이다.
+		await answer({ status: "closed", notes: [NOTE] });
+		assert.deepEqual(notes(), ["메모"]);
+		assert.true($("#alert-notice").text().startsWith("상태를 바꾸지 않았습니다."));
+	});
+
+	QUnit.test.each("닫았다 다시 열고 상태를 바꾸는 중에 앞의 저장이 끝나도 상태 변경의 결과가 상세에 보인다", {
+		"성공": [200, alert(1, { status: "investigating" }), "조사 중"],
+		"실패": [503, DOWN, "열림"],
+	}, async function (assert, [code, body, want]) {
+		await openDetail();
+		const saving = send("note", "메모");
+		await reopen();
+		const changing = change("조사 중");
+		await saving.reply(201, NOTE);
+		await answer({ notes: [NOTE] });
+		await changing.reply(code, body);
+		await answer({ status: code === 200 ? "investigating" : "open", notes: [NOTE] });
+		assert.equal($("#alert-state b").text(), want);
+		assert.deepEqual(notes(), ["메모"]);
+		assert.equal($("#app-reports").children().length, 0);
+		if (code === 200) assert.equal($("#alert-notice").text(), "상태를 바꿨습니다.");
+		else assert.true($("#alert-state .error-box").text().startsWith("상태가 바뀌었는지 알 수 없음"));
+		$("#app-reports").empty();
+	});
+
+	QUnit.test.each("상태를 바꾸는 중에 Alert를 다시 읽어도 결과가 상세에 보인다", {
+		"성공, 다 읽은 뒤": [200, false], "성공, 읽는 중": [200, true],
+		"실패, 다 읽은 뒤": [503, false], "실패, 읽는 중": [503, true],
+	}, async function (assert, [code, during]) {
+		await openDetail();
+		await send("note", "메모").reply(0);
+		const changing = change("조사 중");
+		button("Alert 다시 읽기").trigger("click");
+		if (!during) {
+			await reread();
+			assert.true($("#alert-state .actions button").prop("disabled"), "끝나기 전에는 다시 바꾸지 못한다");
+			assert.equal($("#alert-notice").text(), "상태를 바꾸는 중…");
+		}
+		await changing.reply(code, code === 200 ? alert(1, { status: "investigating" }) : DOWN);
+		await answer({ status: code === 200 ? "investigating" : "open" });
+		assert.equal($("#alert-state b").text(), code === 200 ? "조사 중" : "열림");
+		assert.equal($("#app-reports").children().length, 0);
+		if (code === 200) {
+			assert.equal($("#alert-notice").text(), "상태를 바꿨습니다.");
+		} else {
+			assert.true($("#alert-state .error-box").text().startsWith("상태가 바뀌었는지 알 수 없음"));
+			$("#alert-state .error-box button").trigger("click");
+			await answer({ status: "investigating" });
+			assert.equal($("#alert-state b").text(), "조사 중", "안내의 버튼도 동작한다");
+			assert.equal($("#alert-state .error-box").length, 0);
+		}
+		assert.false($("#alert-state .actions button").prop("disabled"));
+		$("#app-reports").empty();
+		type("note", "");
+	});
+
+	QUnit.test("저장한 뒤 다시 읽지 못하면 알리고 다시 시도하게 한다", async function (assert) {
+		await openDetail();
+		const saving = send("note", "메모");
+		await reopen();
+		await saving.reply(201, NOTE);
+		assert.true(button("담당자 저장").prop("disabled"), "읽는 동안에는 보내지 않는다");
+		await take("GET /api/v1/alerts/a1").reply(503, DOWN);
+		assert.equal($("#alert-note-error strong").text(), "저장했지만 담당자와 메모를 다시 읽지 못함");
+		assert.false(button("담당자 저장").prop("disabled"));
+		assert.equal($("#alert-state b").text(), "열림");
+		$("#alert-note-error button").trigger("click");
+		await take("GET /api/v1/alerts/a1").reply(503, DOWN);
+		assert.equal($("#alert-note-error .error-box").length, 1);
+		// 다른 저장이 다시 읽으면 안내도 사라진다.
+		await send("assignee", "이름").reply(200, { assignee: "이름" });
+		await take("GET /api/v1/alerts/a1").reply(200, detail({ assignee: "이름", notes: [NOTE] }));
+		assert.deepEqual(notes(), ["메모"]);
+		assert.equal(problem("note"), "");
+	});
+
+	QUnit.test("입력란에서 누르기 시작해 바깥에서 놓으면 닫지 않는다", async function (assert) {
+		await openDetail();
+		type("assignee", "고치던 이름").trigger("mousedown");
+		$("#alert-drawer").trigger("click"); // 브라우저는 누른 곳과 놓은 곳의 공통 조상에 click을 보낸다.
+		await new Promise(function (resolve) { setTimeout(resolve); });
+		assert.true(drawer().open);
+		assert.equal($("#alert-assignee").val(), "고치던 이름");
+		while (network.count()) await network.take().reply(503, {});
+	});
+
+	QUnit.test("다른 Alert를 열면 앞의 입력과 안내가 섞이지 않는다", async function (assert) {
+		await openDetail({ assignee: "김하나", notes: [{ body: "앞", created_at: AT }] });
+		type("note", "첫째의 메모");
+		type("assignee", "고치던 이름");
+		await visit("#/alerts?id=a2");
+		assert.equal($("#alert-note").val(), "");
+		await take("GET /api/v1/alerts/a2").reply(200, detail({ id: "a2", assignee: "이두리" }));
+		await take("GET /api/v1/rules/" + RULE).reply(200, rule());
+		assert.equal($("#alert-assignee").val(), "이두리");
+		assert.deepEqual(notes(), []);
+		await visit("#/alerts?id=a1");
+		await reread({ assignee: "김하나" });
+		assert.equal($("#alert-note").val(), "첫째의 메모");
+		assert.equal($("#alert-assignee").val(), "김하나");
+		type("note", "");
 	});
 });

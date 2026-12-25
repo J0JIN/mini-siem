@@ -36,6 +36,9 @@ type AlertStore interface {
 	ListAlerts(ctx context.Context, f metastore.AlertFilter) ([]metastore.Alert, error)
 	GetAlert(ctx context.Context, id string) (metastore.Alert, error)
 	SetAlertStatus(ctx context.Context, id, status string) (metastore.Alert, error)
+	SetAlertAssignee(ctx context.Context, id, assignee string) (metastore.Alert, error)
+	AddAlertNote(ctx context.Context, id, body string) (metastore.AlertNote, error)
+	ListAlertNotes(ctx context.Context, id string) ([]metastore.AlertNote, error)
 	CountOpenAlerts(ctx context.Context) ([]metastore.SeverityCount, error)
 }
 
@@ -58,6 +61,7 @@ type alertResponse struct {
 	LastSeen         time.Time `json:"last_seen"`
 	EventCount       int64     `json:"event_count"`
 	EvidenceEventIDs []string  `json:"evidence_event_ids"`
+	Assignee         string    `json:"assignee"`
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
 }
@@ -66,13 +70,14 @@ func newAlertResponse(a metastore.Alert) alertResponse {
 	return alertResponse{
 		ID: a.ID, RuleID: a.RuleID, RuleName: a.RuleName, Severity: a.Severity, Status: a.Status, GroupKey: a.GroupKey,
 		Title: a.Title, Summary: a.Summary, FirstSeen: a.FirstSeen.UTC(), LastSeen: a.LastSeen.UTC(), EventCount: a.EventCount,
-		EvidenceEventIDs: append([]string{}, a.EvidenceEventIDs...), CreatedAt: a.CreatedAt.UTC(), UpdatedAt: a.UpdatedAt.UTC(),
+		EvidenceEventIDs: append([]string{}, a.EvidenceEventIDs...), Assignee: a.Assignee, CreatedAt: a.CreatedAt.UTC(), UpdatedAt: a.UpdatedAt.UTC(),
 	}
 }
 
 type alertDetailResponse struct {
 	alertResponse
-	Evidence evidence `json:"evidence"`
+	Notes    []metastore.AlertNote `json:"notes"` // 오래된 것부터
+	Evidence evidence              `json:"evidence"`
 }
 
 // evidence는 근거 이벤트를 읽은 결과다. 읽지 못했으면 Error만 있고 나머지는 null이다. 없는 것과 모르는 것을 구분하기 위해서다.
@@ -211,7 +216,15 @@ func (h *alerter) detail(w http.ResponseWriter, r *http.Request) {
 		h.writeAlertError(w, r, err)
 		return
 	}
-	resp := alertDetailResponse{alertResponse: newAlertResponse(alert)}
+	notes, err := h.store.ListAlertNotes(storeCtx, id)
+	if err != nil {
+		h.writeAlertError(w, r, err)
+		return
+	}
+	for i := range notes {
+		notes[i].CreatedAt = notes[i].CreatedAt.UTC()
+	}
+	resp := alertDetailResponse{alertResponse: newAlertResponse(alert), Notes: append([]metastore.AlertNote{}, notes...)}
 	_ = http.NewResponseController(w).SetWriteDeadline(start.Add(responseLimit))
 	if h.search.tryReserve() {
 		defer func() { <-h.search.responding }()
@@ -325,6 +338,68 @@ func (h *alerter) setStatus(w http.ResponseWriter, r *http.Request) {
 	respondFresh(w, http.StatusOK, newAlertResponse(alert))
 }
 
+func (h *alerter) setAssignee(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "Alert")
+	if !ok {
+		return
+	}
+	body, ok := readJSONBody(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Assignee *string `json:"assignee"`
+	}
+	// 빈 문자열은 담당자를 비운다. 빠뜨린 것을 비우라는 뜻으로 읽지 않는다.
+	if decodeStrict(body, &req) != nil || req.Assignee == nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "요청은 문자열 assignee만 있는 JSON 객체여야 합니다.", nil)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), ruleStoreTimeout)
+	defer cancel()
+	alert, err := h.store.SetAlertAssignee(ctx, id, strings.TrimSpace(*req.Assignee))
+	if invalid := (event.ValidationError)(nil); errors.As(err, &invalid) {
+		writeError(w, r, http.StatusBadRequest, "invalid_assignee", "담당자가 올바르지 않습니다.", map[string]any{"errors": invalid})
+		return
+	}
+	if err != nil {
+		h.writeAlertError(w, r, err)
+		return
+	}
+	respondFresh(w, http.StatusOK, newAlertResponse(alert))
+}
+
+func (h *alerter) addNote(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "Alert")
+	if !ok {
+		return
+	}
+	body, ok := readJSONBody(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Body string `json:"body"`
+	}
+	if decodeStrict(body, &req) != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "요청은 문자열 body만 있는 JSON 객체여야 합니다.", nil)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), ruleStoreTimeout)
+	defer cancel()
+	note, err := h.store.AddAlertNote(ctx, id, req.Body)
+	if invalid := (event.ValidationError)(nil); errors.As(err, &invalid) {
+		writeError(w, r, http.StatusBadRequest, "invalid_note", "메모가 올바르지 않습니다.", map[string]any{"errors": invalid})
+		return
+	}
+	if err != nil {
+		h.writeAlertError(w, r, err)
+		return
+	}
+	note.CreatedAt = note.CreatedAt.UTC()
+	respondFresh(w, http.StatusCreated, note)
+}
+
 func (h *alerter) writeAlertError(w http.ResponseWriter, r *http.Request, err error) {
 	if r.Context().Err() != nil {
 		w.WriteHeader(statusClientClosed)
@@ -337,11 +412,15 @@ func (h *alerter) writeAlertError(w http.ResponseWriter, r *http.Request, err er
 	case errors.Is(err, metastore.ErrTransition):
 		writeError(w, r, http.StatusConflict, "invalid_transition", "지금 상태에서 바꿀 수 없는 상태입니다. Alert를 다시 읽어 상태를 확인하세요.", nil)
 		return
+	case errors.Is(err, metastore.ErrNoteLimit):
+		writeError(w, r, http.StatusConflict, "alert_note_limit", "이 Alert에 남길 수 있는 메모의 수를 넘었습니다.",
+			map[string]any{"max": metastore.MaxAlertNotes})
+		return
 	}
 	// metastore의 오류에는 입력값, SQL, 주소가 없다.
 	h.logger.Error("alert request failed", "request_id", httpserver.RequestIDFromContext(r.Context()), "cause", err.Error())
 	writeError(w, r, http.StatusServiceUnavailable, "alert_store_failed",
-		"Alert 저장소가 요청을 처리하지 못했습니다. 상태를 바꾸는 요청이었다면 반영됐는지 확인한 뒤 다시 시도하세요.", nil)
+		"Alert 저장소가 요청을 처리하지 못했습니다. 바꾸는 요청이었다면 반영됐는지 확인한 뒤 다시 시도하세요.", nil)
 }
 
 // alertCursorData의 시각은 PostgreSQL의 정밀도인 마이크로초다. 검색의 커서와는 길이가 다르다.

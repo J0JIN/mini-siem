@@ -856,6 +856,51 @@ dialog::backdrop {
 	padding: 0;
 }
 
+#alert-assignee {
+	flex: 1 1 12rem;
+	min-width: 0;
+}
+
+#alert-assigned {
+	overflow-wrap: anywhere;
+}
+
+#alert-notes {
+	max-height: 16rem;
+	padding: 0;
+	overflow-y: auto;
+}
+
+#alert-notes li {
+	padding: 0.3rem 0;
+	border-bottom: 1px solid var(--border);
+	font-variant-numeric: tabular-nums;
+}
+
+#alert-notes p {
+	margin: 0;
+	white-space: pre-wrap;
+}
+
+#alert-note {
+	width: 100%;
+	max-height: 15rem;
+	margin-top: 0.5rem;
+	resize: vertical;
+	field-sizing: content;
+}
+
+.alert-assignee {
+	grid-column: 3 / -1;
+	min-width: 0;
+	color: var(--muted);
+	overflow-wrap: anywhere;
+}
+
+.alert-assignee:empty {
+	display: none;
+}
+
 .evidence li {
 	display: flex;
 	flex-wrap: wrap;
@@ -1055,7 +1100,7 @@ button.danger {
 		order: -1;
 	}
 
-	.recent-alerts .number {
+	.recent-alerts :is(.number, .alert-assignee) {
 		grid-column: 1 / -1;
 		text-align: left;
 	}

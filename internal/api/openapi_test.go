@@ -552,6 +552,9 @@ func testOpenAPIResponses(t *testing.T, doc openAPI, ops map[string]apiOperation
 		"complete":      {metastore.ErrLeaseLost, other},
 		"get alert":     {metastore.ErrNotFound, other},
 		"set status":    {metastore.ErrNotFound, metastore.ErrTransition, other},
+		"set assignee":  {event.ValidationError{}, metastore.ErrNotFound, other},
+		"add note":      {metastore.ErrNotFound, metastore.ErrNoteLimit, other},
+		"list notes":    {other},
 		"list searches": {other}, "create search": {metastore.ErrNameTaken, metastore.ErrSearchLimit, other},
 		"delete search": {metastore.ErrNotFound, other},
 	}
@@ -560,7 +563,7 @@ func testOpenAPIResponses(t *testing.T, doc openAPI, ops map[string]apiOperation
 		func() io.Reader { return iotest.ErrReader(io.ErrUnexpectedEOF) },
 		func() io.Reader { return iotest.ErrReader(os.ErrDeadlineExceeded) },
 	}
-	for _, body := range []string{"", "[", "{}", huge, strings.Repeat("{}\n", event.MaxBulkEvents+1), `{"x":1}`, `{"name":1}`, `{"status":"x"}`,
+	for _, body := range []string{"", "[", "{}", huge, strings.Repeat("{}\n", event.MaxBulkEvents+1), `{"x":1}`, `{"name":1}`, `{"status":"x"}`, `{"body":""}`,
 		searchBody(fields{"page_size": 0}), searchBody(fields{"cursor": "x"}), searchBody(fields{"query": "("}), searchBody(fields{"to": testFrom}),
 		savedBody(fields{"name": ""}), savedBody(fields{"query": "("}), savedBody(fields{"range": "custom"}),
 		savedBody(fields{"range": "custom", "from": testTo, "to": testFrom})} {
@@ -678,7 +681,8 @@ func testOpenAPIExamples(t *testing.T, doc openAPI, ops map[string]apiOperation)
 		"POST /api/v1/events", "POST /api/v1/events/bulk", "POST /api/v1/events/search", "GET /api/v1/events/{id}",
 		"POST /api/v1/rules", "PUT /api/v1/rules/{id}", "POST /api/v1/rules/{id}/preview", "POST /api/v1/rules/{id}/run",
 		"GET /api/v1/rules", "GET /api/v1/rules/{id}",
-		"GET /api/v1/alerts", "GET /api/v1/alerts/{id}", "PATCH /api/v1/alerts/{id}/status", "GET /api/v1/dashboard/summary",
+		"GET /api/v1/alerts", "GET /api/v1/alerts/{id}", "PATCH /api/v1/alerts/{id}/status",
+		"PATCH /api/v1/alerts/{id}/assignee", "POST /api/v1/alerts/{id}/notes", "GET /api/v1/dashboard/summary",
 		"DELETE /api/v1/rules/{id}",
 		"POST /api/v1/saved-searches", "GET /api/v1/saved-searches", "DELETE /api/v1/saved-searches/{id}",
 	} {
@@ -716,8 +720,8 @@ func testOpenAPIExamples(t *testing.T, doc openAPI, ops map[string]apiOperation)
 	}
 	// 조건을 비우면 방금 만든 Alert와 대시보드의 값까지 형식을 확인한다.
 	now := url.Values{"from": {time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)}, "to": {time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}}
-	for name, query := range map[string]string{"GET /api/v1/alerts": "page_size=1", "GET /api/v1/dashboard/summary": now.Encode()} {
-		rec := do(handler, httptest.NewRequest("GET", strings.TrimPrefix(name, "GET ")+"?"+query, nil))
+	for name, query := range map[string]string{"GET /api/v1/alerts": "page_size=1", "GET /api/v1/alerts/{id}": "", "GET /api/v1/dashboard/summary": now.Encode()} {
+		rec := do(handler, httptest.NewRequest("GET", strings.Replace(strings.TrimPrefix(name, "GET "), "{id}", ids["alerts"], 1)+"?"+query, nil))
 		if err := doc.checkResponse(all[name], rec); err != nil || !strings.Contains(rec.Body.String(), ids["alerts"]) {
 			t.Errorf("%s: %v %s", name, err, rec.Body)
 		}

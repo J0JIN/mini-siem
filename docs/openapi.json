@@ -1118,7 +1118,7 @@
       "get": {
         "operationId": "getAlert",
         "tags": ["Alert"],
-        "summary": "Alert와 근거 이벤트",
+        "summary": "Alert와 메모, 근거 이벤트",
         "responses": {
           "200": {
             "description": "근거를 읽지 못해도 200이고 `evidence.error`에 이유가 있다.",
@@ -1213,6 +1213,176 @@
             "content": {
               "application/json": {
                 "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["invalid_transition"]}}}]}
+              }
+            }
+          },
+          "413": {"$ref": "#/components/responses/BodyTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "503": {
+            "description": "PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["alert_store_failed"]}}}]}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/alerts/{id}/assignee": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Alert의 UUID",
+          "schema": {"type": "string", "format": "uuid"},
+          "example": "0197f0a0-0000-7000-8000-00000000000a"
+        }
+      ],
+      "patch": {
+        "operationId": "setAlertAssignee",
+        "tags": ["Alert"],
+        "summary": "담당자 변경",
+        "description": "상태와 관계없이 바꾼다. 상태는 바뀌지 않는다. 사용자 인증이 없어 본인인지 확인하지 않는다. 동시에 바꾸면 나중 것이 남는다.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["assignee"],
+                "properties": {"assignee": {"type": "string", "description": "200바이트까지. 앞뒤 공백은 지운다. 빈 문자열이면 담당자를 비운다."}}
+              },
+              "examples": {"assign": {"value": {"assignee": "김하나"}}}
+            }
+          }
+        },
+        "responses": {
+          "200": {"description": "바뀐 Alert", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Alert"}}}},
+          "400": {
+            "description": "요청을 고친다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Error"},
+                    {
+                      "properties": {
+                        "code": {"enum": ["incomplete_body", "invalid_assignee", "invalid_id", "invalid_request"]},
+                        "details": {
+                          "type": "object",
+                          "properties": {"errors": {"type": "array", "items": {"$ref": "#/components/schemas/FieldError"}}}
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "그 id의 Alert가 없다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["alert_not_found"]}}}]}
+              }
+            }
+          },
+          "408": {"$ref": "#/components/responses/BodyTimeout"},
+          "413": {"$ref": "#/components/responses/BodyTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "503": {
+            "description": "PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["alert_store_failed"]}}}]}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/alerts/{id}/notes": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Alert의 UUID",
+          "schema": {"type": "string", "format": "uuid"},
+          "example": "0197f0a0-0000-7000-8000-00000000000a"
+        }
+      ],
+      "post": {
+        "operationId": "addAlertNote",
+        "tags": ["Alert"],
+        "summary": "메모 덧붙이기",
+        "description": "상태와 관계없이 덧붙인다. 고치거나 지울 수 없다. 같은 요청을 다시 보내면 메모가 하나 더 생긴다. `updated_at`은 바뀌지 않는다.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["body"],
+                "properties": {"body": {"type": "string", "description": "1~4,096바이트. 공백만 있으면 안 된다. 앞뒤 공백과 줄바꿈은 그대로 둔다."}}
+              },
+              "examples": {"note": {"value": {"body": "정기 점검 중인 서버다.\\n담당 팀에 확인했다."}}}
+            }
+          }
+        },
+        "responses": {
+          "201": {"description": "저장한 메모", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AlertNote"}}}},
+          "400": {
+            "description": "요청을 고친다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Error"},
+                    {
+                      "properties": {
+                        "code": {"enum": ["incomplete_body", "invalid_id", "invalid_note", "invalid_request"]},
+                        "details": {
+                          "type": "object",
+                          "properties": {"errors": {"type": "array", "items": {"$ref": "#/components/schemas/FieldError"}}}
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "그 id의 Alert가 없다.",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["alert_not_found"]}}}]}
+              }
+            }
+          },
+          "408": {"$ref": "#/components/responses/BodyTimeout"},
+          "409": {
+            "description": "메모가 이미 100개다. 덧붙이지 않았다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Error"},
+                    {
+                      "properties": {
+                        "code": {"enum": ["alert_note_limit"]},
+                        "details": {
+                          "type": "object",
+                          "required": ["max"],
+                          "properties": {"max": {"type": "integer", "description": "남길 수 있는 메모의 수"}}
+                        }
+                      }
+                    }
+                  ]
+                }
               }
             }
           },
@@ -1695,6 +1865,7 @@
           "last_seen",
           "event_count",
           "evidence_event_ids",
+          "assignee",
           "created_at",
           "updated_at"
         ],
@@ -1711,17 +1882,24 @@
           "last_seen": {"type": "string", "format": "date-time"},
           "event_count": {"type": "integer"},
           "evidence_event_ids": {"type": "array", "items": {"type": "string", "format": "uuid"}, "maxItems": 100},
+          "assignee": {"type": "string", "description": "사용자가 적은 이름. 본인인지 확인하지 않은 값이다. 빈 문자열이면 담당자가 없다."},
           "created_at": {"type": "string", "format": "date-time"},
-          "updated_at": {"type": "string", "format": "date-time"}
+          "updated_at": {"type": "string", "format": "date-time", "description": "평가, 상태나 담당자 변경으로 바뀐 시각. 메모를 덧붙여도 바뀌지 않는다."}
         }
+      },
+      "AlertNote": {
+        "type": "object",
+        "required": ["body", "created_at"],
+        "properties": {"body": {"type": "string"}, "created_at": {"type": "string", "format": "date-time"}}
       },
       "AlertDetail": {
         "allOf": [
           {"$ref": "#/components/schemas/Alert"},
           {
             "type": "object",
-            "required": ["evidence"],
+            "required": ["notes", "evidence"],
             "properties": {
+              "notes": {"type": "array", "items": {"$ref": "#/components/schemas/AlertNote"}, "description": "오래된 것부터. 근거를 읽지 못해도 있다."},
               "evidence": {
                 "type": "object",
                 "required": ["events", "missing_event_ids", "error"],

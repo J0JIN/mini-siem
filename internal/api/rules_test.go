@@ -23,6 +23,7 @@ import (
 
 	"minisiem/internal/clickhousetest"
 	"minisiem/internal/detection"
+	"minisiem/internal/event"
 	"minisiem/internal/eventstore"
 	"minisiem/internal/metastore"
 	"minisiem/internal/platform/database"
@@ -99,6 +100,18 @@ func (s stubRules) GetAlert(ctx context.Context, _ string) (metastore.Alert, err
 }
 func (s stubRules) SetAlertStatus(ctx context.Context, _, _ string) (metastore.Alert, error) {
 	return s.alert(ctx, "set status")
+}
+func (s stubRules) SetAlertAssignee(ctx context.Context, _, _ string) (metastore.Alert, error) {
+	return s.alert(ctx, "set assignee")
+}
+func (s stubRules) AddAlertNote(ctx context.Context, _, body string) (metastore.AlertNote, error) {
+	if body == "" {
+		return metastore.AlertNote{}, event.ValidationError{{Field: "body", Message: "must be 1 to 4096 bytes"}}
+	}
+	return metastore.AlertNote{Body: body}, s.call(ctx, "add note")
+}
+func (s stubRules) ListAlertNotes(ctx context.Context, _ string) ([]metastore.AlertNote, error) {
+	return nil, s.call(ctx, "list notes")
 }
 
 func (s stubRules) ListSavedSearches(ctx context.Context) ([]metastore.SavedSearch, error) {
