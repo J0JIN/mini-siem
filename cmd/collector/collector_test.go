@@ -109,6 +109,7 @@ func (f *fixture) during(steps ...func()) {
 	for _, step := range append([]func(){func() {}}, steps...) {
 		step()
 		time.Sleep(time.Minute) // 가짜 시계다.
+		synctest.Wait()         // 같은 시각에 깨어난 collector까지 멈춘 뒤에 결과를 본다.
 	}
 	if err := stop(); err != nil {
 		f.t.Fatal(err)
