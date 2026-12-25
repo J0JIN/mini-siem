@@ -11,13 +11,15 @@ const (
 	// 이스케이프로 두 배가 된 최대 길이의 필드 값(1,024바이트)도 필드 이름과 함께 들어간다.
 	MaxQueryBytes = 4096
 	MaxConditions = 50
-	MaxLimit      = 1000
+	// 괄호를 겹칠 수 있는 깊이다. ClickHouse의 max_parser_depth(1,000)에는 한참 못 미친다.
+	MaxDepth = 32
+	MaxLimit = 1000
 
 	// 수집할 때 허용하는 attributes의 최대 중첩과 같다.
 	maxPathDepth = 32
 )
 
-// Query는 Parse가 검증한 검색식이다. 조건은 모두 AND로 결합한다.
+// Query는 Parse가 검증한 검색식이다. Filter의 조건은 모두 AND로 결합한다.
 type Query struct {
 	Filter []Condition // 비어 있으면 모든 이벤트다.
 	Stats  *Stats      // nil이면 이벤트 목록이다.
@@ -32,6 +34,7 @@ func (q Query) Paged() bool {
 
 // Condition의 Value는 필드에 따라 string, uint8(severity), time.Time, netip.Addr 중 하나다.
 // 빈 문자열과 빈 netip.Addr는 값이 없다는 뜻이다.
+// OpOr와 OpNot은 다른 조건을 묶으며 Field를 쓰지 않는다. Value는 아래에 적은 타입이다.
 type Condition struct {
 	Field Field
 	Op    Op
@@ -55,6 +58,10 @@ const (
 	OpLessEqual    Op = "<="
 	// OpText는 message에서 단어나 문구를 찾는다.
 	OpText Op = "text"
+	// OpOr의 Value는 [][]Condition이다. 안쪽 목록을 AND로 묶은 것 가운데 하나라도 맞으면 된다.
+	OpOr Op = "or"
+	// OpNot의 Value는 []Condition이다. 모두 맞는 이벤트의 여집합이다.
+	OpNot Op = "not"
 )
 
 // Stats는 이벤트 수를 센다. By가 nil이면 전체 건수다.

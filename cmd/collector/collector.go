@@ -20,6 +20,8 @@ const (
 	pollInterval = time.Second
 	// 같은 이유로 재시도가 이어지면 이 횟수마다 한 번만 로그를 남긴다.
 	retryLogEvery = 12
+	// 파일을 이보다 오래 보지 못했으면 그동안 바뀌었는지 확인한다. 평소에는 pollInterval마다 본다.
+	maxStepGap = 3 * time.Second
 )
 
 // errRefused는 다시 보내도 소용없어 사람이 고쳐야 한다는 뜻이다.
@@ -35,10 +37,12 @@ type collector struct {
 	logger          *slog.Logger
 
 	state   state
-	file    *os.File // 읽는 중인 파일. 이름이 바뀌어도 끝까지 읽을 수 있게 열어 둔다.
-	check   bool     // 멈춰 있던 동안 앞부분이 같은 새 파일로 바뀌었을 수 있어 옆 파일을 확인해야 한다.
-	problem string   // 마지막으로 알린 파일 문제. 같은 문제를 매초 알리지 않는다.
+	file    *os.File  // 읽는 중인 파일. 이름이 바뀌어도 끝까지 읽을 수 있게 열어 둔다.
+	stepped time.Time // 마지막 step을 시작한 시각
+	check   bool      // 파일을 보지 못한 동안 앞부분이 같은 새 파일로 바뀌었을 수 있어 옆 파일을 확인해야 한다.
+	problem string    // 마지막으로 알린 파일 문제. 같은 문제를 매초 알리지 않는다.
 
+	openFailed int            // path가 있는데 이어서 열지 못한 횟수
 	unreadable map[string]int // 교체된 파일일 수 있지만 읽지 못한 횟수
 }
 
@@ -120,6 +124,12 @@ func (c *collector) skipExisting() error {
 
 // step은 batch 하나를 보내거나 다음 파일로 넘어간다. 할 일이 없으면 false다. 오류는 errRefused가 아니면 나중에 다시 시도한다.
 func (c *collector) step(ctx context.Context) (bool, error) {
+	// 요청이나 상태 저장이 오래 걸린 동안에는 파일을 보지 못했다.
+	now := time.Now()
+	if now.Sub(c.stepped) > maxStepGap {
+		c.check = true
+	}
+	c.stepped = now
 	if c.file == nil {
 		if found, err := c.locate(ctx); !found {
 			return false, err
@@ -277,7 +287,7 @@ func (c *collector) send(ctx context.Context, b batch) (bool, error) {
 			c.logger.Warn("send failed, retrying", "offset", c.state.Offset, "attempt", attempt+1, "cause", err.Error())
 		}
 		last = err.Error()
-		c.check = true
+		c.check = true // maxStepGap보다 짧은 재시도 동안에도 바뀌었을 수 있다.
 		if !bulk.Sleep(ctx, wait) {
 			return false, nil
 		}

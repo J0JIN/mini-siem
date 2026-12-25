@@ -13,6 +13,10 @@ import (
 // 교체된 파일일 수 있는 것을 읽지 못하면 이만큼 다시 시도한다. 약 1분이다. 권한이 없는 무관한 파일 때문에 영영 멈추지 않게 한다.
 const rotatedRetries = 60
 
+// path가 있는데 열 수 없으면 이만큼 다시 연 뒤에 옆 파일을 찾는다. 약 30초다. 백신이나 백업이 잠깐 잠근 동안 옆의 복사본을
+// 이전 파일로 보면, 잠금이 풀린 path를 새 파일로 보고 처음부터 다시 보낸다.
+const openRetries = 30
+
 // sibling은 app.log 옆의 app.log.1, app-20261225.log처럼 교체된 파일일 수 있는 것이다.
 type sibling struct {
 	path string
@@ -103,6 +107,12 @@ func (c *collector) warnMissed(since time.Time, s state, except ...*os.File) tim
 // locate는 상태에 맞는 파일을 찾아 연다. 이름이 바뀌었거나 복사된 뒤 잘렸으면 같은 폴더의 이전 파일을 먼저 읽는다.
 func (c *collector) locate(ctx context.Context) (bool, error) {
 	f, openErr := openFile(c.path)
+	blocked := openErr != nil && !errors.Is(openErr, os.ErrNotExist)
+	if !blocked {
+		c.openFailed = 0
+	} else if c.openFailed++; c.openFailed <= openRetries {
+		return false, openErr
+	}
 	if openErr == nil {
 		same, err := c.state.matches(f)
 		if same {
@@ -125,7 +135,10 @@ func (c *collector) locate(ctx context.Context) (bool, error) {
 		}
 		if old != nil {
 			c.logger.Info("reading the rest of the rotated file", "file", old.Name(), "offset", c.state.Offset)
-			c.file, c.check = old, false
+			if blocked {
+				c.logger.Warn("cannot open the file, using the rotated file instead, lines may be stored twice if it is a copy", "error", openErr)
+			}
+			c.file, c.check, c.openFailed = old, false, 0
 			return true, nil
 		}
 	}

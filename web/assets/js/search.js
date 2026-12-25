@@ -43,7 +43,8 @@
 		<details id="search-help">
 			<summary>검색 문법</summary>
 			<ul>
-				<li><code>source_type=auth severity>=3 "failed password"</code> 조건은 공백으로 잇고, 모두 맞는 이벤트를 찾습니다. OR와 괄호는 없습니다.</li>
+				<li><code>source_type=auth severity>=3 "failed password"</code> 조건은 공백으로 잇고, 모두 맞는 이벤트를 찾습니다.</li>
+				<li><code>(action=failure OR action=blocked) NOT host=web01</code> 하나라도 맞으면 <code>OR</code>, 아닌 것은 <code>NOT</code>입니다. 괄호가 없으면 공백이 <code>OR</code>보다 먼저 묶입니다. 소문자도 같으므로 문구는 <code>"file not found"</code>처럼 감쌉니다.</li>
 				<li><code>action!=failure</code> 값이 없는 이벤트도 나옵니다. <code>host=""</code>는 값이 없는 이벤트입니다.</li>
 				<li><code>&gt; &gt;= &lt; &lt;=</code>는 severity와 시각에만 씁니다.</li>
 				<li>공백이나 기호가 든 값은 큰따옴표로 감싸고, 안의 <code>"</code>와 <code>\\</code>는 <code>\\"</code>, <code>\\\\</code>로 씁니다.</li>
