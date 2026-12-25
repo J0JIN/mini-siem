@@ -56,6 +56,9 @@ func TestECSLine(t *testing.T) {
 			`{"host":"h","attributes":{"host.ip":["192.0.2.1","192.0.2.2"],"user":[{"name":"a"},{"name":"b"}],"process.name":["a","b"]}}`},
 		{"빈 값", `"user.name":"","host":{"name":" ","os":{}},"source":null,"process.name":null,"tags":[],"event.code":""`,
 			`{"attributes":{"user.name":"","host.name":" ","event.code":""}}`},
+		{"배열 안의 null", `"user.name":[null,"a"],"source.ip":["192.0.2.1",null],"tags":["a",null,"b"],"host.name":[null],"host.hostname":"h","x":[null,1],"y":[null,null],"process.name":["p",null,true]`,
+			`{"host":"h","src_ip":"192.0.2.1","username":"a","tags":["a","b"],"attributes":{"host.hostname":"h","x":[null,1],"process.name":["p",null,true]}}`},
+		{"null뿐인 태그", `"tags":[null]`, `{}`},
 		{"형식이 다른 값", `"source.ip":"web-1","destination.ip":1,"user.name":true,"process":{"name":{"x":1}},"tags":["a",""],"event.category":7`,
 			`{"category":"7","attributes":{"source.ip":"web-1","destination.ip":1,"user.name":true,"process.name.x":1,"tags":["a",""],"event.category":7}}`},
 		{"너무 많은 태그", `"tags":[` + manyTags + `]`, `{"attributes":{"tags":[` + manyTags + `]}}`},
@@ -137,6 +140,13 @@ func TestECSCategorization(t *testing.T) {
 		{`"category":"authentication","type":"creation","outcome":"failure"`, "auth authentication  1"},
 		{`"category":"authentication","type":"deletion","outcome":"failure"`, "auth authentication  1"},
 		{`"category":"authentication","type":"denied"`, "auth authentication  1"},
+		{`"category":"authentication","type":["start","denied"],"outcome":"success"`, "auth authentication  1"},
+		{`"category":"authentication","type":["start","denied"],"outcome":"failure"`, "auth authentication failure 3"},
+		{`"category":"authentication","type":["start","allowed"],"outcome":"success"`, "auth authentication success 1"},
+		{`"category":["authentication",null],"outcome":["failure",null],"kind":[null,"event"]`, "auth authentication failure 3"},
+		{`"category":"authentication","type":["end",null],"outcome":"success"`, "auth authentication  1"},
+		{`"category":"authentication","type":["change",null],"outcome":"failure"`, "auth authentication  1"},
+		{`"category":"malware","type":["denied",null],"outcome":["failure",null]`, "application malware  1"},
 		{`"category":"authentication","outcome":"failure","kind":"alert"`, "auth authentication  1"},
 		{`"category":"authentication","outcome":"failure","kind":"signal"`, "auth authentication  1"},
 		{`"category":"authentication","outcome":"failure","kind":["event","metric"]`, "auth authentication  1"},
@@ -162,6 +172,23 @@ func TestECSCategorization(t *testing.T) {
 		var fields, attributes map[string]any
 		if err := errors.Join(json.Unmarshal([]byte("{"+tt.event+"}"), &fields), json.Unmarshal(ev.Attributes, &attributes)); err != nil || len(fields) != len(attributes) {
 			t.Errorf("%s: attributes %s, %v", tt.event, ev.Attributes, err)
+		}
+	}
+}
+
+// null뿐인 배열은 null처럼 값이 없는 것이다. 있는 것으로 보면 kind나 outcome이 다른 값이라고 판단한다.
+func TestECSNullArray(t *testing.T) {
+	now := time.Now()
+	for fields, want := range map[string]string{
+		`"category":"authentication","outcome":"failure","kind":[null]`:      "authentication failure",
+		`"category":"authentication","outcome":"failure","type":[null,null]`: "authentication failure",
+		`"category":"malware","type":"denied","outcome":[null]`:              "malware blocked",
+		`"category":[null],"outcome":"failure"`:                              " ",
+	} {
+		out, _, ok := ecsLine(ecsOptions, []byte(ecsJSON(now, `"event":{`+fields+`}`)))
+		ev, err := event.Parse(out, now)
+		if got := ev.Category + " " + ev.Action; !ok || err != nil || got != want {
+			t.Errorf("%s: %q, %v, want %q", fields, got, err, want)
 		}
 	}
 }

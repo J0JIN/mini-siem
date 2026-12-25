@@ -326,10 +326,12 @@ go run ./cmd/collector -format windows-security -file "$HOME/security.xml" -stat
 
 #### ECS 이벤트
 
-`-format ecs`는 한 줄에 JSON 객체 하나인 [Elastic Common Schema](https://www.elastic.co/docs/reference/ecs) 이벤트를 읽는다. Filebeat나 Winlogbeat의 `output.file`이 쓰는 파일이 이런 모양이다. `{"source":{"ip":"..."}}`와 `{"source.ip":"..."}`를 모두 받고 섞여 있어도 된다. 뜻은 ECS 9.6.0을 기준으로 했다.
+`-format ecs`는 한 줄에 JSON 객체 하나인 [Elastic Common Schema](https://www.elastic.co/docs/reference/ecs) 이벤트를 읽는다. `{"source":{"ip":"..."}}`와 `{"source.ip":"..."}`를 모두 받고 섞여 있어도 된다. 뜻은 ECS 9.6.0을 기준으로 했다.
+
+`event.category`, `event.outcome`, `source.ip`, `user.name` 등이 이미 채워진 이벤트를 받는 형식이며, 원래 로그를 해석해 채우지는 않는다. Winlogbeat 8 이상과 Filebeat의 모듈은 이 값을 [Elasticsearch의 ingest 파이프라인](https://www.elastic.co/docs/reference/beats/winlogbeat/load-ingest-pipelines)에서 채운다. 그래서 `output.file`로 바로 쓴 파일을 읽으면 저장은 되지만 **기본 규칙 "반복 로그인 실패"가 울리지 않는다**. Windows 로그인은 [`windows-security`](#인증-로그), sshd는 [`linux-auth`](#인증-로그)를 쓴다.
 
 ```sh
-go run ./cmd/collector -format ecs -file events.ndjson -state ecs.state.json -source winlogbeat
+go run ./cmd/collector -format ecs -file events.ndjson -state ecs.state.json -source my-app
 ```
 
 | 정규화 필드 | ECS 필드 | 규칙 |
@@ -348,17 +350,17 @@ go run ./cmd/collector -format ecs -file events.ndjson -state ecs.state.json -so
 
 | `category` | 조건 | `action` |
 |---|---|---|
-| `authentication` | `event.outcome`이 `success`나 `failure`이고, `event.kind`가 없거나 `event`이고, `event.type`에 `end`, `change`, `creation`, `deletion`이 없음 | `success`, `failure` |
+| `authentication` | `event.outcome`이 `success`나 `failure`이고, `event.kind`가 없거나 `event`이고, `event.type`에 `end`, `change`, `creation`, `deletion`이 없음. `success`이면 `denied`도 없음(막는 데 성공했다는 뜻이다) | `success`, `failure` |
 | 그 밖 | `event.type`에 `denied`만 있거나 `allowed`만 있고, `event.outcome`이 없거나 `success`이고, `event.kind`가 없거나 `event`나 `alert` | `blocked`, `allowed` |
 
-- **`attributes`에 남는 것:** 나머지는 모두 ECS 이름으로 남아 `attributes.source.port=50000`처럼 찾는다. 그대로 옮긴 값만 `attributes`에서 빠진다. `event.category`, `event.type`, `event.outcome`, `host.hostname`과 자르거나 옮기지 못한 값은 남는다. 배열은 `attributes.event.type="['denied']"`처럼 배열 전체로만 비교할 수 있다. `null`, 빈 객체, 빈 배열은 원문에만 남는다.
-- **원문:** 이벤트 상세의 `raw`에 있는 `original`이 원래 줄이다.
+- **`attributes`에 남는 것:** 나머지는 모두 ECS 이름으로 남아 `attributes.source.port=50000`처럼 찾는다. 그대로 옮긴 값만 `attributes`에서 빠진다. `event.category`, `event.type`, `event.outcome`, `host.hostname`과 자르거나 옮기지 못한 값은 남는다. 배열은 `attributes.event.type="['denied']"`처럼 배열 전체로만 비교할 수 있다. `null`, 빈 객체, 비었거나 `null`뿐인 배열은 원문에만 남는다.
+- **원문:** 이벤트 상세의 `raw`에 있는 `original`이 원래 줄의 JSON이다. 값 사이의 공백은 빠지고 올바르지 않은 UTF-8은 `U+FFFD`로 바뀌므로 파일의 줄과 바이트가 같지는 않다.
 - **심각도를 옮기지 않는 이유:** `event.severity`는 제품마다 범위가 다르고 `log.level`은 자유로운 문자열이다. 그래서 기본 규칙 "치명 이벤트"는 ECS 이벤트를 찾지 못한다. 필요하면 제품에 맞춰 `attributes.event.severity=...` 규칙을 만든다.
 - **`event.action`을 옮기지 않는 이유:** 만든 쪽이 정하는 값이다. "차단했을 것"이라는 문장을 넣는 제품도 있다. 악성코드를 차단했어도 `event.type`에 `denied`를 넣지 않는 제품의 이벤트는 `action`이 비어 기본 규칙이 세지 않는다. `category=malware attributes.event.action=...` 규칙을 만든다.
 - **이름이 겹치거나 값이 여럿일 때:** 겹친 이름의 값은 배열로 합친다. 정규화 필드로 옮길 배열은 모두 같은 값일 때만 옮기고, 아니면 비우고 `attributes`에 배열로 남긴다. 64비트를 넘는 수는 문자열로 남긴다.
 - **읽을 수 없는 줄:** JSON 객체가 아니거나 `@timestamp`가 없거나 틀린 줄, 이름을 펼치면 너무 커지는 줄은 일반 텍스트로 보낸다. 이때 시각은 읽은 시각이다. 30일보다 오래됐거나 24시간 넘게 앞선 이벤트는 거부되고 위치와 이유가 로그에 남는다.
 - **다 담을 수 없을 때:** 원문을 함께 담아 256KiB나 중첩 32단계를 넘거나 `attributes`를 저장할 수 없으면 `original`, `attributes` 순으로 하나를 빼고, 그래도 안 되면 정규화 필드와 `message`의 앞 16KiB만 보낸다. 뺀 것은 `parts dropped` 경고에 남는다. 원문은 대략 줄이 120KiB를 넘으면 빠진다.
-- **시도 하나를 여러 번 셀 수 있는 경우:** 원본이 시도 하나를 실패 이벤트 여러 개로 남기면 그만큼 센다. Filebeat의 `system` 모듈은 sshd의 `Invalid user`와 `Failed password`를 모두, Winlogbeat는 4625와 함께 도메인 컨트롤러의 4771과 4776도 실패로 남긴다.
+- **시도 하나를 여러 번 셀 수 있는 경우:** 원본이 시도 하나를 실패 이벤트 여러 개로 남기면 그만큼 센다. ingest 파이프라인을 거친 이벤트라면 Filebeat의 `system` 모듈은 sshd의 `Invalid user`와 `Failed password`를 모두, Winlogbeat는 4625와 함께 도메인 컨트롤러의 4771과 4776도 실패로 남긴다.
 - **재전송:** ECS의 `event.id`는 `attributes`에만 남기며 중복 확인에 쓰지 않는다. 같은 이벤트가 파일에 두 번 있으면 두 번 저장된다.
 - **이전 버전으로 되돌리기:** `ecs`를 모르는 버전은 이 상태 파일로 시작하지 않는다. `text`로 읽으면 ECS 줄이 모두 거부되므로, 상태 파일을 그대로 두고 이 형식을 아는 버전으로 돌아올 때까지 수집을 멈춘다.
 

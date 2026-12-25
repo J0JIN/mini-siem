@@ -134,7 +134,8 @@ func (f ecsFields) action(category string) string {
 				return ""
 			}
 		}
-		if outcome == "success" || outcome == "failure" {
+		// denied에 success이면 로그인이 아니라 막는 데 성공한 것이다.
+		if outcome == "failure" || outcome == "success" && !slices.Contains(types, "denied") {
 			return outcome
 		}
 		return ""
@@ -155,7 +156,7 @@ type ecsFields map[string]any
 
 func (f ecsFields) has(name string) bool { _, ok := f[name]; return ok }
 
-// texts는 값이 문자열이나 수뿐이면 문자열로 반환한다. ECS의 keyword 필드에는 수도 올 수 있다.
+// texts는 null을 뺀 값이 문자열이나 수뿐이면 문자열로 반환한다. ECS의 keyword 필드에는 수도 올 수 있다.
 func (f ecsFields) texts(name string) []string {
 	var out []string
 	for _, v := range list(f[name]) {
@@ -164,6 +165,7 @@ func (f ecsFields) texts(name string) []string {
 			out = append(out, v)
 		case json.Number:
 			out = append(out, v.String())
+		case nil:
 		default:
 			return nil
 		}
@@ -248,7 +250,7 @@ func parseECS(line []byte) (ecsFields, error) {
 	return f, p.object(f, "")
 }
 
-// object는 여는 괄호 다음부터 읽어 중첩된 이름을 점으로 잇는다. null과 빈 객체, 빈 배열은 값이 없는 것이다.
+// object는 여는 괄호 다음부터 읽어 중첩된 이름을 점으로 잇는다. null과 빈 객체, 비었거나 null뿐인 배열은 값이 없는 것이다.
 func (p *ecsParser) object(f ecsFields, prefix string) error {
 	for p.dec.More() {
 		key, err := p.dec.Token()
@@ -273,7 +275,7 @@ func (p *ecsParser) object(f ecsFields, prefix string) error {
 		if err != nil {
 			return err
 		}
-		if items, isArray := v.([]any); v != nil && (!isArray || len(items) > 0) {
+		if items, isArray := v.([]any); v != nil && (!isArray || slices.ContainsFunc(items, func(v any) bool { return v != nil })) {
 			f.add(name, v)
 		}
 	}
