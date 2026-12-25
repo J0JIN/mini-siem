@@ -182,7 +182,7 @@
 		// 펼칠 때마다 읽는다. 다른 브라우저에서 저장한 것이 보이고, 쓰지 않으면 요청도 없다.
 		$saved.on("toggle", function () {
 			if (!this.open) return;
-			$savedError.empty();
+			$savedError.children(".unread").remove(); // 접은 동안 실패한 저장과 삭제의 안내는 남긴다.
 			readSaved();
 		});
 		$("#saved-form").on("submit", function (event) { event.preventDefault(); saveSearch($(this)); });
@@ -347,7 +347,7 @@
 				$savedError.empty();
 				$savedStatus.trigger("focus"); // 누른 버튼은 사라졌다.
 				readSaved();
-			}));
+			}).addClass("unread"));
 		});
 	}
 

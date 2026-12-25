@@ -805,6 +805,16 @@ QUnit.module("search.js", function (hooks) {
 			}
 		});
 
+		QUnit.test("접은 동안 실패한 저장의 안내는 다시 펼쳐도 남는다", async function (assert) {
+			await begin([]);
+			save("x");
+			$("#search-saved").prop("open", false);
+			await new Promise(function (resolve) { $("#search-saved").one("toggle", resolve); });
+			await take(SAVE).reply(409, { code: "saved_search_exists", message: "같은 이름이 있습니다.", details: {}, request_id: "r" });
+			await unfold([ONE]);
+			assert.equal($("#saved-error strong").text(), "'x' 검색을 저장하지 못함");
+		});
+
 		QUnit.test("저장을 기다리는 동안 새로 입력한 이름은 남긴다", async function (assert) {
 			await begin([]);
 			save("first");
