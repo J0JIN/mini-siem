@@ -125,7 +125,7 @@ func (q *memoryQueue) fail(claim, prune error) {
 // eventsByHost는 규칙의 검색식 host=<이름>에서 이름을 꺼내 넘긴다. 이름은 newQueue가 정한다.
 type eventsByHost func(ctx context.Context, name string) ([]eventstore.MatchedGroup, error)
 
-func (f eventsByHost) MatchGroups(ctx context.Context, filter []search.Condition, _ *search.Field, _ search.Scope, _, _ int) ([]eventstore.MatchedGroup, error) {
+func (f eventsByHost) MatchGroups(ctx context.Context, filter []search.Condition, _, _ *search.Field, _ search.Scope, _, _ int) ([]eventstore.MatchedGroup, error) {
 	return f(ctx, fmt.Sprint(filter[0].Value))
 }
 

@@ -64,18 +64,30 @@ const (
 	OpNot Op = "not"
 )
 
-// Stats는 이벤트 수를 센다. By가 nil이면 전체 건수다.
+// Stats는 이벤트 수나, Distinct가 있으면 그 필드의 서로 다른 값의 수를 센다. By가 nil이면 전체에서 센다.
 type Stats struct {
-	By *Field
+	By       *Field
+	Distinct *Field
 }
 
-// Sort의 Field는 집계에서 건수를 뜻하는 countField일 수 있다.
+// result는 센 수를 가리키는 이름이다. 정렬과 SQL의 별칭에 함께 쓴다.
+func (s Stats) result() Field {
+	if s.Distinct != nil {
+		return distinctField
+	}
+	return countField
+}
+
+// Sort의 Field는 집계에서 센 수를 뜻하는 countField나 distinctField일 수 있다.
 type Sort struct {
 	Field Field
 	Desc  bool
 }
 
-var countField = Field{Name: "count"}
+var (
+	countField    = Field{Name: "count"}
+	distinctField = Field{Name: "dc"}
+)
 
 type fieldKind int
 
@@ -127,6 +139,7 @@ func (k fieldKind) sortable() bool {
 	return k == kindString || k == kindIP || k == kindSeverity || k == kindTime
 }
 
+// groupable은 stats의 by와 dc()에 쓸 수 있는 필드다.
 func (k fieldKind) groupable() bool {
 	return k == kindString || k == kindIP || k == kindSeverity || k == kindAttributes
 }

@@ -44,7 +44,7 @@ const EventColumns = "id, tenant_id, timestamp, ingested_at, source_type, source
 	"message, src_ip, dst_ip, username, process_name, event_code, tags, toString(attributes)"
 
 // Compile은 검색식 전체를 실행할 SELECT 문을 만든다.
-// 이벤트 목록은 EventColumns를, 집계는 key(그룹이 있을 때)와 count를 반환한다. 그룹의 key에서 값이 없는 IP는 NULL이고 나머지는 빈 문자열이다.
+// 이벤트 목록은 EventColumns를, 집계는 key(그룹이 있을 때)와 센 수(count나 dc)를 반환한다. 그룹의 key에서 값이 없는 IP는 NULL이고 나머지는 빈 문자열이다.
 // q.Paged이면 다음 페이지가 있는지 알 수 있게 page.Size보다 하나 더 읽는다.
 func Compile(q Query, scope Scope, page Page) (Statement, error) {
 	c := compiler{params: map[string]string{}}
@@ -52,18 +52,23 @@ func Compile(q Query, scope Scope, page Page) (Statement, error) {
 	if err != nil {
 		return Statement{}, err
 	}
-	if q.Stats != nil && q.Stats.By == nil {
-		return Statement{"SELECT count() AS count FROM events WHERE " + where, c.params}, nil
-	}
-
 	columns, group, order := EventColumns, "", timeOrder(true)
 	if q.Stats != nil {
+		count, err := c.count(q.Stats.Distinct)
+		if err != nil {
+			return Statement{}, err
+		}
+		result := q.Stats.result().Name
+		columns = count + " AS " + result
+		if q.Stats.By == nil {
+			return Statement{"SELECT " + columns + " FROM events WHERE " + where, c.params}, nil
+		}
 		if !q.Stats.By.kind().groupable() {
 			return Statement{}, errInvalidQuery
 		}
-		columns = c.column(*q.Stats.By) + " AS key, count() AS count"
+		columns = c.column(*q.Stats.By) + " AS key, " + columns
 		group = " GROUP BY key"
-		order = "count DESC, key ASC"
+		order = result + " DESC, key ASC"
 	}
 	if q.Sort != nil {
 		direction := " ASC"
@@ -71,8 +76,8 @@ func Compile(q Query, scope Scope, page Page) (Statement, error) {
 			direction = " DESC"
 		}
 		switch f := q.Sort.Field; {
-		case q.Stats != nil && f == countField:
-			order = "count" + direction + ", key ASC"
+		case q.Stats != nil && f == q.Stats.result():
+			order = f.Name + direction + ", key ASC"
 		case q.Stats != nil && f == *q.Stats.By:
 			order = "key" + direction
 		case q.Stats != nil || !f.kind().sortable():
@@ -136,31 +141,37 @@ func CompileFilter(filter []Condition, scope Scope) (Statement, error) {
 	return Statement{where, c.params}, nil
 }
 
-// CompileGroup은 by의 값마다 묶을 때 쓰는 CompileFilter다. by의 값이 없는 이벤트는 조건에서 뺀다.
-// column은 묶을 값의 식이며 where와 같은 Params를 쓴다.
-func CompileGroup(filter []Condition, by Field, scope Scope) (where Statement, column string, err error) {
+// CompileGroup은 by의 값마다 묶어 셀 때 쓰는 CompileFilter다. by의 값이 없는 이벤트는 조건에서 뺀다. by가 nil이면 묶지 않는다.
+// column은 묶을 값의 식이고, count는 이벤트 수나 distinct의 서로 다른 값의 수를 세는 식이다. 둘 다 where와 같은 Params를 쓴다.
+func CompileGroup(filter []Condition, by, distinct *Field, scope Scope) (where Statement, column, count string, err error) {
 	c := compiler{params: map[string]string{}}
 	sql, err := c.where(filter, scope)
 	if err != nil {
-		return Statement{}, "", err
+		return Statement{}, "", "", err
+	}
+	if count, err = c.count(distinct); err != nil {
+		return Statement{}, "", "", err
+	}
+	if by == nil {
+		return Statement{sql, c.params}, "''", count, nil
 	}
 	kind := by.kind()
 	if !kind.groupable() {
-		return Statement{}, "", errInvalidQuery
+		return Statement{}, "", "", errInvalidQuery
 	}
 	if kind != kindSeverity { // severity는 항상 값이 있다.
-		present := Condition{Field: by, Op: OpNotEqual, Value: ""}
+		present := Condition{Field: *by, Op: OpNotEqual, Value: ""}
 		if kind == kindIP {
 			present.Value = netip.Addr{}
 		}
 		part, err := c.condition(present, false)
 		if err != nil {
-			return Statement{}, "", err
+			return Statement{}, "", "", err
 		}
 		sql += " AND " + part
 	}
-	column = c.column(by)
-	return Statement{sql, c.params}, column, nil
+	column = c.column(*by)
+	return Statement{sql, c.params}, column, count, nil
 }
 
 // ErrTimeRange는 Scope의 기간이 비었거나 저장할 수 없는 시각이라는 뜻이다.
@@ -229,6 +240,27 @@ func (c *compiler) column(f Field) string {
 	}
 	// path마다 타입이 다를 수 있어 문자열로 비교한다. 없는 path는 다른 필드처럼 빈 문자열로 본다.
 	return "ifNull(CAST(getSubcolumn(attributes, " + c.bind("String", f.Path) + "), 'Nullable(String)'), '')"
+}
+
+// count는 이벤트 수를, distinct가 있으면 그 필드의 서로 다른 값의 수를 세는 식이다.
+//
+// 두 값이 같은지는 =처럼 컬럼의 값으로 비교하고, 값이 없는 이벤트는 세지 않는다. count(DISTINCT)는 서버 설정에 따라
+// 근사 함수가 될 수 있어 쓰지 않는다. uniqExact도 문자열과 IPv6는 키가 없는 SipHash 128비트로 줄여 비교하고, 수만 그대로 비교한다.
+// 그래서 IP는 수로, 문자열은 그룹의 긴 값처럼 SHA-256으로 바꿔 넘긴다. 값이 길어도 하나에 32바이트만 쓴다.
+func (c *compiler) count(distinct *Field) (string, error) {
+	if distinct == nil {
+		return "count()", nil
+	}
+	switch kind := distinct.kind(); {
+	case !kind.groupable():
+		return "", errInvalidQuery
+	case kind == kindSeverity:
+		return "uniqExact(severity)", nil
+	case kind == kindIP:
+		return "uniqExact(toUInt128(" + distinct.Name + "))", nil // NULL은 세지 않는다.
+	}
+	column := c.column(*distinct)
+	return "uniqExactIf(reinterpretAsUInt256(SHA256(" + column + ")), " + column + " != '')", nil
 }
 
 // condition은 AND로 이을 수 있는 식 하나를 만든다. != 는 값이 없는 이벤트도 포함해 =의 정확한 여집합이 된다.

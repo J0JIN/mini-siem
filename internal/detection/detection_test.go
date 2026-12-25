@@ -46,6 +46,15 @@ func TestValidate(t *testing.T) {
 		{func(r *metastore.RuleSpec) { r.Query = "secret-value=1" }, "query"},
 		{func(r *metastore.RuleSpec) { r.GroupBy = "message" }, "group_by"},
 		{func(r *metastore.RuleSpec) { r.GroupBy = "secret-value" }, "group_by"},
+		{func(r *metastore.RuleSpec) { r.DistinctField = "username" }, ""},
+		{func(r *metastore.RuleSpec) { r.GroupBy, r.DistinctField = "", "src_ip" }, ""},
+		{func(r *metastore.RuleSpec) { r.GroupBy, r.DistinctField = "attributes.a", "attributes.b" }, ""},
+		{func(r *metastore.RuleSpec) { r.DistinctField, r.Threshold = "severity", 5 }, ""},
+		{func(r *metastore.RuleSpec) { r.DistinctField, r.Threshold = "severity", 6 }, "threshold"},
+		{func(r *metastore.RuleSpec) { r.DistinctField = r.GroupBy }, "distinct_field"},
+		{func(r *metastore.RuleSpec) { r.DistinctField = "message" }, "distinct_field"},
+		{func(r *metastore.RuleSpec) { r.DistinctField = "dc(username)" }, "distinct_field"},
+		{func(r *metastore.RuleSpec) { r.DistinctField = "secret-value" }, "distinct_field"},
 		{func(r *metastore.RuleSpec) { r.WindowSeconds = 89 }, "window_seconds"},
 		{func(r *metastore.RuleSpec) { r.CooldownSeconds = r.WindowSeconds - 1 }, "cooldown_seconds"},
 		{func(r *metastore.RuleSpec) { r.WindowSeconds, r.CooldownSeconds = 86401, 86401 }, "window_seconds"},
@@ -133,7 +142,7 @@ func TestGroupKey(t *testing.T) {
 
 type fakeEvents func(ctx context.Context) ([]eventstore.MatchedGroup, error)
 
-func (f fakeEvents) MatchGroups(ctx context.Context, _ []search.Condition, _ *search.Field, _ search.Scope, _, _ int) ([]eventstore.MatchedGroup, error) {
+func (f fakeEvents) MatchGroups(ctx context.Context, _ []search.Condition, _, _ *search.Field, _ search.Scope, _, _ int) ([]eventstore.MatchedGroup, error) {
 	return f(ctx)
 }
 
@@ -232,6 +241,33 @@ func TestExecute(t *testing.T) {
 	}
 	if Lease <= EvaluateTimeout+completeTimeout+failureTimeout {
 		t.Error("lease가 평가와 기록보다 짧다")
+	}
+}
+
+// 설명이 상한까지 길어도 서로 다른 값의 수가 남고 저장할 수 있어야 한다.
+func TestDistinctSummary(t *testing.T) {
+	rule := metastore.Rule{RuleSpec: spec()}
+	group := eventstore.MatchedGroup{EventCount: 9, DistinctCount: 7}
+	rule.Description = strings.Repeat("가", 1365) + "a" // 4,096바이트
+	if got := summarize(rule, group); got != rule.Description {
+		t.Errorf("이벤트 수로 세는 규칙 = %.80q", got)
+	}
+	rule.DistinctField = "username"
+	const reason = "서로 다른 username 7개 (임계치 5개)."
+	for _, description := range []string{"", "d", rule.Description, strings.Repeat("a", 4096)} {
+		rule.Description = description
+		got := summarize(rule, group)
+		if !strings.HasPrefix(got, reason) || len(got) > maxSummaryBytes || !utf8.ValidString(got) || strings.HasSuffix(got, "…") != (len(description) > 4000) {
+			t.Errorf("%d바이트의 설명 = %d바이트 %.80q", len(description), len(got), got)
+		}
+	}
+	rule.Description = ""
+	if got := summarize(rule, group); got != reason {
+		t.Errorf("설명이 없을 때 = %q", got)
+	}
+	rule.DistinctField = "secret-value"
+	if _, err := Evaluate(t.Context(), nil, rule, time.Now()); !errors.Is(err, ErrInvalidRule) {
+		t.Errorf("err = %v", err)
 	}
 }
 

@@ -17,7 +17,7 @@ QUnit.module("rules.js", function (hooks) {
 	hooks.beforeEach(function () { UPDATED = ago(9000); }); // 앞의 시험이 서버 시각을 바꿨을 수 있다.
 	function rule(fields) {
 		return {
-			id: "r1", name: "규칙", description: "설명", enabled: false, query: "action=failure", window_seconds: 300, threshold: 5, group_by: "src_ip",
+			id: "r1", name: "규칙", description: "설명", enabled: false, query: "action=failure", window_seconds: 300, threshold: 5, group_by: "src_ip", distinct_field: "",
 			severity: 4, cooldown_seconds: 600, schedule_seconds: 15, created_at: UPDATED, updated_at: UPDATED, last_run: null, ...fields,
 		};
 	}
@@ -76,13 +76,15 @@ QUnit.module("rules.js", function (hooks) {
 		await take(LIST).reply(200, { items: [] });
 		assert.true(text("#rules-status").startsWith("규칙이 없습니다."));
 		$("#rules-refresh").trigger("click");
-		await take(LIST).reply(200, { items: [rule({ name: HTML, enabled: true }), rule({ id: "r2", group_by: "", window_seconds: 90, threshold: 1000 })] });
-		assert.true(/^규칙 2개 중 1개 켜짐 · /.test(text("#rules-status")));
+		await take(LIST).reply(200, { items: [rule({ name: HTML, enabled: true }), rule({ id: "r2", group_by: "", window_seconds: 90, threshold: 1000 }),
+			rule({ id: "r3", group_by: "username", distinct_field: "src_ip", threshold: 3 })] });
+		assert.true(/^규칙 3개 중 1개 켜짐 · /.test(text("#rules-status")));
 		assert.equal($("#rules-list a").first().text(), HTML);
 		assert.equal($("#app-root img").length, 0);
 		assert.deepEqual($("#rules-list small").map(function () { return $(this).text(); }).get(),
-			["src_ip마다 5분 동안 5건 이상 · 15초마다 실행", "90초 동안 1,000건 이상 · 15초마다 실행"]);
-		assert.deepEqual($("#rules-list [role=switch]").map(function () { return $(this).attr("aria-checked"); }).get(), ["true", "false"]);
+			["src_ip마다 5분 동안 5건 이상 · 15초마다 실행", "90초 동안 1,000건 이상 · 15초마다 실행",
+				"username마다 5분 동안 서로 다른 src_ip 3개 이상 · 15초마다 실행"]);
+		assert.deepEqual($("#rules-list [role=switch]").map(function () { return $(this).attr("aria-checked"); }).get(), ["true", "false", "false"]);
 	});
 
 	// 실행 간격이 15초이므로 90초 넘게 실행되지 않으면 멈춘 것이다.
@@ -255,7 +257,7 @@ QUnit.module("rules.js", function (hooks) {
 		submit();
 		assert.true($("#rule-form fieldset").prop("disabled"));
 		const post = take(POST);
-		assert.deepEqual(post.body, { name: HTML, severity: 3, description: "", query: "action=failure", group_by: "", threshold: 5,
+		assert.deepEqual(post.body, { name: HTML, severity: 3, description: "", query: "action=failure", group_by: "", distinct_field: "", threshold: 5,
 			window_seconds: 300, schedule_seconds: 60, cooldown_seconds: 600, enabled: false });
 		const changed = hashChanged();
 		await post.reply(201, rule({ name: HTML }));
@@ -267,6 +269,31 @@ QUnit.module("rules.js", function (hooks) {
 		assert.equal(text("#rule-title"), HTML);
 		await visit("#/rules?id=new");
 		assert.equal($("#rule-name").val(), "", "저장한 내용이 남지 않는다");
+	});
+
+	QUnit.test("서로 다른 값을 세는 규칙을 고치고, 센 필드와 수로 탐지한 이유를 보여 준다", async function (assert) {
+		const counted = { group_by: "username", distinct_field: "src_ip" };
+		await visit("#/rules?id=r1");
+		await take(GET).reply(200, rule({ group_by: "username" }));
+		type("distinct_field", "username");
+		submit();
+		await take(GET).reply(200, rule({ group_by: "username" }));
+		await take(PUT).reply(400, { code: "invalid_rule", message: "m", request_id: "r", details: { errors: [{ field: "distinct_field", message: "d" }] } });
+		assert.equal(text("#rule-distinct_field-error"), "d");
+		assert.equal(document.activeElement.id, "rule-distinct_field");
+		type("distinct_field", "src_ip");
+		submit();
+		await take(GET).reply(200, rule({ group_by: "username" }));
+		const put = take(PUT);
+		assert.deepEqual(put.body, body(counted));
+		await put.reply(200, rule(counted));
+
+		$("#rule-preview").trigger("click");
+		await take("POST /api/v1/rules/r1/preview").reply(200, { ...SPAN, truncated: true, detections: [found({ group_key: 'username="kim"', event_count: 1234, distinct_count: 3 })] });
+		await take(GET).reply(200, rule(counted));
+		assert.equal(text(".detections .number"), "서로 다른 src_ip 3개 · 이벤트 1,234건");
+		assert.true(text("#rule-result .state-warning").includes("서로 다른 값이 많은 1개만"));
+		assert.true(decodeURIComponent($(".detections a").attr("href").replace(/\+/g, " ")).includes('q=action=failure username="kim"&'), "그룹의 모든 이벤트를 찾는다");
 	});
 
 	QUnit.test("오류는 해당 입력 옆에 보이고 입력한 내용은 남는다", async function (assert) {

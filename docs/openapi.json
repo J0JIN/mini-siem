@@ -327,7 +327,15 @@
                     "to": "2026-12-24T01:00:00Z"
                   }
                 },
-                "count": {"value": {"query": "severity>=3 | stats count", "from": "2026-12-24T00:00:00Z", "to": "2026-12-24T01:00:00Z"}}
+                "count": {"value": {"query": "severity>=3 | stats count", "from": "2026-12-24T00:00:00Z", "to": "2026-12-24T01:00:00Z"}},
+                "distinct_groups": {
+                  "value": {
+                    "query": "category=authentication | stats dc(src_ip) by username | sort dc desc",
+                    "from": "2026-12-24T00:00:00Z",
+                    "to": "2026-12-24T01:00:00Z"
+                  }
+                },
+                "distinct": {"value": {"query": "| stats dc(src_ip)", "from": "2026-12-24T00:00:00Z", "to": "2026-12-24T01:00:00Z"}}
               }
             }
           }
@@ -1343,10 +1351,16 @@
                   "required": ["key", "count"],
                   "properties": {"key": {"type": ["string", "integer", "null"]}, "count": {"type": "integer"}}
                 },
-                {"type": "object", "required": ["count"], "properties": {"count": {"type": "integer"}}}
+                {"type": "object", "required": ["count"], "properties": {"count": {"type": "integer"}}},
+                {
+                  "type": "object",
+                  "required": ["key", "dc"],
+                  "properties": {"key": {"type": ["string", "integer", "null"]}, "dc": {"type": "integer"}}
+                },
+                {"type": "object", "required": ["dc"], "properties": {"dc": {"type": "integer"}}}
               ]
             },
-            "description": "이벤트, `stats count by`의 그룹, `stats count`의 건수 중 하나"
+            "description": "이벤트, `stats count by`의 그룹, `stats count`의 건수, `stats dc() by`의 그룹, `stats dc()`의 서로 다른 값의 수 중 하나"
           },
           "total": {"type": "integer"},
           "took_ms": {"type": "integer"},
@@ -1394,6 +1408,10 @@
           "window_seconds": {"type": "integer", "minimum": 62, "maximum": 86400, "description": "`2 × (schedule_seconds + 30)` 이상"},
           "threshold": {"type": "integer", "minimum": 1, "maximum": 2147483647},
           "group_by": {"type": "string", "description": "`stats count by`에 쓸 수 있는 필드. 비우면 전체를 한 그룹으로 센다. 200바이트까지"},
+          "distinct_field": {
+            "type": "string",
+            "description": "`stats dc()`에 쓸 수 있는 필드. 있으면 이벤트 수 대신 이 필드의 서로 다른 값의 수를 `threshold`와 비교한다. 비우거나 빼면 이벤트 수다. `group_by`와 달라야 한다. 200바이트까지"
+          },
           "severity": {"type": "integer", "minimum": 1, "maximum": 5},
           "cooldown_seconds": {"type": "integer", "minimum": 62, "maximum": 2592000, "description": "`window_seconds` 이상"},
           "schedule_seconds": {"type": "integer", "minimum": 1, "maximum": 43170}
@@ -1410,6 +1428,7 @@
           "window_seconds",
           "threshold",
           "group_by",
+          "distinct_field",
           "severity",
           "cooldown_seconds",
           "schedule_seconds",
@@ -1426,6 +1445,7 @@
           "window_seconds": {"type": "integer", "minimum": 62, "maximum": 86400, "description": "`2 × (schedule_seconds + 30)` 이상"},
           "threshold": {"type": "integer", "minimum": 1},
           "group_by": {"type": "string", "description": "비우면 전체를 한 그룹으로 센다."},
+          "distinct_field": {"type": "string", "description": "있으면 이 필드의 서로 다른 값의 수를, 비어 있으면 이벤트 수를 `threshold`와 비교한다."},
           "severity": {"type": "integer", "minimum": 1, "maximum": 5},
           "cooldown_seconds": {"type": "integer", "minimum": 62, "maximum": 2592000, "description": "`window_seconds` 이상"},
           "schedule_seconds": {"type": "integer", "minimum": 1, "maximum": 43170},
@@ -1458,6 +1478,7 @@
               "properties": {
                 "group_key": {"type": "string"},
                 "event_count": {"type": "integer"},
+                "distinct_count": {"type": "integer", "description": "`distinct_field`의 서로 다른 값의 수. 이 필드가 있는 규칙에만 있다."},
                 "first_seen": {"type": "string", "format": "date-time"},
                 "last_seen": {"type": "string", "format": "date-time"},
                 "evidence_event_ids": {"type": "array", "items": {"type": "string", "format": "uuid"}, "maxItems": 100}
@@ -1494,7 +1515,7 @@
           "status": {"$ref": "#/components/schemas/AlertStatus"},
           "group_key": {"type": "string", "description": "그룹의 이벤트를 다시 찾는 검색 조건"},
           "title": {"type": "string"},
-          "summary": {"type": "string"},
+          "summary": {"type": "string", "description": "규칙의 설명. `distinct_field`가 있는 규칙이면 서로 다른 값의 수와 임계치가 앞에 있고 `event_count`와 함께 갱신된다."},
           "first_seen": {"type": "string", "format": "date-time"},
           "last_seen": {"type": "string", "format": "date-time"},
           "event_count": {"type": "integer"},

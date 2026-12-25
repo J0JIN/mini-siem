@@ -47,6 +47,7 @@ type ruleRequest struct {
 	WindowSeconds   int32  `json:"window_seconds"`
 	Threshold       int32  `json:"threshold"`
 	GroupBy         string `json:"group_by"`
+	DistinctField   string `json:"distinct_field"`
 	Severity        int16  `json:"severity"`
 	CooldownSeconds int32  `json:"cooldown_seconds"`
 	ScheduleSeconds int32  `json:"schedule_seconds"`
@@ -61,6 +62,7 @@ type ruleResponse struct {
 	WindowSeconds   int32        `json:"window_seconds"`
 	Threshold       int32        `json:"threshold"`
 	GroupBy         string       `json:"group_by"`
+	DistinctField   string       `json:"distinct_field"`
 	Severity        int16        `json:"severity"`
 	CooldownSeconds int32        `json:"cooldown_seconds"`
 	ScheduleSeconds int32        `json:"schedule_seconds"`
@@ -79,7 +81,7 @@ type runResponse struct {
 func newRuleResponse(rule metastore.Rule) ruleResponse {
 	resp := ruleResponse{
 		ID: rule.ID, Name: rule.Name, Description: rule.Description, Enabled: rule.Enabled, Query: rule.Query,
-		WindowSeconds: rule.WindowSeconds, Threshold: rule.Threshold, GroupBy: rule.GroupBy, Severity: rule.Severity,
+		WindowSeconds: rule.WindowSeconds, Threshold: rule.Threshold, GroupBy: rule.GroupBy, DistinctField: rule.DistinctField, Severity: rule.Severity,
 		CooldownSeconds: rule.CooldownSeconds, ScheduleSeconds: rule.ScheduleSeconds,
 		CreatedAt: rule.CreatedAt.UTC(), UpdatedAt: rule.UpdatedAt.UTC(),
 	}
@@ -100,6 +102,7 @@ type evaluationResponse struct {
 type detectionResponse struct {
 	GroupKey         string    `json:"group_key"`
 	EventCount       int64     `json:"event_count"`
+	DistinctCount    int64     `json:"distinct_count,omitempty"` // distinct_field가 있는 규칙에서만
 	FirstSeen        time.Time `json:"first_seen"`
 	LastSeen         time.Time `json:"last_seen"`
 	EvidenceEventIDs []string  `json:"evidence_event_ids"`
@@ -108,7 +111,7 @@ type detectionResponse struct {
 func newEvaluationResponse(res detection.Evaluation) evaluationResponse {
 	resp := evaluationResponse{res.From, res.To, make([]detectionResponse, len(res.Detections)), res.Truncated}
 	for i, d := range res.Detections {
-		resp.Detections[i] = detectionResponse{d.GroupKey, d.EventCount, d.FirstSeen, d.LastSeen, d.EvidenceEventIDs}
+		resp.Detections[i] = detectionResponse{d.GroupKey, d.EventCount, d.DistinctCount, d.FirstSeen, d.LastSeen, d.EvidenceEventIDs}
 	}
 	return resp
 }
@@ -180,7 +183,7 @@ func (h *ruler) save(w http.ResponseWriter, r *http.Request, status int, write f
 	}
 	spec := metastore.RuleSpec{
 		Name: req.Name, Description: req.Description, Query: req.Query,
-		WindowSeconds: req.WindowSeconds, Threshold: req.Threshold, GroupBy: req.GroupBy, Severity: req.Severity,
+		WindowSeconds: req.WindowSeconds, Threshold: req.Threshold, GroupBy: req.GroupBy, DistinctField: req.DistinctField, Severity: req.Severity,
 		CooldownSeconds: req.CooldownSeconds, ScheduleSeconds: req.ScheduleSeconds,
 	}
 	problems := detection.Validate(spec)
@@ -283,10 +286,10 @@ type slotEvents struct {
 }
 
 // MatchGroups는 저장소가 기한을 무시해도 storeGrace 안에 반환한다. 자리는 쿼리가 실제로 끝나야 비운다.
-func (e *slotEvents) MatchGroups(ctx context.Context, filter []search.Condition, by *search.Field, scope search.Scope, threshold, limit int) ([]eventstore.MatchedGroup, error) {
+func (e *slotEvents) MatchGroups(ctx context.Context, filter []search.Condition, by, distinct *search.Field, scope search.Scope, threshold, limit int) ([]eventstore.MatchedGroup, error) {
 	e.used = true
 	return await(ctx, e.logger, func() { <-e.searching }, func() ([]eventstore.MatchedGroup, error) {
-		return e.store.MatchGroups(ctx, filter, by, scope, threshold, limit)
+		return e.store.MatchGroups(ctx, filter, by, distinct, scope, threshold, limit)
 	})
 }
 

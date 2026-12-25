@@ -21,6 +21,7 @@ type RuleSpec struct {
 	WindowSeconds   int32
 	Threshold       int32
 	GroupBy         string // 비어 있으면 그룹을 나누지 않는다.
+	DistinctField   string // 비어 있으면 이벤트 수를, 있으면 이 필드의 서로 다른 값의 수를 Threshold와 비교한다.
 	Severity        int16
 	CooldownSeconds int32
 	ScheduleSeconds int32
@@ -48,7 +49,7 @@ type Run struct {
 const lastRunColumn = `, (SELECT to_jsonb(run) FROM (SELECT started_at, finished_at, error_code FROM rule_runs
 	WHERE rule_id >= rules.id AND rule_id <= rules.id ORDER BY rule_id DESC, id DESC LIMIT 1) run) AS last_run`
 
-const ruleColumns = `id, name, description, enabled, query, window_seconds, threshold, group_by, severity,
+const ruleColumns = `id, name, description, enabled, query, window_seconds, threshold, group_by, distinct_field, severity,
 	cooldown_seconds, schedule_seconds, created_at, updated_at`
 
 // Validate는 저장할 수 있는 값인지 확인한다. 오류는 event.ValidationError다.
@@ -59,6 +60,7 @@ func (r RuleSpec) Validate() error {
 	v.text("description", r.Description, 0, 4096)
 	v.text("query", r.Query, 1, 4096)
 	v.text("group_by", r.GroupBy, 0, 200)
+	v.text("distinct_field", r.DistinctField, 0, 200)
 	v.check(r.Severity >= 1 && r.Severity <= 5, "severity", "must be between 1 and 5")
 	for _, f := range []struct {
 		name  string
@@ -75,7 +77,7 @@ func (r RuleSpec) Validate() error {
 func (r RuleSpec) args() pgx.NamedArgs {
 	return pgx.NamedArgs{
 		"name": r.Name, "description": r.Description, "enabled": r.Enabled, "query": r.Query,
-		"window": r.WindowSeconds, "threshold": r.Threshold, "group_by": r.GroupBy, "severity": r.Severity,
+		"window": r.WindowSeconds, "threshold": r.Threshold, "group_by": r.GroupBy, "distinct_field": r.DistinctField, "severity": r.Severity,
 		"cooldown": r.CooldownSeconds, "schedule": r.ScheduleSeconds,
 	}
 }
@@ -86,9 +88,9 @@ func (s *Store) CreateRule(ctx context.Context, spec RuleSpec) (Rule, error) {
 		return Rule{}, err
 	}
 	return s.rule(ctx, "create rule", `
-		INSERT INTO rules (name, description, enabled, query, window_seconds, threshold, group_by, severity,
+		INSERT INTO rules (name, description, enabled, query, window_seconds, threshold, group_by, distinct_field, severity,
 			cooldown_seconds, schedule_seconds, next_run_at, created_at, updated_at)
-		VALUES (@name, @description, @enabled, @query, @window, @threshold, @group_by, @severity,
+		VALUES (@name, @description, @enabled, @query, @window, @threshold, @group_by, @distinct_field, @severity,
 			@cooldown, @schedule, `+s.clock+`, `+s.clock+`, `+s.clock+`)
 		RETURNING `+ruleColumns+lastRunColumn, spec.args())
 }
@@ -132,7 +134,7 @@ func (s *Store) UpdateRule(ctx context.Context, id string, spec RuleSpec) (Rule,
 	args["id"] = parseID(id)
 	return s.rule(ctx, "update rule", `
 		UPDATE rules SET name = @name, description = @description, enabled = @enabled, query = @query,
-			window_seconds = @window, threshold = @threshold, group_by = @group_by, severity = @severity,
+			window_seconds = @window, threshold = @threshold, group_by = @group_by, distinct_field = @distinct_field, severity = @severity,
 			cooldown_seconds = @cooldown, schedule_seconds = @schedule,
 			next_run_at = `+s.clock+`, updated_at = `+s.clock+`, lease_token = NULL, lease_expires_at = NULL
 		WHERE id = @id RETURNING `+ruleColumns+lastRunColumn, args)

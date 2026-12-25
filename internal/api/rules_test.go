@@ -141,6 +141,9 @@ func TestRuleRequests(t *testing.T) {
 			invalid(`query","message":"commands after | are not allowed here; write only conditions","position":10}]`)},
 		{"검색식 문법", "POST", "", ruleBody(fields{"query": "host=secret-value ("}), 400, `"position":19`},
 		{"묶을 수 없는 필드", "POST", "", ruleBody(fields{"group_by": "message"}), 400, invalid("group_by")},
+		{"셀 수 없는 필드", "POST", "", ruleBody(fields{"distinct_field": "message"}), 400, invalid("distinct_field")},
+		{"묶은 필드의 값을 셈", "POST", "", ruleBody(fields{"distinct_field": "src_ip"}), 400, invalid("distinct_field")},
+		{"distinct_field의 타입", "POST", "", ruleBody(fields{"distinct_field": 1}), 400, invalid("distinct_field")},
 	} {
 		rec := callRules(handler, tt.method, tt.path, tt.body)
 		body := rec.Body.String()
@@ -465,6 +468,53 @@ func TestRuleBooleanQuery(t *testing.T) {
 }
 
 // 평가 구간은 시작을 포함하고 끝을 포함하지 않는다.
+// 임계치 바로 아래와 위. Preview, 실행, Alert, 검색이 같은 수를 본다.
+func TestRuleDistinctCount(t *testing.T) {
+	env := openRulesAPI(t)
+	id := env.create(t, fields{"query": "category=authentication", "group_by": "username", "distinct_field": "src_ip", "threshold": 3})
+	kim := func(ip string) fields { return fields{"username": "kim", "src_ip": ip} }
+	events := slices.Repeat([]fields{kim("10.0.0.1"), kim("::ffff:10.0.0.1"), kim("10.0.0.2")}, 3)
+	env.ingest(t, append(events, fields{"username": "kim"}, fields{"username": "lee", "src_ip": "10.0.0.3"}, fields{"src_ip": "10.0.0.4"})...)
+	// 한 이벤트가 두 번 저장돼도 값의 수는 같다.
+	clickhousetest.Exec(t, env.ctx, env.conn, "INSERT INTO events SELECT * FROM events WHERE src_ip = toIPv6('10.0.0.3')")
+	for _, path := range []string{"/preview", "/run"} {
+		if got := call[evaluationResponse](t, env, "POST", "/"+id+path, "", 200); len(got.Detections) != 0 {
+			t.Errorf("이벤트 10건, IP 2개일 때 %s = %+v", path, got)
+		}
+	}
+
+	env.ingest(t, kim("10.0.0.3"))
+	preview := call[evaluationResponse](t, env, "POST", "/"+id+"/preview", "", 200)
+	run := call[evaluationResponse](t, env, "POST", "/"+id+"/run", "", 200)
+	if !slices.Equal(keys(preview), []string{`username="kim" 11`}) || preview.Detections[0].DistinctCount != 3 || !reflect.DeepEqual(preview.Detections, run.Detections) {
+		t.Errorf("preview = %+v\nrun = %+v", preview, run)
+	}
+	alerts := env.alerts(t)
+	if len(alerts) != 1 || alerts[0].EventCount != 11 || len(alerts[0].EvidenceEventIDs) != 11 || alerts[0].Summary != "서로 다른 src_ip 3개 (임계치 3개). d" {
+		t.Fatalf("alerts = %+v", alerts)
+	}
+	now := time.Now()
+	scope := fields{"from": now.Add(-time.Hour).Format(time.RFC3339), "to": now.Add(time.Hour).Format(time.RFC3339)}
+	for query, want := range map[string][]map[string]any{
+		"category=authentication " + alerts[0].GroupKey + " | stats dc(src_ip)": {{"dc": 3.0}},
+		"| stats dc(src_ip) by username | sort dc desc | limit 1":               {{"key": "kim", "dc": 3.0}},
+		"host=none | stats dc(src_ip)":                                          {{"dc": 0.0}},
+		"host=none | stats dc(src_ip) by username":                              {},
+	} {
+		scope["query"] = query
+		if got := mustSearch(t, env, scope); !reflect.DeepEqual(got.Items, want) || got.NextCursor != nil || strings.Contains(query, "kim") && got.Total != 11 {
+			t.Errorf("%s = %+v", query, got)
+		}
+	}
+
+	// distinct_field를 비우면 이벤트 수로 돌아간다. 응답에는 서로 다른 값의 수가 없다.
+	call[any](t, env, "PUT", "/"+id, ruleBody(fields{"query": "category=authentication", "group_by": "username", "threshold": 11}), 200)
+	rec := callRules(env, "POST", "/"+id+"/preview", "")
+	if !strings.Contains(rec.Body.String(), `"event_count":11`) || strings.Contains(rec.Body.String(), "distinct_count") {
+		t.Errorf("이벤트 수 = %s", rec.Body)
+	}
+}
+
 func TestRuleWindow(t *testing.T) {
 	env := openRulesAPI(t)
 	at := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
@@ -590,11 +640,11 @@ type hookEvents struct {
 	hook func(context.Context) error
 }
 
-func (h hookEvents) MatchGroups(ctx context.Context, filter []search.Condition, by *search.Field, scope search.Scope, threshold, limit int) ([]eventstore.MatchedGroup, error) {
+func (h hookEvents) MatchGroups(ctx context.Context, filter []search.Condition, by, distinct *search.Field, scope search.Scope, threshold, limit int) ([]eventstore.MatchedGroup, error) {
 	if err := h.hook(ctx); err != nil {
 		return nil, err
 	}
-	return h.Store.MatchGroups(ctx, filter, by, scope, threshold, limit)
+	return h.Store.MatchGroups(ctx, filter, by, distinct, scope, threshold, limit)
 }
 
 // 실행하는 동안 규칙이 바뀌거나 지워지면 결과를 버리고, 이미 실행 중이면 409다.
@@ -771,6 +821,9 @@ func TestDefaultRules(t *testing.T) {
 	}
 	if got := []string{rules[0].GroupBy, rules[1].GroupBy, rules[2].GroupBy, rules[3].GroupBy}; !slices.Equal(got, []string{"src_ip", "username", "", "host"}) {
 		t.Errorf("순서 = %v", got)
+	}
+	if rules[1].DistinctField != "src_ip" || rules[1].Threshold != 3 || strings.Contains(rules[1].Description, "없") || rules[1].UpdatedAt.Before(rules[1].CreatedAt) {
+		t.Errorf("서로 다른 IP를 세는 규칙 = %+v", rules[1])
 	}
 	call[any](t, env, "DELETE", "/"+rules[0].ID, "", 204)
 	call[any](t, env, "PUT", "/"+rules[2].ID, ruleBody(nil), 200)

@@ -363,7 +363,7 @@ func (s docStore) Event(ctx context.Context, _ string, _ search.Scope) (event.Ev
 func (s docStore) Events(ctx context.Context, _ []string, _ search.Scope) ([]event.Event, error) {
 	return nil, s.call(ctx, "events")
 }
-func (s docStore) MatchGroups(ctx context.Context, _ []search.Condition, _ *search.Field, _ search.Scope, _, _ int) ([]eventstore.MatchedGroup, error) {
+func (s docStore) MatchGroups(ctx context.Context, _ []search.Condition, _, _ *search.Field, _ search.Scope, _, _ int) ([]eventstore.MatchedGroup, error) {
 	return nil, s.call(ctx, "groups")
 }
 func (s docStore) Dashboard(ctx context.Context, _ search.Scope, _ time.Time) (eventstore.Dashboard, error) {
