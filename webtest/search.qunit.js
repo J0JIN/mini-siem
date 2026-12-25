@@ -406,13 +406,22 @@ QUnit.module("search.js", function (hooks) {
 			const first = await begin("", "csv");
 			const body = result([event(1, { message: "=1", tags: ["a", "b,c"], attributes: { n: "BIG" } })], { total: 2, next_cursor: "c1" });
 			await first.reply(200, JSON.stringify(body).replace('"BIG"', "9007199254740993"));
-			await network.take().reply(200, result([event(2, { host: 'a"b\n' })], { total: 3 }));
+			await network.take().reply(200, result([event(2, { host: 'a"b\n' })], { total: 2 }));
 			const row = function (i, host, message, tags, attributes) {
 				return `"2026-12-24T00:01:00.12Z","2026-12-24T00:01:01Z","${event(i).id}","default","auth","sshd","${host}","3","","","${message}","","","","","","${tags}","${attributes}"\r\n`;
 			};
 			assert.equal(await text(files[0]), "\ufeff" + HEADER + row(1, "", "'=1", '[""a"",""b,c""]', '{""n"":9007199254740993}') + row(2, 'a""b\n', "m2", "", "{}"));
 			assert.equal(files[0].name, FILE + ".csv");
-			assert.equal(message(), "이벤트 2건을 모두 저장했습니다. 받는 동안 저장된 이벤트가 바뀌어 전체 건수(3건)와 다릅니다.");
+			assert.equal(message(), "이벤트 2건을 모두 저장했습니다.");
+		});
+
+		QUnit.test("받는 동안 이벤트가 들어와 빠졌으면 경고하고, 파일 이름으로도 알린다", async function (assert) {
+			await (await begin("", "json", null, { total: 2 })).reply(200, result([event(1)], { total: 2, next_cursor: "c1" }));
+			await network.take().reply(200, result([event(2)], { total: 5 }));
+			assert.equal(message(), "이벤트 5건 중 2건을 저장했습니다. 받는 동안 들어온 이벤트가 빠졌습니다. " +
+				"이벤트가 계속 들어오는 기간이면 다시 받아도 빠지니, 기간을 직접 지정해 끝 시각을 몇 분 앞으로 잡으세요.");
+			assert.equal($("#export-result .state-warning").length, 1);
+			assert.equal(files[0].name, FILE + "-partial.json");
 		});
 
 		QUnit.test.each("집계와 이어 읽을 수 없는 목록은 받은 만큼과 잘렸는지를 알린다", {
@@ -457,6 +466,28 @@ QUnit.module("search.js", function (hooks) {
 			assert.equal(files.length, 0);
 		});
 
+		QUnit.test.each("시간이 초과돼도 page_size를 줄여 잇고, 1건에서도 실패하면 알린다", {
+			"서버의 상한": [503, { code: "search_timeout", message: "m", details: {}, request_id: "r" }],
+			"응답 없음": ["timeout"],
+		}, async function (assert, [status, body]) {
+			const fail = function (request) { return status === "timeout" ? request.expire() : request.reply(status, body); };
+			await (await begin("", "json")).reply(200, result([event(1)], { total: 2, next_cursor: "c1" }));
+			for (const size of [1000, 250, 62, 15, 3, 1]) {
+				const request = network.take();
+				assert.deepEqual([request.body.page_size, request.body.cursor], [size, "c1"]);
+				await fail(request);
+			}
+			assert.equal(network.count() + files.length, 0, "끝없이 반복하지 않는다");
+			assert.true(message().includes("파일은 만들지 않았습니다."));
+			button("다시 시도").trigger("click");
+			await network.take().reply(200, result([event(2)], { total: 2 }));
+			assert.equal(message(), "이벤트 2건을 모두 저장했습니다.");
+
+			await fail(await begin("| limit 5", "json"));
+			assert.equal(network.count(), 0, "limit이 있으면 줄여도 같다");
+			assert.equal(button("다시 시도").length, 1);
+		});
+
 		QUnit.test("429는 기다렸다 같은 요청을 다시 보내고, 기다리는 중에도 취소한다", async function (assert) {
 			const busy = [429, { code: "too_many_requests", message: "m", details: {}, request_id: "r" }, "Retry-After: 1"];
 			const first = await begin("", "json");
@@ -492,7 +523,7 @@ QUnit.module("search.js", function (hooks) {
 
 		QUnit.test("중간에 실패하면 파일을 주지 않고, 다시 시도하면 이어 받는다", async function (assert) {
 			await (await begin("", "json")).reply(200, result([event(1)], { total: 2, next_cursor: "c1" }));
-			await network.take().reply(503, { code: "search_timeout", message: HTML, details: {}, request_id: "r9" });
+			await network.take().reply(503, { code: "search_failed", message: HTML, details: {}, request_id: "r9" });
 			assert.equal(files.length, 0);
 			assert.true(message().includes(HTML + " 파일은 만들지 않았습니다.") && message().includes("r9"));
 			assert.false($("#export-json").prop("disabled"));

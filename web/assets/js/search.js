@@ -21,6 +21,8 @@
 	const EXPORT_ROWS = 50000;
 	const EXPORT_MIB = 100;
 	const EXPORT_PAGE = 1000; // 서버가 받는 가장 큰 page_size
+	// page_size를 줄이면 나을 수 있는 오류. timeout은 브라우저가 기다리다 끊은 것이다.
+	const EXPORT_SHRINK = ["result_too_large", "search_memory_limit", "search_timeout", "timeout"];
 	const EXPORT_BUSY = 30;   // 429를 이만큼 이어서 받으면 멈추고 알린다.
 
 	const PREFS_KEY = "minisiem.search";
@@ -419,7 +421,8 @@
 			kind: kind, query: search.query, from: search.from, to: search.to,
 			group: groupField(), stats: /\|\s*stats\s/i.test(commands), limit: limit && Number(limit[1]),
 			paged: !/\|\s*(stats|limit)\s|\|\s*sort\s+(?!timestamp\s)/i.test(commands), // 서버의 Query.Paged와 같다.
-			parts: [], rows: 0, bytes: 0, total: 0, size: EXPORT_PAGE, cursor: undefined, done: false, cut: false,
+			parts: [], rows: 0, bytes: 0, total: 0, size: EXPORT_PAGE, cursor: undefined, done: false,
+			cut: "", // 다 받지 못한 이유. "cap"(상한), "sort"(이어 읽을 수 없는 정렬), "arrived"(받는 동안 들어온 이벤트)
 		});
 	}
 
@@ -458,7 +461,7 @@
 					$progress.text("서버가 바빠 " + error.retryAfter + "초 기다리는 중");
 					await new Promise(function (resolve) { setTimeout(resolve, error.retryAfter * 1000); });
 					if (signal.aborted) return;
-				} else if (["result_too_large", "search_memory_limit"].includes(error.code) && asked > 1 && !job.limit) {
+				} else if (EXPORT_SHRINK.includes(error.code) && asked > 1 && !job.limit) {
 					job.size = Math.floor(asked / 4) || 1; // 커서는 그대로 쓸 수 있다.
 					return;
 				} else throw error;
@@ -470,7 +473,8 @@
 		const part = new Blob([job.kind === "csv" ? csvPart(job, data.items, text) : jsonPart(job, text)]);
 		job.total = data.total;
 		if (job.bytes + part.size > EXPORT_MIB << 20) {
-			job.done = job.cut = true;
+			job.done = true;
+			job.cut = "cap";
 			return;
 		}
 		job.parts.push(part); // Blob으로 두면 문자열을 붙들지 않는다.
@@ -478,9 +482,10 @@
 		job.rows += data.items.length;
 		job.cursor = data.next_cursor || undefined;
 		job.size = Math.min(asked * 2, EXPORT_PAGE);
-		// 이어 읽을 수 없는 목록이 total보다 적으면 나머지는 받을 방법이 없다. limit은 사용자가 정한 것이다.
-		job.cut = job.cursor ? job.rows >= EXPORT_ROWS : !job.paged && !job.stats && !job.limit && data.total > job.rows;
-		job.done = !job.cursor || job.cut;
+		// 끝까지 읽어도 마지막 total보다 적을 수 있다. limit은 사용자가 정한 것이라 잘린 것으로 보지 않는다.
+		if (job.cursor) job.cut = job.rows >= EXPORT_ROWS ? "cap" : "";
+		else if (!job.stats && !job.limit && data.total > job.rows) job.cut = job.paged ? "arrived" : "sort";
+		job.done = !job.cursor || !!job.cut;
 		job.asked = asked;
 	}
 
@@ -523,14 +528,17 @@
 			return "그룹 " + rows + "개를 저장했습니다." + (job.rows < most ? "" : " " + format.count(most) +
 				"개까지만 받아 그룹이 더 있을 수 있습니다. 더 있는지는 API가 알려 주지 않습니다.");
 		}
+		if (job.cut === "arrived") {
+			return "이벤트 " + total + "건 중 " + rows + "건을 저장했습니다. 받는 동안 들어온 이벤트가 빠졌습니다. " +
+				"이벤트가 계속 들어오는 기간이면 다시 받아도 빠지니, 기간을 직접 지정해 끝 시각을 몇 분 앞으로 잡으세요.";
+		}
 		if (job.cut) {
-			return "이벤트 " + total + "건 중 앞 " + rows + "건만 저장했습니다. " + (job.paged ?
+			return "이벤트 " + total + "건 중 앞 " + rows + "건만 저장했습니다. " + (job.cut === "cap" ?
 				"한 번에 " + format.count(EXPORT_ROWS) + "건, " + EXPORT_MIB + "MiB까지 받습니다. 기간을 나눠 받으세요." :
 				"이 정렬은 이어 받을 수 없습니다. 시각으로 정렬하거나 조건을 더하세요.");
 		}
 		if (job.limit && job.total > job.rows) return "이벤트 " + total + "건 중 검색식의 limit에 따라 앞 " + rows + "건을 저장했습니다.";
-		return "이벤트 " + rows + "건을 모두 저장했습니다." +
-			(job.rows === job.total ? "" : " 받는 동안 저장된 이벤트가 바뀌어 전체 건수(" + total + "건)와 다릅니다.");
+		return "이벤트 " + rows + "건을 모두 저장했습니다.";
 	}
 
 	// ---- 상세 ----
