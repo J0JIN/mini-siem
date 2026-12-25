@@ -7,14 +7,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
+	"minisiem/internal/bulk"
 	"minisiem/internal/event"
 )
 
@@ -61,12 +59,12 @@ func parseFlags(args []string, output io.Writer, now time.Time) (sender, error) 
 		return s, err
 	}
 
-	target, err := url.Parse(*base)
+	target, err := bulk.URL(*base)
 	switch {
 	case fs.NArg() > 0:
 		return s, fmt.Errorf("알 수 없는 인자: %s", fs.Arg(0))
-	case err != nil || target.Scheme != "http" && target.Scheme != "https" || target.Host == "":
-		return s, errors.New("-url은 http:// 또는 https:// 주소여야 합니다")
+	case err != nil:
+		return s, err
 	case s.gen.count < 1:
 		return s, errors.New("-count는 1 이상이어야 합니다")
 	case s.batch < 1 || s.batch > event.MaxBulkEvents:
@@ -81,10 +79,7 @@ func parseFlags(args []string, output io.Writer, now time.Time) (sender, error) 
 		return s, errors.New("-end는 24시간 뒤보다 늦을 수 없습니다")
 	}
 
-	s.url = strings.TrimRight(*base, "/") + "/api/v1/events/bulk"
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.MaxIdleConnsPerHost = s.concurrency // 기본값 2로는 요청마다 연결을 새로 맺는다.
-	s.client = &http.Client{Transport: transport, Timeout: requestTimeout}
+	s.url, s.client = target, bulk.NewClient(s.concurrency)
 	return s, nil
 }
 
