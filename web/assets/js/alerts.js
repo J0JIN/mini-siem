@@ -92,6 +92,7 @@
 	let detailId;  // 열어 둔 Alert. 없으면 null이다.
 	let rulesRead; // 규칙 목록을 읽었거나 읽는 중이다.
 	let current;   // 상세에 보이는 Alert. 읽는 중이거나 읽지 못했으면 null이다.
+	let behind;    // 저장한 것이 화면의 담당자와 메모에 아직 없을 수 있다.
 	let assigned;  // 담당자 입력에 넣은 값. 사용자가 고쳤는지 비교한다.
 	const drafts = new Map(); // Alert마다 저장하지 않은 메모. 상세를 닫거나 화면을 옮겨도 남고, 새로고침하면 사라진다.
 	const sending = new Set(); // 저장하는 중인 것. 닫았다 다시 열어도 같은 것을 두 번 보내지 않게 한다.
@@ -120,7 +121,9 @@
 		$("#alert-note").on("input", function () { drafts.set(detailId, this.value); });
 		// 주소를 바로 바꾸고 상세는 주소를 따라 닫는다. 늦게 오는 close 이벤트에서 바꾸면 그사이 누른 다른 링크를 되돌린다.
 		$("#alert-close").on("click", leaveDetail);
-		$drawer.on("click", function (event) { if (event.target === this) leaveDetail(); }) // 바깥을 누름
+		let pressed; // 누르기 시작한 곳. 안에서 글을 끌어 고르다 바깥에서 놓은 것은 바깥을 누른 것이 아니다.
+		$drawer.on("mousedown", function (event) { pressed = event.target; })
+			.on("click", function (event) { if (event.target === this && pressed === this) leaveDetail(); }) // 바깥을 누름
 			.on("cancel", function (event) { event.preventDefault(); leaveDetail(); }) // Escape
 			// 브라우저가 cancel을 막지 못하게 하고 닫은 경우다. 주소를 따라 닫았으면 detailId가 비어 있다.
 			.on("close", function () { if (!this.open && detailId) leaveDetail(); });
@@ -318,16 +321,19 @@
 	}
 
 	// 열어 둔 Alert를 다시 읽을 때는 입력하던 담당자와 메모, 그 결과의 안내를 그대로 둔다.
-	function openDetail(id, notice) {
+	// $failed는 앞의 상태 변경이 실패한 안내다.
+	function openDetail(id, notice, $failed) {
 		const same = id === detailId;
 		if (!same) startWork(id);
 		detailId = id;
 		current = null;
+		behind = false;
 		drawSending();
 		if (reading) reading.abort();
 		const { signal } = reading = new AbortController();
 		$("#alert-title").text("Alert 상세");
-		$state.empty().append(notice ? $("<p>").addClass("notice").text(notice) : null, $("<p>").attr("role", "status").text("Alert를 불러오는 중…"));
+		if ($failed) $failed.detach(); // empty는 버튼의 동작까지 지운다.
+		$state.empty().append(notice ? $("<p>").addClass("notice").text(notice) : null, $failed, $("<p>").attr("role", "status").text("Alert를 불러오는 중…"));
 		$body.empty();
 		if (!$drawer[0].open) $drawer[0].showModal();
 		// 눌렀던 버튼은 위에서 사라졌다.
@@ -336,50 +342,62 @@
 		api.request("GET", "/alerts/" + encodeURIComponent(id), { signal: signal }).then(function (alert) {
 			if (signal.aborted) return;
 			$("#alert-title").text(format.clip(alert.title));
+			if ($failed) $failed.detach();
 			drawState(alert, notice);
+			$state.append($failed);
 			drawWork(alert);
 			drawBody(alert);
+			if (behind) readWork(id);
 		}, function (error) {
 			if (signal.aborted) return;
 			$state.children("[role=status]").remove();
-			const again = error.status === 400 || error.status === 404 ? null : function () { openDetail(id, notice); };
+			const again = error.status === 400 || error.status === 404 ? null : function () { openDetail(id, notice, $failed); };
 			$state.append(format.errorBox(error, again).attr("role", "alert"));
 		});
 	}
 
 	function drawState(alert, notice) {
+		const changing = sending.has("status" + alert.id); // 바꾸는 중에 다시 읽었다.
 		rowOf(alert.id).find(".alert-status").text(format.alertStatus(alert.status));
 		$state.empty().append(
-			$("<p>").attr({ id: "alert-notice", role: "status", tabindex: -1 }).addClass("notice").text(notice || ""),
+			$("<p>").attr({ id: "alert-notice", role: "status", tabindex: -1 }).addClass("notice").text(changing ? CHANGING : notice || ""),
 			$("<div>").addClass("actions").append(
 				$("<span>").append("상태 ", $("<b>").text(format.alertStatus(alert.status))),
 				(NEXT[alert.status] || []).map(function (status) {
-					return button(format.alertStatus(status) + "으로 변경").on("click", function () { setStatus(alert, status); });
+					return button(format.alertStatus(status) + "으로 변경").prop("disabled", changing).on("click", function () { setStatus(alert, status); });
 				})));
 	}
+
+	const CHANGING = "상태를 바꾸는 중…";
 
 	// 바꾸는 요청은 상세를 닫아도 취소하지 않는다. 이미 반영됐을 수 있기 때문이다.
 	function setStatus(alert, status) {
 		const { signal } = reading;
 		$state.find(".error-box").remove();
 		$state.find("button").prop("disabled", true);
-		$("#alert-notice").text("상태를 바꾸는 중…").trigger("focus");
+		$("#alert-notice").text(CHANGING).trigger("focus");
+		sending.add("status" + alert.id);
 		api.request("PATCH", "/alerts/" + alert.id + "/status", { body: { status: status } }).then(function (changed) {
+			sending.delete("status" + alert.id);
 			MiniSIEM.refresh();
-			if (signal.aborted) return void rowOf(alert.id).find(".alert-status").text(format.alertStatus(changed.status));
+			rowOf(alert.id).find(".alert-status").text(format.alertStatus(changed.status));
+			if (detailId !== alert.id) return;
+			if (signal.aborted) return openDetail(alert.id, "상태를 바꿨습니다."); // 그사이 다시 읽은 것은 바꾸기 전의 값일 수 있다.
 			drawState(changed, "상태를 바꿨습니다.");
 			focusUnlessTyping($("#alert-notice"));
 		}, function (error) {
+			sending.delete("status" + alert.id);
 			if (error.status === 409) MiniSIEM.refresh();
 			const failed = format.errorBox({ ...error, title: (error.unsure ? "상태가 바뀌었는지 알 수 없음: " : "상태를 바꾸지 못함: ") + format.clip(alert.title) });
-			if (signal.aborted) return MiniSIEM.report(failed); // 상세를 닫은 뒤다.
+			if (detailId !== alert.id) return MiniSIEM.report(failed); // 상세를 닫은 뒤다.
 			if (error.status === 409) {
 				openDetail(alert.id, "상태를 바꾸지 않았습니다. 다른 곳에서 먼저 바뀌어 지금 상태를 다시 읽었습니다.");
 				return;
 			}
-			drawState(alert, "");
 			const $box = failed.attr("role", "alert");
 			$box.append(button("Alert 다시 읽기").on("click", function () { openDetail(alert.id); }));
+			if (signal.aborted) return openDetail(alert.id, "", $box);
+			drawState(alert, "");
 			$state.append($box);
 			focusUnlessTyping($box.children("button"));
 		});
@@ -401,9 +419,34 @@
 		current = alert;
 		drawAssignee(alert.assignee);
 		$drawer.find(".alert-work").prop("hidden", false);
+		$drawer.find(".alert-unread").remove(); // 이번에는 읽었다.
 		$("#alert-notes").empty();
 		drawNotes(alert.notes);
 		drawSending();
+	}
+
+	// 상태의 안내와 근거는 두고 담당자와 메모만 다시 읽는다. 읽는 동안 저장이 끝나면 한 번 더 읽는다.
+	function readWork(id) {
+		const { signal } = reading, before = current;
+		current = null;
+		behind = false;
+		drawSending();
+		api.request("GET", "/alerts/" + id, { signal: signal }).then(function (alert) {
+			if (signal.aborted) return;
+			drawWork(alert);
+			if (behind) readWork(id);
+		}, function (error) {
+			if (signal.aborted) return;
+			current = before;
+			behind = true;
+			drawSending();
+			$drawer.find(".alert-unread").remove();
+			$("#alert-note-error").append(format.errorBox({ ...error, title: "저장했지만 담당자와 메모를 다시 읽지 못함" }, function () {
+				$(this).parent().remove();
+				focusUnlessTyping($("#alert-note-status"));
+				if (current) readWork(id); // 아니면 이미 읽는 중이다.
+			}).addClass("alert-unread"));
+		});
 	}
 
 	function drawAssignee(name) {
@@ -450,7 +493,9 @@
 		$("#alert-" + kind + "-status").text(work.saved);
 		if (kind === "note" && $("#alert-note").val() === value) $("#alert-note").val("");
 		if (kind === "assignee" && $("#alert-assignee").val() === value) assigned = value;
-		if (signal.aborted) return openDetail(alert.id); // 그사이 다시 읽은 것에는 이 변경이 없을 수 있다.
+		// 그사이 다시 읽었거나 읽는 중이면 그 값에는 이 변경이 없을 수 있다.
+		if (!current) return void (behind = true);
+		if (signal.aborted || behind) return readWork(alert.id);
 		if (kind === "note") drawNotes([saved]);
 		else drawAssignee(saved.assignee);
 	}

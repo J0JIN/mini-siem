@@ -270,6 +270,18 @@ for (const [device, viewport] of Object.entries({ desktop: { width: 1280, height
 		await expect(note).toHaveValue("");
 		await expect(note).toBeInViewport();
 
+		// 글을 끌어 고르다 패널 바깥에서 놓아도 닫히지 않는다. 좁은 화면에는 바깥이 없다.
+		if (device === "desktop") {
+			await input.fill("고치던 이름");
+			const box = await input.boundingBox();
+			await page.mouse.move(box.x + 60, box.y + box.height / 2);
+			await page.mouse.down();
+			await page.mouse.move(100, box.y + box.height / 2, { steps: 5 });
+			await page.mouse.up();
+			await expect(drawer(page)).toBeVisible();
+			await expect(input).toHaveValue("고치던 이름");
+		}
+
 		// 쓰는 중에 상태를 바꾸고, 다른 사람이 메모를 쓰고, 규칙이 다시 탐지한다.
 		await note.fill("쓰던 메모");
 		await drawer(page).getByRole("button", { name: "닫힘으로 변경" }).click();
@@ -288,7 +300,9 @@ for (const [device, viewport] of Object.entries({ desktop: { width: 1280, height
 		expect(await page.locator("#alert-notes p").evaluateAll((all) => all.map((el) => el.innerText))).toEqual([body, "다른 사람", "쓰던 메모"]);
 		await expectNoSideScroll(page);
 
-		await drawer(page).getByRole("button", { name: "닫기", exact: true }).click();
+		if (device === "desktop") await page.mouse.click(100, 400); // 바깥을 누르면 닫힌다.
+		else await drawer(page).getByRole("button", { name: "닫기", exact: true }).click();
+		await expect(drawer(page)).toBeHidden();
 		await expect(page.locator("#alerts-list li")).toContainText("담당자 " + assignee);
 		await expectNoSideScroll(page);
 		await page.reload();

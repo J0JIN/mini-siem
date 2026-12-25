@@ -270,7 +270,7 @@ QUnit.module("alerts.js", function (hooks) {
 
 	QUnit.test.each("상세를 닫자마자 다른 Alert를 열면 그 상세가 남는다", {
 		"닫기 버튼": function () { $("#alert-close").trigger("click"); },
-		"바깥": function () { $("#alert-drawer").trigger("click"); },
+		"바깥": function () { $("#alert-drawer").trigger("mousedown").trigger("click"); },
 		"Escape": function () { drawer().requestClose(); }, // 브라우저가 하는 것과 같이 cancel을 거쳐 닫는다.
 	}, async function (assert, dismiss) {
 		await (await start("#/alerts?id=a1")).reply(200, { items: [alert(1), alert(2)], next_cursor: null });
@@ -619,7 +619,8 @@ QUnit.module("alerts.js", function (hooks) {
 		assert.true(button("메모 저장").prop("disabled"));
 		assert.equal(message("note"), "메모를 저장하는 중…");
 		await saving.reply(201, { body: "메모", created_at: AT });
-		await reread({ notes: [{ body: "메모", created_at: AT }] });
+		// 담당자와 메모만 다시 그린다. 규칙과 상태는 다시 읽지 않는다.
+		await take("GET /api/v1/alerts/a1").reply(200, detail({ notes: [{ body: "메모", created_at: AT }] }));
 		assert.deepEqual(notes(), ["메모"], "한 번만 보인다");
 		assert.equal($("#alert-note").val(), "");
 		assert.false(button("메모 저장").prop("disabled"));
@@ -631,6 +632,139 @@ QUnit.module("alerts.js", function (hooks) {
 		await reread();
 		assert.true(problem("note").includes("저장됐는지 알 수 없음"), "다시 읽는 중에 온 실패도 그 자리에 남는다");
 		type("note", "");
+	});
+
+	// ---- 저장과 상태 변경이 겹칠 때 ----
+
+	const NOTE = { body: "메모", created_at: AT };
+	const CONFLICT = { code: "invalid_transition", message: "m", details: {}, request_id: "r" };
+
+	async function reopen(fields) {
+		await visit("#/alerts");
+		await visit("#/alerts?id=a1");
+		await reread(fields);
+	}
+
+	function change(name) {
+		button(name + "으로 변경").trigger("click");
+		return take("PATCH /api/v1/alerts/a1/status");
+	}
+
+	// 끝난 저장이나 상태 변경 때문에 보낸 읽기에 서버의 지금 값으로 답한다.
+	async function answer(fields) {
+		while (network.count()) {
+			const request = network.take();
+			if (request.aborted) continue;
+			if (request.name === "GET /api/v1/alerts/a1") await request.reply(200, detail(fields));
+			else if (request.name.startsWith("GET /api/v1/rules/")) await request.reply(200, rule());
+			else await request.reply(503, {});
+		}
+	}
+
+	QUnit.test("메모를 저장하는 중에 상태 변경이 409로 끝나도 그 안내가 남는다", async function (assert) {
+		await openDetail();
+		const saving = send("note", "메모");
+		await change("닫힘").reply(409, CONFLICT);
+		await answer({ status: "investigating" });
+		await saving.reply(201, NOTE);
+		await answer({ status: "investigating", notes: [NOTE] });
+		assert.true($("#alert-notice").text().startsWith("상태를 바꾸지 않았습니다."), $("#alert-notice").text());
+		assert.equal($("#alert-state b").text(), "조사 중");
+		assert.deepEqual(notes(), ["메모"]);
+	});
+
+	QUnit.test("409 뒤에 다시 읽는 중에 저장이 끝나도 메모가 빠지지 않는다", async function (assert) {
+		await openDetail();
+		const saving = send("note", "메모");
+		await change("닫힘").reply(409, CONFLICT);
+		await takeSummary();
+		const old = take("GET /api/v1/alerts/a1");
+		await saving.reply(201, NOTE);
+		await old.reply(200, detail({ status: "closed" })); // 저장되기 전의 값이다.
+		await answer({ status: "closed", notes: [NOTE] });
+		assert.deepEqual(notes(), ["메모"]);
+		assert.true($("#alert-notice").text().startsWith("상태를 바꾸지 않았습니다."));
+	});
+
+	QUnit.test.each("닫았다 다시 열고 상태를 바꾸는 중에 앞의 저장이 끝나도 상태 변경의 결과가 상세에 보인다", {
+		"성공": [200, alert(1, { status: "investigating" }), "조사 중"],
+		"실패": [503, DOWN, "열림"],
+	}, async function (assert, [code, body, want]) {
+		await openDetail();
+		const saving = send("note", "메모");
+		await reopen();
+		const changing = change("조사 중");
+		await saving.reply(201, NOTE);
+		await answer({ notes: [NOTE] });
+		await changing.reply(code, body);
+		await answer({ status: code === 200 ? "investigating" : "open", notes: [NOTE] });
+		assert.equal($("#alert-state b").text(), want);
+		assert.deepEqual(notes(), ["메모"]);
+		assert.equal($("#app-reports").children().length, 0);
+		if (code === 200) assert.equal($("#alert-notice").text(), "상태를 바꿨습니다.");
+		else assert.true($("#alert-state .error-box").text().startsWith("상태가 바뀌었는지 알 수 없음"));
+		$("#app-reports").empty();
+	});
+
+	QUnit.test.each("상태를 바꾸는 중에 Alert를 다시 읽어도 결과가 상세에 보인다", {
+		"성공, 다 읽은 뒤": [200, false], "성공, 읽는 중": [200, true],
+		"실패, 다 읽은 뒤": [503, false], "실패, 읽는 중": [503, true],
+	}, async function (assert, [code, during]) {
+		await openDetail();
+		await send("note", "메모").reply(0);
+		const changing = change("조사 중");
+		button("Alert 다시 읽기").trigger("click");
+		if (!during) {
+			await reread();
+			assert.true($("#alert-state .actions button").prop("disabled"), "끝나기 전에는 다시 바꾸지 못한다");
+			assert.equal($("#alert-notice").text(), "상태를 바꾸는 중…");
+		}
+		await changing.reply(code, code === 200 ? alert(1, { status: "investigating" }) : DOWN);
+		await answer({ status: code === 200 ? "investigating" : "open" });
+		assert.equal($("#alert-state b").text(), code === 200 ? "조사 중" : "열림");
+		assert.equal($("#app-reports").children().length, 0);
+		if (code === 200) {
+			assert.equal($("#alert-notice").text(), "상태를 바꿨습니다.");
+		} else {
+			assert.true($("#alert-state .error-box").text().startsWith("상태가 바뀌었는지 알 수 없음"));
+			$("#alert-state .error-box button").trigger("click");
+			await answer({ status: "investigating" });
+			assert.equal($("#alert-state b").text(), "조사 중", "안내의 버튼도 동작한다");
+			assert.equal($("#alert-state .error-box").length, 0);
+		}
+		assert.false($("#alert-state .actions button").prop("disabled"));
+		$("#app-reports").empty();
+		type("note", "");
+	});
+
+	QUnit.test("저장한 뒤 다시 읽지 못하면 알리고 다시 시도하게 한다", async function (assert) {
+		await openDetail();
+		const saving = send("note", "메모");
+		await reopen();
+		await saving.reply(201, NOTE);
+		assert.true(button("담당자 저장").prop("disabled"), "읽는 동안에는 보내지 않는다");
+		await take("GET /api/v1/alerts/a1").reply(503, DOWN);
+		assert.equal($("#alert-note-error strong").text(), "저장했지만 담당자와 메모를 다시 읽지 못함");
+		assert.false(button("담당자 저장").prop("disabled"));
+		assert.equal($("#alert-state b").text(), "열림");
+		$("#alert-note-error button").trigger("click");
+		await take("GET /api/v1/alerts/a1").reply(503, DOWN);
+		assert.equal($("#alert-note-error .error-box").length, 1);
+		// 다른 저장이 다시 읽으면 안내도 사라진다.
+		await send("assignee", "이름").reply(200, { assignee: "이름" });
+		await take("GET /api/v1/alerts/a1").reply(200, detail({ assignee: "이름", notes: [NOTE] }));
+		assert.deepEqual(notes(), ["메모"]);
+		assert.equal(problem("note"), "");
+	});
+
+	QUnit.test("입력란에서 누르기 시작해 바깥에서 놓으면 닫지 않는다", async function (assert) {
+		await openDetail();
+		type("assignee", "고치던 이름").trigger("mousedown");
+		$("#alert-drawer").trigger("click"); // 브라우저는 누른 곳과 놓은 곳의 공통 조상에 click을 보낸다.
+		await new Promise(function (resolve) { setTimeout(resolve); });
+		assert.true(drawer().open);
+		assert.equal($("#alert-assignee").val(), "고치던 이름");
+		while (network.count()) await network.take().reply(503, {});
 	});
 
 	QUnit.test("다른 Alert를 열면 앞의 입력과 안내가 섞이지 않는다", async function (assert) {
