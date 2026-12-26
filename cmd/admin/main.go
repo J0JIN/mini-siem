@@ -121,7 +121,13 @@ func audit(args []string, stdout, notes io.Writer, store *metastore.Store) error
 	}
 	flags := flag.NewFlagSet("audit", flag.ContinueOnError)
 	flags.SetOutput(io.Discard) // 잘못 넣은 인자를 그대로 보여 주지 않는다.
-	flags.StringVar(&filter.Actor, "user", "", "")
+	flags.Func("user", "", func(value string) error {
+		if value == "" { // 셸 변수가 비었을 때 모든 사람의 기록을 거른 것처럼 보이지 않는다.
+			return errUsage
+		}
+		filter.Actor = value
+		return nil
+	})
 	flags.Func("from", "", at(&filter.From))
 	flags.Func("to", "", at(&filter.To))
 	flags.IntVar(&filter.Limit, "limit", 100, "")

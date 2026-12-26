@@ -134,6 +134,7 @@ func TestAdmin(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"-from", "secret-value"}, {"-limit", "0"}, {"-limit", "1001"}, {"-secret-value"}, {"secret-value"}, {"-h"},
+		{"-user", ""}, {"-user="}, // 셸 변수가 비었을 때 모든 사람의 기록을 보이지 않는다.
 	} {
 		if _, err := try("", append([]string{"audit"}, args...)...); !errors.Is(err, errUsage) {
 			t.Errorf("%v: %v", args, err)
