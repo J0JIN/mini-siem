@@ -54,6 +54,11 @@
 
 	function alertStatus(status) { return ALERT_STATUSES[status] || String(status); }
 
+	// 목록에 쓰는 Alert의 상태. 모양은 class로 고른다. $el을 주면 새로 만들지 않고 그 요소를 고친다.
+	function alertState(status, $el) {
+		return ($el || $("<span>")).attr("class", "alert-status status-" + status).text(alertStatus(status));
+	}
+
 	// 필드의 값을 보여 준다. 값이 없는 이벤트는 IP면 null, 나머지는 빈 문자열이다.
 	function valueText(field, value) {
 		if (value === null || value === "") return $("<i>").text("(값 없음)");
@@ -291,7 +296,7 @@
 	}
 
 	MiniSIEM.format = {
-		time, utcOffset, range, readAt, count, clip, duration, interval, severity, alertStatus, valueText, errorBox, link, histogram,
+		time, utcOffset, range, readAt, count, clip, duration, interval, severity, alertStatus, alertState, valueText, errorBox, link, histogram,
 		prettyJSON, jsonMembers, jsonItems, csvRow, condition, splitQuery, addCondition, markQuery, hashedGroup, groupQuery,
 	};
 })();

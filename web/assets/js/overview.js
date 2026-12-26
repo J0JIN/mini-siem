@@ -195,7 +195,7 @@
 				$("<span>").addClass("recent-time").text(format.range(new Date(alert.created_at).setMilliseconds(0))),
 				format.severity(alert.severity),
 				$("<a>").attr("href", format.link("alerts", { id: alert.id })).text(format.clip(alert.title)),
-				$("<span>").text(format.alertStatus(alert.status)),
+				format.alertState(alert.status),
 				$("<span>").addClass("number").text("이벤트 " + format.count(alert.event_count) + "건"));
 		}));
 		$alerts.find(".empty").prop("hidden", data.recent.length > 0);

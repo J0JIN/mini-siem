@@ -396,6 +396,8 @@ QUnit.module("alerts.js", function (hooks) {
 		await takeSummary();
 		assert.equal($("#alert-state b").text(), "조사 중");
 		assert.deepEqual(texts($("#alerts-list .alert-status")), ["조사 중", "열림"]);
+		assert.deepEqual($("#alerts-list .alert-status").map(function () { return this.className; }).get(),
+			["alert-status status-investigating", "alert-status status-open"], "모양을 고르는 class도 바뀐다");
 		assert.equal(document.activeElement, $("#alert-notice")[0]);
 		assert.equal($(".evidence li").length, 2, "근거는 그대로다");
 	});
@@ -410,6 +412,7 @@ QUnit.module("alerts.js", function (hooks) {
 		assert.equal($("#alert-state b").text(), "닫힘");
 		assert.true($("#alert-notice").text().startsWith("상태를 바꾸지 않았습니다."));
 		assert.equal($("#alerts-list .alert-status").first().text(), "닫힘");
+		assert.equal($("#alerts-list .alert-status")[0].className, "alert-status status-closed");
 	});
 
 	QUnit.test("반영됐는지 모르는 실패는 다시 읽게 한다", async function (assert) {

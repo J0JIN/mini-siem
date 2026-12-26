@@ -223,11 +223,45 @@ test("OR가 있는 검색에서 값과 묶음을 눌러도 조건이 식 전체�
 	await expect(page.locator("#search-error mark")).toHaveText("O");
 });
 
+test("상태 문구가 길어 머리글이 여러 줄이 돼도 고정된 머리글이 focus를 가리지 않는다", async ({ page }) => {
+	await page.setViewportSize({ width: 800, height: 600 });
+	await openSearch(page, `source=${source}`);
+	await expect(page.locator("#ingest-status")).toHaveText(/^정상/);
+	// 읽던 값이 있을 때 연결이 끊기면 "갱신 못 함 · …"이 붙어 머리글이 길어진다.
+	await page.route(/\/api\/v1\/(dashboard\/summary|health)/, (route) => route.abort());
+	await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+	await expect(page.locator("#ingest-status")).toHaveText(/^갱신 못 함/);
+	await expect(page.locator("#health-status")).toHaveText("API 응답 없음");
+	const header = () => page.evaluate(() => document.querySelector(".app-header").getBoundingClientRect().bottom);
+	expect(await header(), "머리글이 두 줄보다 길어야 이 검사에 뜻이 있다").toBeGreaterThan(72);
+
+	// 화면보다 긴 목록의 끝에서 거슬러 올라간다.
+	await page.evaluate(() => {
+		scrollTo(0, document.documentElement.scrollHeight);
+		Array.from(document.querySelectorAll("#app-root button:not(:disabled)")).at(-1).focus();
+	});
+	expect(await page.evaluate(() => scrollY > 0 && document.querySelector(".app-header").getBoundingClientRect().top), "머리글이 고정돼 있다").toBe(0);
+	let moved = 0;
+	for (; moved < 400; moved++) {
+		await page.keyboard.press("Shift+Tab");
+		const top = await page.evaluate(() => document.activeElement.closest("#app-root") && document.activeElement.getBoundingClientRect().top);
+		if (top === null) break;
+		expect(top, "고정된 머리글이 focus를 가리지 않는다").toBeGreaterThanOrEqual(await header());
+	}
+	expect(moved).toBeGreaterThan(100);
+});
+
 test("키보드만으로 검색, 상세, 히스토그램, 페이지 이동을 한다", async ({ page }) => {
 	const tabTo = async (locator) => {
 		for (let i = 0; i < 200; i++) {
 			await page.keyboard.press("Tab");
-			if (await locator.evaluate((el) => el === document.activeElement)) return;
+			if (!await locator.evaluate((el) => el === document.activeElement)) continue;
+			expect(await page.evaluate(() => {
+				const el = document.activeElement;
+				return !el.closest("#app-root") || !!el.closest("dialog") ||
+					el.getBoundingClientRect().top >= document.querySelector(".app-header").getBoundingClientRect().bottom;
+			}), "고정된 머리글이 focus를 가리지 않는다").toBe(true);
+			return;
 		}
 		throw new Error("Tab으로 닿지 않음: " + locator);
 	};

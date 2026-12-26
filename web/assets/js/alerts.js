@@ -295,7 +295,7 @@
 			format.severity(alert.severity),
 			$("<a>").attr({ href: "#/alerts?" + new URLSearchParams([...new URLSearchParams(filter.key), ["id", alert.id]]), "aria-haspopup": "dialog" })
 				.text(format.clip(alert.title)),
-			$("<span>").addClass("alert-status").text(format.alertStatus(alert.status)),
+			format.alertState(alert.status),
 			$("<span>").addClass("number").text("이벤트 " + format.count(alert.event_count) + "건"),
 			$("<span>").addClass("alert-assignee").text(assigneeText(alert.assignee)));
 	}
@@ -358,7 +358,7 @@
 
 	function drawState(alert, notice) {
 		const changing = sending.has("status" + alert.id); // 바꾸는 중에 다시 읽었다.
-		rowOf(alert.id).find(".alert-status").text(format.alertStatus(alert.status));
+		format.alertState(alert.status, rowOf(alert.id).find(".alert-status"));
 		$state.empty().append(
 			$("<p>").attr({ id: "alert-notice", role: "status", tabindex: -1 }).addClass("notice").text(changing ? CHANGING : notice || ""),
 			$("<div>").addClass("actions").append(
@@ -380,7 +380,7 @@
 		api.request("PATCH", "/alerts/" + alert.id + "/status", { body: { status: status } }).then(function (changed) {
 			sending.delete("status" + alert.id);
 			MiniSIEM.refresh();
-			rowOf(alert.id).find(".alert-status").text(format.alertStatus(changed.status));
+			format.alertState(changed.status, rowOf(alert.id).find(".alert-status"));
 			if (detailId !== alert.id) return;
 			if (signal.aborted) return openDetail(alert.id, "상태를 바꿨습니다."); // 그사이 다시 읽은 것은 바꾸기 전의 값일 수 있다.
 			drawState(changed, "상태를 바꿨습니다.");
