@@ -316,7 +316,7 @@ func TestECSDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := eventstore.New(conn)
-	handler := api.New(slog.New(slog.DiscardHandler), nil, nil, store, store, nil)
+	handler := api.New(slog.New(slog.DiscardHandler), nil, nil, store, store, testToken{})
 	var first sync.Once
 	process := make(chan *os.Process, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -390,6 +390,7 @@ func TestECSDatabase(t *testing.T) {
 		body, _ := json.Marshal(map[string]any{"query": query, "from": at.Add(-time.Hour).UTC(), "to": time.Now().Add(time.Hour).UTC()})
 		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/events/search", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(&http.Cookie{Name: "minisiem_session", Value: "any"})
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		var res struct {

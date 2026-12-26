@@ -31,7 +31,7 @@ func getDashboard(handler http.Handler, query string) *httptest.ResponseRecorder
 const dashboardQuery = "from=" + testFrom + "&to=" + testTo
 
 func TestDashboardRequests(t *testing.T) {
-	handler := New(slog.New(slog.DiscardHandler), nil, nil, nil, searchFunc(func(context.Context) error { return nil }), okRules())
+	handler := newHandler(slog.New(slog.DiscardHandler), nil, nil, nil, searchFunc(func(context.Context) error { return nil }), okRules())
 	used := func(from, to string) string { return `{"from":"` + from + `","to":"` + to + `","events":{"total":7,` }
 	for _, tt := range []struct {
 		name, query string
@@ -71,7 +71,7 @@ func TestDashboardRequests(t *testing.T) {
 // PostgreSQL이 멈춰 있어도 정한 시간에 끝나고, 그동안 검색 자리를 차지하지 않는다.
 func TestDashboardAlertStoreHangs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		handler := New(slog.New(slog.DiscardHandler), nil, nil, nil, searchFunc(func(context.Context) error { return nil }),
+		handler := newHandler(slog.New(slog.DiscardHandler), nil, nil, nil, searchFunc(func(context.Context) error { return nil }),
 			stubRules{func(ctx context.Context, _ string) error { <-ctx.Done(); return ctx.Err() }, nil})
 		var wg sync.WaitGroup
 		for range maxResponding {
@@ -98,7 +98,7 @@ func TestDashboardLimits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
 		var logs bytes.Buffer
-		handler := New(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, nil, searchFunc(func(context.Context) error { <-release; return nil }),
+		handler := newHandler(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, nil, searchFunc(func(context.Context) error { <-release; return nil }),
 			stubRules{func(_ context.Context, name string) error {
 				if name == "count alerts" {
 					time.Sleep(ruleStoreTimeout - time.Millisecond)
@@ -170,7 +170,7 @@ func TestDashboardErrors(t *testing.T) {
 		{errors.New("connect"), "search_failed"},
 	} {
 		var logs bytes.Buffer
-		handler := New(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, nil,
+		handler := newHandler(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, nil,
 			searchFunc(func(context.Context) error { return fmt.Errorf("read dashboard: %w", tt.err) }), okRules())
 		for range maxResponding + 1 { // 실패해도 자리를 돌려준다.
 			if rec := getDashboard(handler, dashboardQuery); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"events":{"error":{"code":"`+tt.code+`"`) {
@@ -184,7 +184,7 @@ func TestDashboardErrors(t *testing.T) {
 
 	// Alert의 두 쿼리 중 하나만 실패해도 일부를 성공처럼 주지 않는다.
 	for _, name := range []string{"count alerts", "list alerts"} {
-		handler := New(slog.New(slog.DiscardHandler), nil, nil, nil, searchFunc(func(context.Context) error { return nil }),
+		handler := newHandler(slog.New(slog.DiscardHandler), nil, nil, nil, searchFunc(func(context.Context) error { return nil }),
 			stubRules{func(_ context.Context, called string) error {
 				if called == name {
 					return errors.New("connect")
@@ -208,7 +208,7 @@ func TestDashboardErrors(t *testing.T) {
 				return ctx.Err()
 			}
 		}
-		handler := New(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, nil, searchFunc(read("events")),
+		handler := newHandler(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, nil, searchFunc(read("events")),
 			stubRules{func(ctx context.Context, _ string) error { return read("alerts")(ctx) }, nil})
 		req := httptest.NewRequest("GET", "/api/v1/dashboard/summary?"+dashboardQuery, nil).WithContext(ctx)
 		if rec := do(handler, req); rec.Code != statusClientClosed || strings.Contains(logs.String(), "failed") {

@@ -69,6 +69,9 @@ func parseFlags(args []string, output io.Writer) (c *collector, fromEnd bool, er
 	if c.url, err = bulk.URL(*base); err != nil {
 		return nil, false, err
 	}
+	if c.token, err = bulk.Token(); err != nil {
+		return nil, false, err
+	}
 	c.client = bulk.NewClient(1)
 
 	if c.path, err = filepath.Abs(c.path); err != nil {

@@ -14,7 +14,7 @@ function events(count, fields) {
 
 async function send(request, list) {
 	const res = await request.post("/api/v1/events/bulk", {
-		headers: { "Content-Type": "application/x-ndjson" }, data: list.map((e) => JSON.stringify(e)).join("\n"),
+		headers: { "Content-Type": "application/x-ndjson", Authorization: "Bearer " + process.env.MINISIEM_INGEST_TOKEN }, data: list.map((e) => JSON.stringify(e)).join("\n"),
 	});
 	expect(await res.json()).toMatchObject({ accepted: list.length, rejected: 0 });
 }

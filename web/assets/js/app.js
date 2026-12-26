@@ -157,6 +157,7 @@
 	};
 
 	function route() {
+		if (MiniSIEM.login.asking()) return; // 화면이 여는 dialog가 로그인을 덮는다. 로그인하면 그때의 주소로 다시 부른다.
 		const [, name, query] = location.hash.match(/^#\/(\w+)(?:\?(.*))?$/s) || [];
 		const $links = $("#app-nav a");
 		const $link = $links.filter(function () { return this.hash === "#/" + name; });
@@ -192,12 +193,15 @@
 
 	$(function () {
 		checkHealth();
-		$(window).on("hashchange", route);
-		$(document).on("visibilitychange", function () {
-			pollHealth();
-			refresh();
-		});
+		$(document).on("visibilitychange", pollHealth);
 		setInterval(pollHealth, REFRESH_MS); // 요약의 주기는 화면을 옮길 때마다 다시 재므로 따로 둔다.
-		route();
+		let entered = false;
+		MiniSIEM.login.start(function () {
+			route();
+			if (entered) return reload(); // 다시 로그인했다. 상단도 바로 고친다.
+			entered = true;
+			$(window).on("hashchange", route);
+			$(document).on("visibilitychange", refresh);
+		});
 	});
 })();

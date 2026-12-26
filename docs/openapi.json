@@ -3,15 +3,16 @@
   "info": {
     "title": "MiniSIEM API",
     "version": "0.1.0",
-    "description": "인증, TLS, 권한 구분이 없는 로컬 전용 API다. 외부에 공개하지 않는다.\n\n`GET`인 경로는 모두 `HEAD`도 받으며 본문만 없다. 문서에 없는 메서드는 405(`MethodNotAllowed`)다. 요청에 `X-Request-ID`(128바이트까지)를 붙이면 그 값이, 없으면 새 값이 응답의 `X-Request-ID` 헤더와 오류의 `request_id`에 들어간다."
+    "description": "TLS와 권한 구분이 없는 로컬 전용 API다. 외부에 공개하지 않는다. 상태, 지표, 로그인을 뺀 경로는 로그인해서 받은 쿠키가 필요하고, 수집은 쿠키 대신 수집 토큰이 필요하다.\n\n`GET`인 경로는 모두 `HEAD`도 받으며 본문만 없다. 문서에 없는 메서드는 405(`MethodNotAllowed`)다. 요청에 `X-Request-ID`(128바이트까지)를 붙이면 그 값이, 없으면 새 값이 응답의 `X-Request-ID` 헤더와 오류의 `request_id`에 들어간다."
   },
   "servers": [{"url": "http://127.0.0.1:8080"}],
-  "security": [],
-  "tags": [{"name": "이벤트"}, {"name": "저장된 검색"}, {"name": "탐지 규칙"}, {"name": "Alert"}, {"name": "대시보드"}, {"name": "운영"}],
+  "security": [{"session": []}],
+  "tags": [{"name": "로그인"}, {"name": "이벤트"}, {"name": "저장된 검색"}, {"name": "탐지 규칙"}, {"name": "Alert"}, {"name": "대시보드"}, {"name": "운영"}],
   "paths": {
     "/api/v1/health": {
       "get": {
         "operationId": "getHealth",
+        "security": [],
         "tags": ["운영"],
         "summary": "프로세스와 DB의 상태",
         "responses": {
@@ -45,14 +46,78 @@
     "/metrics": {
       "get": {
         "operationId": "getMetrics",
+        "security": [],
         "tags": ["운영"],
         "summary": "Prometheus 지표",
         "responses": {"200": {"description": "텍스트 형식 0.0.4", "content": {"text/plain": {"schema": {"type": "string"}}}}}
       }
     },
+    "/api/v1/login": {
+      "post": {
+        "operationId": "login",
+        "security": [],
+        "tags": ["로그인"],
+        "summary": "세션 쿠키 받기",
+        "description": "없는 아이디와 틀린 비밀번호를 구분하지 않는다. 쿠키는 12시간 뒤에 끝난다.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/Login"},
+              "examples": {"login": {"value": {"username": "analyst", "password": "example password 1"}}}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "로그인했다.",
+            "headers": {"Set-Cookie": {"description": "`minisiem_session`", "schema": {"type": "string"}}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/User"}}}
+          },
+          "400": {"description": "요청을 고친다.", "content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["incomplete_body", "invalid_request"]}}}]}}}},
+          "401": {"description": "아이디 또는 비밀번호가 맞지 않거나 끈 계정이다.", "content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["invalid_credentials"]}}}]}}}},
+          "403": {"$ref": "#/components/responses/CrossOrigin"},
+          "408": {"$ref": "#/components/responses/BodyTimeout"},
+          "413": {"$ref": "#/components/responses/BodyTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "429": {
+            "description": "여러 번 틀렸거나 처리 중인 로그인이 많다. `Retry-After` 뒤에 보낸다.",
+            "headers": {"Retry-After": {"$ref": "#/components/headers/RetryAfter"}},
+            "content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["too_many_attempts", "too_many_requests"]}}}]}}}
+          },
+          "503": {"$ref": "#/components/responses/AuthStoreFailed"}
+        }
+      }
+    },
+    "/api/v1/logout": {
+      "post": {
+        "operationId": "logout",
+        "tags": ["로그인"],
+        "summary": "세션 끝내기",
+        "responses": {
+          "204": {"description": "서버의 세션을 지웠다."},
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "403": {"$ref": "#/components/responses/CrossOrigin"},
+          "503": {"$ref": "#/components/responses/AuthStoreFailed"}
+        }
+      }
+    },
+    "/api/v1/me": {
+      "get": {
+        "operationId": "getMe",
+        "tags": ["로그인"],
+        "summary": "지금 로그인한 사용자",
+        "responses": {
+          "200": {"description": "로그인돼 있다.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/User"}}}},
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "503": {"$ref": "#/components/responses/AuthStoreFailed"}
+        }
+      }
+    },
     "/api/v1/events": {
       "post": {
         "operationId": "createEvent",
+        "security": [{"ingestToken": []}],
         "tags": ["이벤트"],
         "summary": "이벤트 한 건 수집",
         "description": "본문은 256KiB까지다. 예시의 `timestamp`는 최근 시각으로 바꿔 보낸다. 30일보다 오래되면 400이다.",
@@ -116,6 +181,7 @@
               }
             }
           },
+          "401": {"$ref": "#/components/responses/InvalidToken"},
           "408": {"$ref": "#/components/responses/BodyTimeout"},
           "413": {"$ref": "#/components/responses/BodyTooLarge"},
           "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
@@ -143,7 +209,7 @@
                     {"$ref": "#/components/schemas/Error"},
                     {
                       "properties": {
-                        "code": {"enum": ["storage_failed", "storage_timeout"]},
+                        "code": {"enum": ["auth_store_failed", "storage_failed", "storage_timeout"]},
                         "details": {"$ref": "#/components/schemas/StoreFailure"}
                       }
                     }
@@ -158,6 +224,7 @@
     "/api/v1/events/bulk": {
       "post": {
         "operationId": "createEvents",
+        "security": [{"ingestToken": []}],
         "tags": ["이벤트"],
         "summary": "이벤트 일괄 수집",
         "description": "10,000건, 본문 16MiB, 이벤트마다 256KiB까지다. 본문의 첫 글자가 `[`면 배열, 아니면 NDJSON으로 읽는다. 예시의 `timestamp`는 최근 시각으로 바꿔 보낸다. 30일보다 오래된 이벤트는 거부한다.",
@@ -244,6 +311,7 @@
               }
             }
           },
+          "401": {"$ref": "#/components/responses/InvalidToken"},
           "408": {"$ref": "#/components/responses/BodyTimeout"},
           "413": {
             "description": "나눠 보낸다.",
@@ -288,7 +356,7 @@
                     {"$ref": "#/components/schemas/Error"},
                     {
                       "properties": {
-                        "code": {"enum": ["storage_failed", "storage_timeout"]},
+                        "code": {"enum": ["auth_store_failed", "storage_failed", "storage_timeout"]},
                         "details": {"$ref": "#/components/schemas/StoreFailure"}
                       }
                     }
@@ -383,6 +451,8 @@
               }
             }
           },
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "403": {"$ref": "#/components/responses/CrossOrigin"},
           "408": {"$ref": "#/components/responses/BodyTimeout"},
           "413": {"$ref": "#/components/responses/BodyTooLarge"},
           "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
@@ -403,7 +473,7 @@
                 "schema": {
                   "allOf": [
                     {"$ref": "#/components/schemas/Error"},
-                    {"properties": {"code": {"enum": ["search_failed", "search_memory_limit", "search_timeout"]}}}
+                    {"properties": {"code": {"enum": ["auth_store_failed", "search_failed", "search_memory_limit", "search_timeout"]}}}
                   ]
                 }
               }
@@ -461,6 +531,7 @@
               }
             }
           },
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
           "404": {
             "description": "그 id의 이벤트가 없다.",
             "content": {
@@ -478,7 +549,7 @@
                 "schema": {
                   "allOf": [
                     {"$ref": "#/components/schemas/Error"},
-                    {"properties": {"code": {"enum": ["search_failed", "search_memory_limit", "search_timeout"]}}}
+                    {"properties": {"code": {"enum": ["auth_store_failed", "search_failed", "search_memory_limit", "search_timeout"]}}}
                   ]
                 }
               }
@@ -506,11 +577,12 @@
               }
             }
           },
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
           "503": {
             "description": "PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다.",
             "content": {
               "application/json": {
-                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["saved_search_store_failed"]}}}]}
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["auth_store_failed", "saved_search_store_failed"]}}}]}
               }
             }
           }
@@ -575,6 +647,8 @@
               }
             }
           },
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "403": {"$ref": "#/components/responses/CrossOrigin"},
           "408": {"$ref": "#/components/responses/BodyTimeout"},
           "409": {
             "description": "같은 이름이 있거나 이미 100개를 저장했다. 있던 것은 바뀌지 않는다.",
@@ -603,7 +677,7 @@
             "description": "PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다.",
             "content": {
               "application/json": {
-                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["saved_search_store_failed"]}}}]}
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["auth_store_failed", "saved_search_store_failed"]}}}]}
               }
             }
           }
@@ -635,6 +709,8 @@
               }
             }
           },
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "403": {"$ref": "#/components/responses/CrossOrigin"},
           "404": {
             "description": "그 id의 저장된 검색이 없다.",
             "content": {
@@ -647,7 +723,7 @@
             "description": "PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다.",
             "content": {
               "application/json": {
-                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["saved_search_store_failed"]}}}]}
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["auth_store_failed", "saved_search_store_failed"]}}}]}
               }
             }
           }
@@ -672,11 +748,12 @@
               }
             }
           },
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
           "503": {
             "description": "PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다.",
             "content": {
               "application/json": {
-                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["rule_store_failed"]}}}]}
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["auth_store_failed", "rule_store_failed"]}}}]}
               }
             }
           }
@@ -713,6 +790,8 @@
         "responses": {
           "201": {"description": "저장된 규칙", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Rule"}}}},
           "400": {"$ref": "#/components/responses/InvalidRule"},
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "403": {"$ref": "#/components/responses/CrossOrigin"},
           "408": {"$ref": "#/components/responses/BodyTimeout"},
           "413": {"$ref": "#/components/responses/BodyTooLarge"},
           "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
@@ -720,7 +799,7 @@
             "description": "PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다.",
             "content": {
               "application/json": {
-                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["rule_store_failed"]}}}]}
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["auth_store_failed", "rule_store_failed"]}}}]}
               }
             }
           }
@@ -752,6 +831,7 @@
               }
             }
           },
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
           "404": {
             "description": "그 id의 규칙이 없다.",
             "content": {
@@ -764,7 +844,7 @@
             "description": "PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다.",
             "content": {
               "application/json": {
-                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["rule_store_failed"]}}}]}
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["auth_store_failed", "rule_store_failed"]}}}]}
               }
             }
           }
@@ -822,6 +902,8 @@
               }
             }
           },
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "403": {"$ref": "#/components/responses/CrossOrigin"},
           "404": {
             "description": "그 id의 규칙이 없다.",
             "content": {
@@ -837,7 +919,7 @@
             "description": "PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다.",
             "content": {
               "application/json": {
-                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["rule_store_failed"]}}}]}
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["auth_store_failed", "rule_store_failed"]}}}]}
               }
             }
           }
@@ -857,6 +939,8 @@
               }
             }
           },
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "403": {"$ref": "#/components/responses/CrossOrigin"},
           "404": {
             "description": "그 id의 규칙이 없다.",
             "content": {
@@ -869,7 +953,7 @@
             "description": "PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다.",
             "content": {
               "application/json": {
-                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["rule_store_failed"]}}}]}
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["auth_store_failed", "rule_store_failed"]}}}]}
               }
             }
           }
@@ -901,6 +985,8 @@
               }
             }
           },
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "403": {"$ref": "#/components/responses/CrossOrigin"},
           "404": {
             "description": "그 id의 규칙이 없다.",
             "content": {
@@ -927,7 +1013,7 @@
                     {"$ref": "#/components/schemas/Error"},
                     {
                       "properties": {
-                        "code": {"enum": ["evaluation_failed", "evaluation_memory_limit", "evaluation_timeout", "rule_store_failed"]}
+                        "code": {"enum": ["auth_store_failed", "evaluation_failed", "evaluation_memory_limit", "evaluation_timeout", "rule_store_failed"]}
                       }
                     }
                   ]
@@ -964,6 +1050,8 @@
               }
             }
           },
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "403": {"$ref": "#/components/responses/CrossOrigin"},
           "404": {
             "description": "그 id의 규칙이 없다.",
             "content": {
@@ -1000,7 +1088,7 @@
                     {"$ref": "#/components/schemas/Error"},
                     {
                       "properties": {
-                        "code": {"enum": ["evaluation_failed", "evaluation_memory_limit", "evaluation_timeout", "rule_store_failed"]}
+                        "code": {"enum": ["auth_store_failed", "evaluation_failed", "evaluation_memory_limit", "evaluation_timeout", "rule_store_failed"]}
                       }
                     }
                   ]
@@ -1093,11 +1181,12 @@
               }
             }
           },
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
           "503": {
             "description": "PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다.",
             "content": {
               "application/json": {
-                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["alert_store_failed"]}}}]}
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["alert_store_failed", "auth_store_failed"]}}}]}
               }
             }
           }
@@ -1132,6 +1221,7 @@
               }
             }
           },
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
           "404": {
             "description": "그 id의 Alert가 없다.",
             "content": {
@@ -1144,7 +1234,7 @@
             "description": "PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다.",
             "content": {
               "application/json": {
-                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["alert_store_failed"]}}}]}
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["alert_store_failed", "auth_store_failed"]}}}]}
               }
             }
           }
@@ -1199,6 +1289,8 @@
               }
             }
           },
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "403": {"$ref": "#/components/responses/CrossOrigin"},
           "404": {
             "description": "그 id의 Alert가 없다.",
             "content": {
@@ -1222,7 +1314,7 @@
             "description": "PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다.",
             "content": {
               "application/json": {
-                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["alert_store_failed"]}}}]}
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["alert_store_failed", "auth_store_failed"]}}}]}
               }
             }
           }
@@ -1281,6 +1373,8 @@
               }
             }
           },
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "403": {"$ref": "#/components/responses/CrossOrigin"},
           "404": {
             "description": "그 id의 Alert가 없다.",
             "content": {
@@ -1296,7 +1390,7 @@
             "description": "PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다.",
             "content": {
               "application/json": {
-                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["alert_store_failed"]}}}]}
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["alert_store_failed", "auth_store_failed"]}}}]}
               }
             }
           }
@@ -1355,6 +1449,8 @@
               }
             }
           },
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "403": {"$ref": "#/components/responses/CrossOrigin"},
           "404": {
             "description": "그 id의 Alert가 없다.",
             "content": {
@@ -1392,7 +1488,7 @@
             "description": "PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다.",
             "content": {
               "application/json": {
-                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["alert_store_failed"]}}}]}
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["alert_store_failed", "auth_store_failed"]}}}]}
               }
             }
           }
@@ -1450,14 +1546,27 @@
                 }
               }
             }
-          }
+          },
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "503": {"$ref": "#/components/responses/AuthStoreFailed"}
         }
       }
     }
   },
   "components": {
+    "securitySchemes": {
+      "session": {"type": "apiKey", "in": "cookie", "name": "minisiem_session"},
+      "ingestToken": {"type": "http", "scheme": "bearer"}
+    },
     "headers": {"RetryAfter": {"description": "다시 보내기 전에 기다릴 초", "schema": {"type": "integer"}}},
     "responses": {
+      "Unauthenticated": {"description": "로그인하지 않았거나 세션이 끝났다.", "content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["unauthenticated"]}}}]}}}},
+      "InvalidToken": {
+        "description": "수집 토큰이 없거나, 틀렸거나, 끈 것이다. 로그인 쿠키로는 수집할 수 없다. 토큰을 고친 뒤 같은 키와 같은 본문으로 다시 보낸다.",
+        "content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["invalid_token"]}}}]}}}
+      },
+      "CrossOrigin": {"description": "브라우저가 다른 출처의 페이지에서 보낸 요청이다.", "content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["cross_origin"]}}}]}}}},
+      "AuthStoreFailed": {"description": "PostgreSQL이 응답하지 않아 로그인을 확인하지 못했다.", "content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["auth_store_failed"]}}}]}}}},
       "MethodNotAllowed": {
         "description": "그 경로가 받지 않는 메서드다.",
         "content": {
@@ -1551,6 +1660,12 @@
       }
     },
     "schemas": {
+      "Login": {
+        "type": "object",
+        "required": ["username", "password"],
+        "properties": {"username": {"type": "string", "minLength": 1}, "password": {"type": "string", "format": "password", "minLength": 1}}
+      },
+      "User": {"type": "object", "required": ["username"], "properties": {"username": {"type": "string"}}},
       "Error": {
         "type": "object",
         "required": ["code", "message", "details", "request_id"],

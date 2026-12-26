@@ -37,7 +37,7 @@ func (insertFunc) WithoutDuplicates(_ context.Context, events []event.Event) ([]
 func saveAll(_ context.Context, events []event.Event) (int, error) { return len(events), nil }
 
 func newAPI(store EventStore) http.Handler {
-	return New(slog.New(slog.DiscardHandler), nil, nil, store, nil, nil)
+	return newHandler(slog.New(slog.DiscardHandler), nil, nil, store, nil, nil)
 }
 
 func eventJSON(fields string) string {
@@ -369,7 +369,7 @@ func TestIngestUnresponsiveDatabase(t *testing.T) {
 // panic이 나도 프로세스가 살아 있고, 자리가 돌아오며, panic 값이 응답과 로그에 나오지 않아야 한다.
 func TestIngestStorePanic(t *testing.T) {
 	var logs bytes.Buffer
-	handler := New(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, insertFunc(func(context.Context, []event.Event) (int, error) {
+	handler := newHandler(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, insertFunc(func(context.Context, []event.Event) (int, error) {
 		panic("secret-value")
 	}), nil, nil)
 	for range maxStoring + 1 {

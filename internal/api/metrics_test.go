@@ -119,9 +119,15 @@ var up = pingFunc(func(context.Context) error { return nil })
 func TestIngestMetrics(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var insert func(context.Context, []event.Event) (int, error)
-		handler := New(slog.New(slog.DiscardHandler), up, up, insertFunc(func(ctx context.Context, events []event.Event) (int, error) {
+		var tokenErr error
+		handler := withCredentials(New(slog.New(slog.DiscardHandler), up, up, insertFunc(func(ctx context.Context, events []event.Event) (int, error) {
 			return insert(ctx, events)
-		}), nil, okRules())
+		}), nil, stubRules{call: func(_ context.Context, name string) error {
+			if name == "token" {
+				return tokenErr
+			}
+			return nil
+		}}))
 		fail := func(stored int, err error) func(context.Context, []event.Event) (int, error) {
 			return func(context.Context, []event.Event) (int, error) { return stored, err }
 		}
@@ -214,14 +220,24 @@ func TestIngestMetrics(t *testing.T) {
 			t.Errorf("자리 없음: %v", got)
 		}
 		seen["too_many_requests"] = true
+
+		// 토큰 때문에 본문을 읽지 않은 요청
+		for result, err := range map[string]error{"invalid_token": metastore.ErrNotFound, "auth_store_failed": errors.New("connect")} {
+			tokenErr = err
+			got = increased(t, handler, func() { do(handler, newRequest(bulk, jsonType, list(good), "k")) })
+			if want := map[string]float64{`ingest_requests{result="` + result + `"}`: 1}; !maps.Equal(got, want) {
+				t.Errorf("%s: %v", result, got)
+			}
+			seen[result] = true
+		}
 		for _, result := range ingestResults {
 			if !seen[result] {
 				t.Errorf("확인하지 않은 결과: %s", result)
 			}
 		}
 
-		// health에는 저장하지 못한 요청만 센다: DB 오류, 거부, 시간 초과, 두 panic, 마지막의 시간 초과
-		if got := summaryOf(t, handler); got.IngestFailures != 5+maxStoring || got.WindowSeconds != 300 {
+		// health에는 저장하지 못한 요청만 센다: DB 오류, 거부, 시간 초과, 두 panic, 마지막의 시간 초과, 확인하지 못한 토큰
+		if got := summaryOf(t, handler); got.IngestFailures != 6+maxStoring || got.WindowSeconds != 300 {
 			t.Errorf("health = %+v", got)
 		}
 		time.Sleep(recentWindow)
@@ -237,7 +253,7 @@ func TestIngestMetrics(t *testing.T) {
 func TestSearchMetrics(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var read func(context.Context) error
-		handler := New(slog.New(slog.DiscardHandler), up, up, nil, searchFunc(func(ctx context.Context) error { return read(ctx) }), okRules())
+		handler := newHandler(slog.New(slog.DiscardHandler), up, up, nil, searchFunc(func(ctx context.Context) error { return read(ctx) }), okRules())
 		after := func(d time.Duration, err error) func(context.Context) error {
 			return func(context.Context) error { time.Sleep(d); return err }
 		}
@@ -322,7 +338,7 @@ func TestSearchMetrics(t *testing.T) {
 			time.AfterFunc(time.Second, cancel)
 			do(handler, newRequest("events/search", "application/json", strings.NewReader(searchBody(nil))).WithContext(ctx))
 		})
-		broken := New(slog.New(slog.DiscardHandler), up, up, nil, brokenStore{}, okRules())
+		broken := newHandler(slog.New(slog.DiscardHandler), up, up, nil, brokenStore{}, okRules())
 		if got := increased(t, broken, func() { postSearch(broken, searchBody(nil)) }); got[`search_requests{result="internal_error"}`] != 1 {
 			t.Errorf("인코딩 실패: %v", got)
 		}
@@ -384,7 +400,7 @@ func TestRuleMetrics(t *testing.T) {
 		var read func(ctx context.Context) error
 		rules := stubRules{func(ctx context.Context, name string) error { calls.Add(1); return read(ctx) }, nil}
 		var logs bytes.Buffer
-		handler := New(slog.New(slog.NewTextHandler(&logs, nil)), up, up, nil, nil, rules)
+		handler := newHandler(slog.New(slog.NewTextHandler(&logs, nil)), up, up, nil, nil, rules)
 
 		read = func(context.Context) error { return nil }
 		samples := scrape(t, handler)
@@ -483,7 +499,7 @@ func TestRecentCounter(t *testing.T) {
 
 // 함께 온 요청에서도 하나도 빠지지 않는다. CI에서는 race 검사도 한다.
 func TestMetricsConcurrently(t *testing.T) {
-	handler := New(slog.New(slog.DiscardHandler), up, up, insertFunc(saveAll), searchFunc(func(context.Context) error { return nil }), okRules())
+	handler := newHandler(slog.New(slog.DiscardHandler), up, up, insertFunc(saveAll), searchFunc(func(context.Context) error { return nil }), okRules())
 	const workers, rounds = 3, 50 // 자리보다 적게 보내 거부가 없게 한다.
 	var wg sync.WaitGroup
 	for range workers {
@@ -528,7 +544,7 @@ func TestMetricsDatabase(t *testing.T) {
 	if _, err := env.pool.Exec(env.ctx, "DELETE FROM rules"); err != nil {
 		t.Fatal(err)
 	}
-	handler := New(slog.New(slog.NewTextHandler(env.logs, nil)), env.conn, env.pool, env.events, env.events, env.rules)
+	handler := newHandler(slog.New(slog.NewTextHandler(env.logs, nil)), env.conn, env.pool, env.events, env.events, env.rules)
 	env.Handler = handler
 	limits := scrape(t, handler)
 	if limits[`minisiem_db_pool_connections_max{db="clickhouse"}`] != float64(env.conn.Stats().MaxOpenConns) ||
@@ -554,7 +570,7 @@ func TestMetricsDatabase(t *testing.T) {
 	// 성공 하나, 실패 하나
 	id := env.create(t, fields{"name": "secret-value"})
 	call[any](t, env, "POST", "/"+id+"/run", "", 200)
-	broken := New(slog.New(slog.NewTextHandler(env.logs, nil)), env.conn, env.pool, env.events,
+	broken := newHandler(slog.New(slog.NewTextHandler(env.logs, nil)), env.conn, env.pool, env.events,
 		searchFunc(func(context.Context) error { return eventstore.ErrMemoryLimit }), env.rules)
 	if rec := callRules(broken, "POST", "/"+id+"/run", ""); rec.Code != 503 {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
@@ -616,7 +632,7 @@ func TestMetricsDatabasesDown(t *testing.T) {
 	defer pool.Close()
 	var logs bytes.Buffer
 	store := eventstore.New(conn)
-	handler := New(slog.New(slog.NewTextHandler(&logs, nil)), conn, pool, store, store, metastore.New(pool))
+	handler := newHandler(slog.New(slog.NewTextHandler(&logs, nil)), conn, pool, store, store, metastore.New(pool))
 	got := increased(t, handler, func() {
 		do(handler, newRequest("events", "application/json", strings.NewReader(eventJSON(""))))
 		postSearch(handler, searchBody(nil))

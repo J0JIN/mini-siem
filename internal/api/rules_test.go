@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/pbkdf2"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +23,7 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"minisiem/internal/auth"
 	"minisiem/internal/clickhousetest"
 	"minisiem/internal/detection"
 	"minisiem/internal/event"
@@ -124,6 +127,26 @@ func (s stubRules) DeleteSavedSearch(ctx context.Context, _ string) error {
 	return s.call(ctx, "delete search")
 }
 
+// examplePassword는 docs/openapi.json의 로그인 예시와 같다. 반복 횟수가 작아 바로 확인된다.
+var examplePassword = func() auth.Password {
+	hash, _ := pbkdf2.Key(sha256.New, "example password 1", []byte("salt"), 1, sha256.Size)
+	return auth.Password{Salt: []byte("salt"), Iterations: 1, Hash: hash}
+}()
+
+func (s stubRules) UserPassword(ctx context.Context, _ string) (auth.Password, error) {
+	return examplePassword, s.call(ctx, "user password")
+}
+func (s stubRules) CreateSession(ctx context.Context, _ string, _ auth.Password, _, _ []byte, _ time.Duration) error {
+	return s.call(ctx, "create session")
+}
+func (s stubRules) SessionUser(ctx context.Context, _ []byte) (string, error) {
+	return "tester", s.call(ctx, "session")
+}
+func (s stubRules) DeleteSession(ctx context.Context, _ []byte) error {
+	return s.call(ctx, "delete session")
+}
+func (s stubRules) CheckIngestToken(ctx context.Context, _ []byte) error { return s.call(ctx, "token") }
+
 func (s stubRules) CountOpenAlerts(ctx context.Context) ([]metastore.SeverityCount, error) {
 	return nil, s.call(ctx, "count alerts")
 }
@@ -134,7 +157,7 @@ func (s stubRules) RuleStats(ctx context.Context, _ time.Duration) (metastore.Ru
 }
 
 func TestRuleRequests(t *testing.T) {
-	handler := New(slog.New(slog.DiscardHandler), nil, nil, nil, searchFunc(func(context.Context) error { return nil }),
+	handler := newHandler(slog.New(slog.DiscardHandler), nil, nil, nil, searchFunc(func(context.Context) error { return nil }),
 		stubRules{func(context.Context, string) error { return nil }, new([]metastore.Result)})
 	invalid := func(field string) string {
 		return `"code":"invalid_rule","message":"규칙이 올바르지 않습니다.","details":{"errors":[{"field":"` + field
@@ -195,7 +218,7 @@ var ruleCalls = []struct{ method, path, body string }{
 // PostgreSQL이 멈춰 있어도 정한 시간에 끝나고, 그동안 검색 자리를 차지하지 않는다.
 func TestRuleStoreHangs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		handler := New(slog.New(slog.DiscardHandler), nil, nil, insertFunc(saveAll), searchFunc(func(context.Context) error { return nil }),
+		handler := newHandler(slog.New(slog.DiscardHandler), nil, nil, insertFunc(saveAll), searchFunc(func(context.Context) error { return nil }),
 			stubRules{func(ctx context.Context, _ string) error { <-ctx.Done(); return ctx.Err() }, nil})
 		var wg sync.WaitGroup
 		for range maxResponding {
@@ -229,7 +252,7 @@ func TestRunTimeBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
 		var runs []metastore.Result
-		handler := New(slog.New(slog.DiscardHandler), nil, nil, nil, searchFunc(func(context.Context) error { <-release; return nil }),
+		handler := newHandler(slog.New(slog.DiscardHandler), nil, nil, nil, searchFunc(func(context.Context) error { <-release; return nil }),
 			stubRules{func(ctx context.Context, name string) error {
 				if name == "complete" {
 					<-ctx.Done()
@@ -284,7 +307,7 @@ func TestRuleErrorsReleaseSlots(t *testing.T) {
 		"기록 실패":    {"complete", errors.New("connect"), 503, "rule_store_failed"},
 		"claim 실패": {"claim", errors.New("connect"), 503, "rule_store_failed"},
 	} {
-		handler := New(slog.New(slog.DiscardHandler), nil, nil, nil, searchFunc(func(context.Context) error { return nil }),
+		handler := newHandler(slog.New(slog.DiscardHandler), nil, nil, nil, searchFunc(func(context.Context) error { return nil }),
 			stubRules{func(_ context.Context, name string) error {
 				if name == tt.at {
 					return tt.err
@@ -328,7 +351,7 @@ func openRulesAPI(t *testing.T) rulesEnv {
 
 // with는 규칙 평가에 events를 쓰는 API를 만든다.
 func (env rulesEnv) with(events EventSearcher) rulesEnv {
-	env.Handler = New(slog.New(slog.NewTextHandler(env.logs, nil)), nil, nil, env.events, events, env.rules)
+	env.Handler = newHandler(slog.New(slog.NewTextHandler(env.logs, nil)), nil, nil, env.events, events, env.rules)
 	return env
 }
 
@@ -794,7 +817,7 @@ func TestRuleCanceledWhileClaiming(t *testing.T) {
 	id := env.create(t, nil)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	handler := New(slog.New(slog.DiscardHandler), nil, nil, nil, env.events, cancelingRules{env.rules, cancel})
+	handler := newHandler(slog.New(slog.DiscardHandler), nil, nil, nil, env.events, cancelingRules{env.rules, cancel})
 	if rec := do(handler, newRequest("rules/"+id+"/run", "", nil).WithContext(ctx)); rec.Code != statusClientClosed {
 		t.Errorf("%d %s", rec.Code, rec.Body)
 	}
@@ -811,7 +834,7 @@ func TestRulePostgresDown(t *testing.T) {
 	}
 	defer pool.Close()
 	var logs bytes.Buffer
-	handler := New(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, insertFunc(saveAll), searchFunc(func(context.Context) error { return nil }), metastore.New(pool))
+	handler := newHandler(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, insertFunc(saveAll), searchFunc(func(context.Context) error { return nil }), metastore.New(pool))
 	for _, c := range ruleCalls {
 		rec := callRules(handler, c.method, c.path, c.body)
 		if body := rec.Body.String(); rec.Code != 503 || !strings.Contains(body, `"code":"rule_store_failed"`) || strings.Contains(body, "secret") || strings.Contains(body, "127.0.0.1") {

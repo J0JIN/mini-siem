@@ -2,7 +2,7 @@ QUnit.module("search.js", function (hooks) {
 	const HTML = "<img src=x onerror=alert(1)>";
 	const RANGE = { from: "2026-12-24T00:00:00.000Z", to: "2026-12-24T00:02:00.000Z" };
 
-	hooks.beforeEach(function () { localStorage.clear(); });
+	hooks.beforeEach(function () { localStorage.removeItem("minisiem.search"); });
 	hooks.afterEach(async function (assert) {
 		await visit("#/blank");
 		assert.equal(network.count(), 0, "확인하지 않은 요청이 없음");

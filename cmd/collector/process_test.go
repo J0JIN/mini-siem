@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"minisiem/internal/api"
+	"minisiem/internal/bulk"
 	"minisiem/internal/clickhousetest"
 	"minisiem/internal/eventstore"
 	migrations "minisiem/migrations/clickhouse"
@@ -32,6 +33,7 @@ func TestMain(m *testing.M) {
 		main()
 		return
 	}
+	os.Setenv(bulk.TokenEnv, tokenValue) // 자식 프로세스도 이어받는다.
 	os.Exit(m.Run())
 }
 
@@ -43,7 +45,7 @@ func TestCollectorDatabase(t *testing.T) {
 	if _, err := migrations.Migrate(ctx, conn); err != nil {
 		t.Fatal(err)
 	}
-	handler := api.New(slog.New(slog.DiscardHandler), nil, nil, eventstore.New(conn), nil, nil)
+	handler := api.New(slog.New(slog.DiscardHandler), nil, nil, eventstore.New(conn), nil, testToken{})
 
 	var mu sync.Mutex
 	var fault func(w http.ResponseWriter, r *http.Request) // 다음 요청 하나를 대신 처리한다.

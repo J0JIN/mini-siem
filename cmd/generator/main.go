@@ -79,6 +79,9 @@ func parseFlags(args []string, output io.Writer, now time.Time) (sender, error) 
 		return s, errors.New("-end는 24시간 뒤보다 늦을 수 없습니다")
 	}
 
+	if s.token, err = bulk.Token(); err != nil {
+		return s, err
+	}
 	s.url, s.client = target, bulk.NewClient(s.concurrency)
 	return s, nil
 }

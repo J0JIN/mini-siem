@@ -14,11 +14,12 @@ import (
 	"minisiem/web"
 )
 
-// MetaStore는 규칙, Alert, 저장된 검색을 함께 두는 저장소다.
+// MetaStore는 규칙, Alert, 저장된 검색, 계정을 함께 두는 저장소다.
 type MetaStore interface {
 	RuleStore
 	AlertStore
 	SavedSearchStore
+	AuthStore
 	RuleStats(ctx context.Context, window time.Duration) (metastore.RuleStats, error)
 }
 
@@ -35,14 +36,18 @@ func routes(logger *slog.Logger, clickhouse, postgres Pinger, store EventStore, 
 	m.pools = []namedPool{{"clickhouse", clickhouse}, {"postgres", postgres}}
 	m.slots = []namedSlots{{slotStore, ingest.storing}, {slotSearch, search.searching}, {slotResponse, search.responding}}
 	rule, alert, saved := &ruler{logger, meta, search}, &alerter{logger, meta, search}, &saver{logger, meta}
-	return []route{
+	login := newLogin(logger, meta)
+	list := []route{
 		{"/api/v1/health", []string{"GET", "HEAD"}, healthHandler(logger, map[string]Pinger{
 			"clickhouse": clickhouse,
 			"postgres":   postgres,
 		}, m.summary, healthTimeout)},
 		{"/metrics", []string{"GET", "HEAD"}, m.handler},
-		{"/api/v1/events", []string{"POST"}, m.countIngest(ingest.handler(singleRoute))},
-		{"/api/v1/events/bulk", []string{"POST"}, m.countIngest(ingest.handler(bulkRoute))},
+		{"/api/v1/login", []string{"POST"}, login.create},
+		{"/api/v1/logout", []string{"POST"}, login.remove},
+		{"/api/v1/me", []string{"GET", "HEAD"}, login.show},
+		{"/api/v1/events", []string{"POST"}, ingest.handler(singleRoute)},
+		{"/api/v1/events/bulk", []string{"POST"}, ingest.handler(bulkRoute)},
 		{"/api/v1/events/search", []string{"POST"}, countResults(m.searchRequests.addResult, search.search)},
 		{"/api/v1/events/{id}", []string{"GET", "HEAD"}, search.detail},
 		{"/api/v1/saved-searches", []string{"GET", "HEAD", "POST"}, saved.collection},
@@ -58,6 +63,18 @@ func routes(logger *slog.Logger, clickhouse, postgres Pinger, store EventStore, 
 		{"/api/v1/alerts/{id}/notes", []string{"POST"}, alert.addNote},
 		{"/api/v1/dashboard/summary", []string{"GET", "HEAD"}, alert.dashboard},
 	}
+	for i, r := range list {
+		switch r.path {
+		case "/api/v1/health", "/metrics": // 누구나 읽는다.
+		case "/api/v1/login":
+			list[i].handler = sameOrigin(r.handler)
+		case "/api/v1/events", "/api/v1/events/bulk":
+			list[i].handler = m.countIngest(requireToken(logger, meta, r.handler))
+		default: // 위에 적지 않은 경로는 새로 더한 것까지 로그인이 필요하다.
+			list[i].handler = requireSession(logger, meta, r.handler)
+		}
+	}
+	return list
 }
 
 // New는 API 라우터와 미들웨어를 구성한다.
@@ -74,8 +91,11 @@ func New(logger *slog.Logger, clickhouse, postgres Pinger, store EventStore, eve
 			route.handler(w, r)
 		})
 	}
-	// 그 외 경로에는 임베디드 웹 UI를 제공한다.
-	mux.Handle("/", http.FileServerFS(web.Assets))
+	// 그 외 경로에는 임베디드 웹 UI를 제공한다. 화면의 파일은 로그인하지 않아도 받는다.
+	files := http.FileServerFS(web.Assets)
+	mux.Handle("/", files)
+	// routes를 거치지 않고 더한 API도 막힌다. 없는 경로는 로그인한 뒤에만 404다.
+	mux.Handle("/api/v1/", requireSession(logger, meta, files.ServeHTTP))
 
 	var handler http.Handler = mux
 	handler = httpserver.WithPanicLog(logger)(handler)

@@ -22,7 +22,9 @@ import (
 	"time"
 
 	"minisiem/internal/api"
+	"minisiem/internal/auth"
 	"minisiem/internal/event"
+	"minisiem/internal/metastore"
 )
 
 // memoryStore는 eventstore.Store와 같은 기준으로 중복을 뺀다.
@@ -53,6 +55,20 @@ func (m *memoryStore) messages() []string {
 	return out
 }
 
+const tokenValue = "TEST-TOKEN-VALUE"
+
+// testToken은 tokenValue만 쓸 수 있는 토큰 저장소다. 저장한 것을 확인하는 검색에는 로그인을 요구하지 않는다.
+type testToken struct{ api.MetaStore }
+
+func (testToken) CheckIngestToken(_ context.Context, digest []byte) error {
+	if !bytes.Equal(digest, auth.Digest(tokenValue)) {
+		return metastore.ErrNotFound
+	}
+	return nil
+}
+
+func (testToken) SessionUser(context.Context, []byte) (string, error) { return "test", nil }
+
 // fixture는 synctest 안에서 실제 파일과 실제 API 처리기로 collector를 돌린다.
 type fixture struct {
 	t           *testing.T
@@ -75,7 +91,7 @@ type fixture struct {
 func newFixture(t *testing.T) *fixture {
 	f := &fixture{t: t, dir: t.TempDir(), text: textOptions{"application", "test", "", 1}}
 	f.path = filepath.Join(f.dir, "app.log")
-	f.api = api.New(slog.New(slog.DiscardHandler), nil, nil, &f.store, nil, nil)
+	f.api = api.New(slog.New(slog.DiscardHandler), nil, nil, &f.store, nil, testToken{})
 	return f
 }
 
@@ -104,7 +120,7 @@ func (f *fixture) statePath() string {
 
 func (f *fixture) start() (stop func() error) {
 	c := &collector{
-		path: f.path, statePath: f.statePath(), text: f.text, format: f.format, client: &http.Client{Transport: f}, url: "http://test/api/v1/events/bulk",
+		path: f.path, statePath: f.statePath(), text: f.text, format: f.format, client: &http.Client{Transport: f}, url: "http://test/api/v1/events/bulk", token: tokenValue,
 		logger: slog.New(slog.NewJSONHandler(&f.logs, nil)),
 	}
 	ctx, cancel := context.WithCancel(f.t.Context())
@@ -369,6 +385,38 @@ func TestUnavailableAPI(t *testing.T) {
 			})
 			f.want("하나", "둘")
 			f.wantLog("send failed, retrying", true)
+		})
+	}
+}
+
+// 토큰이 틀리면 버리거나 넘기지 않고, 끝나지도 않고, 알리면서 기다린다. 토큰을 고쳐 다시 시작하면 같은 요청부터 이어 간다.
+func TestUnauthorized(t *testing.T) {
+	for name, status := range map[string]int{"401": 401, "403": 403} {
+		inBubble(t, name, func(t *testing.T, f *fixture) {
+			f.append(f.path, "하나\n둘\n")
+			f.intercept = func(w http.ResponseWriter, _ *http.Request) error {
+				w.WriteHeader(status)
+				return nil
+			}
+			f.during(func() { f.append(f.path, "셋\n") }, func() {}, func() {}, func() {}, func() {}, func() {}, func() {}, func() {}, func() {}, func() {})
+			if len(f.keys) < 100 || len(slices.Compact(slices.Clone(f.keys))) != 1 || len(slices.Compact(slices.Clone(f.bodies))) != 1 {
+				t.Errorf("요청 %d번의 키나 본문이 다르다", len(f.keys))
+			}
+			f.wantLog("check the ingest token in MINISIEM_INGEST_TOKEN", true)
+			f.wantLog("batch confirmed", false)
+			if n := strings.Count(f.logs.String(), "retrying"); n > len(f.keys)/2 {
+				t.Errorf("요청 %d번에 로그 %d번", len(f.keys), n)
+			}
+			key := f.keys[0]
+			f.intercept, f.keys = nil, nil
+			f.during()
+			if f.want("하나", "둘", "셋"); f.keys[0] != key {
+				t.Errorf("키 %s, want %s", f.keys[0], key)
+			}
+			data, err := os.ReadFile(f.statePath())
+			if f.must(err); strings.Contains(string(data)+f.logs.String(), tokenValue) {
+				t.Error("상태 파일이나 로그에 토큰이 남았다")
+			}
 		})
 	}
 }

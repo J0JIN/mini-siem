@@ -12,6 +12,7 @@ go.work.sum
 # Environment / secrets
 .env
 .env.*
+/.minisiem-cookie
 
 # IDE
 .vscode/

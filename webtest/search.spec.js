@@ -30,7 +30,7 @@ test.beforeAll(async ({ request }) => {
 	const lines = [special];
 	for (let i = 0; i < 120; i++) lines.push(JSON.stringify(event({ src_ip: `198.51.100.${i % 3}` }))); // 모두 같은 시각
 	const res = await request.post("/api/v1/events/bulk", {
-		headers: { "Content-Type": "application/x-ndjson" }, data: lines.join("\n"),
+		headers: { "Content-Type": "application/x-ndjson", Authorization: "Bearer " + process.env.MINISIEM_INGEST_TOKEN }, data: lines.join("\n"),
 	});
 	expect(await res.json()).toMatchObject({ accepted: 121, rejected: 0 });
 });
@@ -276,7 +276,7 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
 		const formula = event({ message: `\t=HYPERLINK("http://example.invalid","가,나")\r\n끝`, username: "-1", host: "+x" });
 		const only = "export-" + randomUUID();
 		const lines = [formula, event({ message: "plain", attributes: { n: "BIG" } })].map((ev) => JSON.stringify({ ...ev, source: only }).replace('"BIG"', BIG));
-		const sent = await request.post("/api/v1/events/bulk", { headers: { "Content-Type": "application/x-ndjson" }, data: lines.join("\n") });
+		const sent = await request.post("/api/v1/events/bulk", { headers: { "Content-Type": "application/x-ndjson", Authorization: "Bearer " + process.env.MINISIEM_INGEST_TOKEN }, data: lines.join("\n") });
 		expect(await sent.json()).toMatchObject({ accepted: 2, rejected: 0 });
 		const query = `source=${source} OR source=${only}`;
 		await openSearch(page, query);

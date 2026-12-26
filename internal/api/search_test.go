@@ -52,7 +52,7 @@ func (f searchFunc) Dashboard(ctx context.Context, _ search.Scope, _ time.Time) 
 }
 
 func newSearchAPI(events EventSearcher) http.Handler {
-	return New(slog.New(slog.DiscardHandler), nil, nil, nil, events, nil)
+	return newHandler(slog.New(slog.DiscardHandler), nil, nil, nil, events, nil)
 }
 
 const (
@@ -213,7 +213,7 @@ func TestSearchStoreErrors(t *testing.T) {
 		{search.ErrTimeRange, 400, "invalid_time_range", false},
 	} {
 		var logs bytes.Buffer
-		handler := New(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, nil,
+		handler := newHandler(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, nil,
 			searchFunc(func(context.Context) error { return fmt.Errorf("search events: %w", tt.err) }), nil)
 		for _, rec := range []*httptest.ResponseRecorder{postSearch(handler, searchBody(nil)), getEvent(handler, testID)} {
 			if rec.Code != tt.status || !strings.Contains(rec.Body.String(), `"code":"`+tt.code+`"`) {
@@ -231,7 +231,7 @@ func TestSearchLimitsConcurrency(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		up := pingFunc(func(context.Context) error { return nil })
 		release := make(chan struct{})
-		handler := New(slog.New(slog.DiscardHandler), up, up, insertFunc(saveAll),
+		handler := newHandler(slog.New(slog.DiscardHandler), up, up, insertFunc(saveAll),
 			searchFunc(func(context.Context) error { <-release; return nil }), nil)
 		done := make(chan struct{})
 		for range maxSearching {
@@ -369,7 +369,7 @@ func (brokenStore) Event(context.Context, string, search.Scope) (event.Event, er
 
 func TestSearchEncodingFailure(t *testing.T) {
 	var logs bytes.Buffer
-	handler := New(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, nil, brokenStore{}, nil)
+	handler := newHandler(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, nil, brokenStore{}, nil)
 	for _, rec := range []*httptest.ResponseRecorder{postSearch(handler, searchBody(nil)), getEvent(handler, testID)} {
 		if rec.Code != 500 || !strings.HasPrefix(rec.Body.String(), `{"code":"internal_error"`) {
 			t.Errorf("%d %s", rec.Code, rec.Body)
@@ -419,7 +419,7 @@ func TestSearchDatabaseDown(t *testing.T) {
 	}
 	defer conn.Close()
 	var logs bytes.Buffer
-	handler := New(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, nil, eventstore.New(conn), nil)
+	handler := newHandler(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, nil, eventstore.New(conn), nil)
 	for _, rec := range []*httptest.ResponseRecorder{
 		postSearch(handler, searchBody(fields{"query": `host="secret-value"`})), getEvent(handler, testID)} {
 		if rec.Code != 503 || !strings.Contains(rec.Body.String(), `"code":"search_failed"`) || strings.Contains(rec.Body.String(), "127.0.0.1") {
@@ -436,12 +436,12 @@ func TestSearchDatabaseDown(t *testing.T) {
 func TestPanicLog(t *testing.T) {
 	var logs, serverLogs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
-	rec := postSearch(New(logger, nil, nil, nil, searchFunc(func(context.Context) error { panic("secret-value") }), nil), searchBody(nil))
+	rec := postSearch(newHandler(logger, nil, nil, nil, searchFunc(func(context.Context) error { panic("secret-value") }), nil), searchBody(nil))
 	if rec.Code != 503 || strings.Contains(rec.Body.String(), "secret-value") {
 		t.Errorf("%d %s", rec.Code, rec.Body)
 	}
 	// 요청을 처리하는 고루틴의 panic은 응답을 쓰는 곳에서 낸다.
-	srv := httptest.NewUnstartedServer(panicOnWrite{New(logger, nil, nil, nil, nil, nil)})
+	srv := httptest.NewUnstartedServer(panicOnWrite{newHandler(logger, nil, nil, nil, nil, nil)})
 	srv.Config.ErrorLog = slog.NewLogLogger(slog.NewTextHandler(&serverLogs, nil), slog.LevelError)
 	srv.Start()
 	if resp, err := http.Get(srv.URL + "/api/v1/unknown"); err == nil {
@@ -477,7 +477,7 @@ func openSearchAPI(t *testing.T) (http.Handler, driver.Conn, context.Context) {
 		t.Fatal(err)
 	}
 	store := eventstore.New(conn)
-	return New(slog.New(slog.DiscardHandler), nil, nil, store, store, nil), conn, ctx
+	return newHandler(slog.New(slog.DiscardHandler), nil, nil, store, store, nil), conn, ctx
 }
 
 type searchReply struct {

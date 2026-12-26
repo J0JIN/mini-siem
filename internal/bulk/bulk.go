@@ -9,12 +9,16 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	"minisiem/internal/event"
 )
+
+// TokenEnv는 수집 토큰을 넘기는 환경변수다. 인자로 받으면 프로세스 목록과 셸 기록에 남는다.
+const TokenEnv = "MINISIEM_INGEST_TOKEN"
 
 const (
 	// DefaultRetryAfter는 응답을 받지 못했을 때 다시 보내기까지 기다리는 시간이다.
@@ -63,6 +67,20 @@ func (r Reply) Retryable() bool {
 	return false
 }
 
+// Unauthorized는 토큰을 고쳐야 하는 상태인지 본다. 이벤트의 문제가 아니므로 버리지 않고 기다린다.
+func (r Reply) Unauthorized() bool {
+	return r.Status == http.StatusUnauthorized || r.Status == http.StatusForbidden
+}
+
+// Token은 환경변수에서 수집 토큰을 읽는다. 오류에는 값이 없다.
+func Token() (string, error) {
+	token := strings.TrimSpace(os.Getenv(TokenEnv))
+	if token == "" || strings.ContainsFunc(token, func(r rune) bool { return r <= ' ' || r > '~' }) {
+		return "", errors.New("환경변수 " + TokenEnv + "에 수집 토큰이 필요합니다. 서버에서 admin token create로 만듭니다")
+	}
+	return token, nil
+}
+
 // URL은 API 주소를 확인하고 bulk 엔드포인트의 주소를 만든다.
 func URL(base string) (string, error) {
 	target, err := url.Parse(base)
@@ -84,13 +102,14 @@ func NewClient(concurrency int) *http.Client {
 }
 
 // Post는 요청을 한 번 보낸다. 중단해도 저장 결과를 알 수 있게 ctx를 받지 않고 응답을 끝까지 기다린다.
-func Post(client *http.Client, url, key string, body []byte) (Reply, error) {
+func Post(client *http.Client, url, token, key string, body []byte) (Reply, error) {
 	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return Reply{}, err
 	}
 	req.Header.Set("Content-Type", "application/x-ndjson")
 	req.Header.Set("Idempotency-Key", key)
+	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := client.Do(req)
 	if err != nil {
 		return Reply{}, err

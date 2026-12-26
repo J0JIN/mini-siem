@@ -12,6 +12,8 @@ window.MiniSIEM = { views: {} };
 
 	const TITLES = {
 		400: "요청을 처리할 수 없음",
+		401: "로그인이 필요함",
+		403: "허용하지 않는 요청",
 		404: "찾을 수 없음",
 		409: "지금은 처리할 수 없음",
 		422: "처리할 수 없는 결과",
@@ -42,7 +44,7 @@ window.MiniSIEM = { views: {} };
 			error.message = "API의 응답을 해석하지 못했습니다. 주소와 API 로그를 확인하세요.";
 		} else if (xhr.status === 429) {
 			error.retryAfter = Number(xhr.getResponseHeader("Retry-After")) || 1; // 초
-			error.message = "처리 중인 요청이 많습니다. " + error.retryAfter + "초 뒤에 다시 시도하세요.";
+			error.message = (error.code === "too_many_attempts" ? "로그인에 여러 번 실패했습니다. " : "처리 중인 요청이 많습니다. ") + error.retryAfter + "초 뒤에 다시 시도하세요.";
 		}
 		return error;
 	}
@@ -50,6 +52,10 @@ window.MiniSIEM = { views: {} };
 	// signal은 AbortSignal이다. 취소한 요청도 거부되므로 호출한 쪽은 signal.aborted이면 결과를 버린다.
 	function send(method, path, options) {
 		const { body, signal, timeout } = options || {};
+		const { login } = MiniSIEM;
+		// 앞 사용자의 입력을 지금 쿠키의 사용자로 보내지 않는다. 페이지를 새로 불러오는 중이라 결과를 받을 화면도 없다.
+		if (login.left()) return new Promise(function () {});
+		const logins = login.count();
 		return new Promise(function (resolve, reject) {
 			const xhr = $.ajax({
 				url: "/api/v1" + path,
@@ -60,11 +66,18 @@ window.MiniSIEM = { views: {} };
 				timeout: timeout || TIMEOUT_MS,
 			});
 			xhr.then(function (data) {
+				if (login.left()) return;
 				const date = Date.parse(xhr.getResponseHeader("Date")); // 초 단위로 버린 값이다.
 				if (!isNaN(date)) skew = date + 1000 - Date.now();
 				resolve({ data: data, text: xhr.responseText, at: date || Date.now() });
 			},
-				function (failed, reason) { reject(toError(xhr, reason)); });
+				function (failed, reason) {
+					if (login.left()) return;
+					const error = toError(xhr, reason);
+					// 다시 로그인하기 전에 보낸 요청이 늦게 실패한 것이면 묻지 않는다.
+					if (error.code === "unauthenticated" && login.count() === logins) login.ask();
+					reject(error);
+				});
 			if (!signal) return;
 			if (signal.aborted) xhr.abort();
 			signal.addEventListener("abort", function () { xhr.abort(); }, { once: true });
