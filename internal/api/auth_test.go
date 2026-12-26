@@ -147,9 +147,9 @@ func TestLoginLimits(t *testing.T) {
 			}
 			for range maxLoginFailures {
 				expect(t, "틀림", fail(here), 401, "invalid_credentials", "")
+				time.Sleep(20 * time.Second / maxLoginFailures)
 			}
-			time.Sleep(20 * time.Second)
-			// 막힌 동안의 시도는 기간을 늘리지 않는다. 포트가 달라도 같은 곳이다.
+			// 기간은 첫 실패부터 재고 뒤의 시도가 늘리지 않는다. 포트가 달라도 같은 곳이다.
 			for range 100 {
 				expect(t, "막힘", fail("192.0.2.1:2000"), 429, "too_many_attempts", "40")
 			}
