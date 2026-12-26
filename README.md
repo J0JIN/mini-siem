@@ -508,7 +508,7 @@ auth,authpriv.* action(type="omfwd" target="127.0.0.1" port="5514" protocol="tcp
                        template="RSYSLOG_SyslogProtocol23Format" queue.type="LinkedList" action.resumeRetryCount="-1")
 ```
 
-**형식.** [RFC 5424](https://www.rfc-editor.org/rfc/rfc5424)와 [RFC 3164](https://www.rfc-editor.org/rfc/rfc3164)를 메시지마다 구분한다. RFC 3164의 자리에 RFC 3339 시각을 쓴 것도 읽는다. TCP에서는 앞에 길이를 붙이는 방식과 줄바꿈으로 나누는 방식([RFC 6587](https://www.rfc-editor.org/rfc/rfc6587))을 모두 받는다. 어느 쪽인지는 연결의 첫 메시지로 정하고 바꾸지 않으므로 한 연결에 섞어 보내지 않는다. 줄바꿈은 LF와 CRLF만 알아보며, NUL로 끝내는 장비는 지원하지 않는다. UDP는 datagram 하나가 메시지 하나다.
+**형식.** [RFC 5424](https://www.rfc-editor.org/rfc/rfc5424)와 [RFC 3164](https://www.rfc-editor.org/rfc/rfc3164)를 메시지마다 구분한다. RFC 3164의 자리에 RFC 3339 시각을 쓴 것도 읽는다. TCP에서는 앞에 길이를 붙이는 방식과 줄바꿈으로 나누는 방식([RFC 6587](https://www.rfc-editor.org/rfc/rfc6587))을 모두 받는다. 어느 쪽인지는 연결의 첫 메시지로 정하고 바꾸지 않으므로 한 연결에 섞어 보내지 않는다. 첫 메시지가 끊긴 조각처럼 길이나 PRI로 시작하지 않으면 끝까지 줄바꿈으로 나누며, 그 연결에서는 길이를 붙인 메시지를 해석하지 못한다. 줄바꿈은 LF와 CRLF만 알아보며, NUL로 끝내는 장비는 지원하지 않는다. UDP는 datagram 하나가 메시지 하나다.
 
 | 정규화 필드 | 값 |
 |---|---|
@@ -548,7 +548,7 @@ auth,authpriv.* action(type="omfwd" target="127.0.0.1" port="5514" protocol="tcp
 - 401과 403이면 `check the ingest token` 경고를, 404 같은 응답이면 `send failed` 경고를 남기고 버리지 않고 기다린다. 토큰이나 주소를 바꾸려면 다시 실행해야 하며 그때 쌓인 것은 사라진다.
 - API가 멈추면 TCP는 256건까지 쌓고 읽기를 멈춰 보내는 쪽을 기다리게 한다. UDP는 20,000건이나 16MiB까지 쌓고 버리며, 버린 수를 10초마다 `udp queue full, messages dropped`에 남긴다. 운영체제의 버퍼가 넘쳐 버려진 UDP는 셀 수 없다(Linux는 `/proc/net/udp`의 `drops`에 있다).
 - API가 거부한 수는 `events rejected and lost`에, DB가 값을 받지 않아(422) 버린 묶음은 `batch refused by the database`에 남긴다.
-- Ctrl+C를 누르면 새 연결과 UDP를 받지 않고 남은 것을 15초 동안 보낸다. TCP는 이미 온 메시지를 5초까지 마저 읽고, 그때까지 열려 있던 연결은 끊으며 수를 `open connections closed`에 남긴다. 그 연결에 읽지 않은 메시지가 있었는지는 알 수 없다. 자리를 기다리던 연결처럼 아직 받지 않은 연결의 메시지도 사라지며, 이 수에 들지 않는다. 보내던 요청의 응답은 20초까지 더 기다린다. 보내지 못한 것이 있으면 `messages lost`에 수를 남기고 종료 코드 1로 끝난다. 이미 저장됐지만 응답을 받지 못한 것도 이 수에 들 수 있다. 운영체제의 버퍼에 있던 것은 세지 못한다. 한 번 더 누르면 바로 끝난다.
+- Ctrl+C를 누르면 새 연결과 UDP를 받지 않고 남은 것을 15초 동안 보낸다. TCP는 이미 온 메시지를 5초까지 마저 읽되 1초 동안 조용한 연결은 먼저 끊는다. 이렇게 끊은 열린 연결의 수를 `open connections closed`에 남긴다. 그 연결에 읽지 않은 메시지가 있었는지는 알 수 없다. 자리를 기다리던 연결처럼 아직 받지 않은 연결의 메시지도 사라지며, 이 수에 들지 않는다. 보내던 요청의 응답은 20초까지 더 기다린다. 보내지 못한 것이 있으면 `messages lost`에 수를 남기고 종료 코드 1로 끝난다. 이미 저장됐지만 응답을 받지 못한 것도 이 수에 들 수 있다. 운영체제의 버퍼에 있던 것은 세지 못한다. 한 번 더 누르면 바로 끝난다.
 - TCP 연결은 64개까지 받고, 더 오면 자리가 날 때까지 기다리게 한다. 1시간 동안 쉬거나 메시지 하나를 1분 안에 끝내지 못한 연결은 닫는다. 닫힌 것을 모르고 보낸 첫 메시지는 사라질 수 있다.
 
 ## 이벤트 검색

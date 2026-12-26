@@ -139,6 +139,9 @@ func TestFrames(t *testing.T) {
 		"너무 작은 길이":  {"4 <1>abc\n4 <1>d", []string{"0:<1>a", "2:bc", "0:<1>d"}},
 		"너무 큰 길이":   {"10 <1>a\n<1>b\n<1>c\n", []string{"0:<1>a\n<1>b", "2:<1>c"}},
 		"길이가 아닌 숫자": {"2026 year\n0 <1>a\n12345678 <1>b\n-4 <1>c\n4  <1>d\n12\n7", []string{"0:2026 year", "0:0 <1>a", "0:12345678 <1>b", "0:-4 <1>c", "0:4  <1>d", "0:12", "0:7"}},
+		// 첫 메시지 앞의 빈 줄로는 방식을 정하지 않는다.
+		"빈 줄 뒤의 길이": {"\n\r\n\n4 <1>a4 <1>b", []string{"0:<1>a", "0:<1>b"}},
+		"빈 줄 뒤의 줄":  {"\r\n<1>a\n4 <1>b\n", []string{"0:<1>a", "0:4 <1>b"}},
 		// 줄로 시작한 연결은 끝까지 줄이다. 본문에 들어온 남의 글이 뒤의 메시지를 삼키지 못한다.
 		"줄에 섞인 길이":      {"<1>a\n9999999 <b>\n<1>c\n9999999 <13>d\n<1>e\n", []string{"0:<1>a", "0:9999999 <b>", "0:<1>c", "0:9999999 <13>d", "0:<1>e"}},
 		"첫 줄이 길이 비슷함":   {"404 <html> not found\n<1>a\n", []string{"0:404 <html> not found", "0:<1>a"}},
@@ -227,6 +230,23 @@ func TestConnectionLimits(t *testing.T) {
 			}
 			if got := got(c.s.tcp); len(got) != 1 || !strings.HasPrefix(got[0], "1:<1>a.....") {
 				t.Errorf("%q", got)
+			}
+		})
+	}
+	// 빈 줄만 보내면 쓰는 연결로 보지 않는다. 종료도 늦추지 못한다.
+	for _, stopping := range []bool{false, true} {
+		run(fmt.Sprintf("빈 줄만 보내는 연결 %t", stopping), func(t *testing.T, c *connection) {
+			sent, limit := time.Now(), idleTimeout
+			if stopping {
+				limit = stopReading
+				c.cancel()
+			}
+			for !closed(c) && time.Since(sent) < 2*limit {
+				_, _ = io.WriteString(c, "\n")
+				time.Sleep(stopQuiet / 2)
+			}
+			if took := time.Since(sent); took > limit+time.Second {
+				t.Errorf("%s 뒤에 닫았다", took)
 			}
 		})
 	}

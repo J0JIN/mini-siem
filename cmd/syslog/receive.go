@@ -250,7 +250,13 @@ const (
 func (f *frames) read() error {
 	for {
 		f.wait(idleTimeout)
-		if _, err := f.r.Peek(1); err != nil {
+		b, err := f.r.Peek(1)
+		// 빈 줄로는 나누는 방식을 알 수 없다. 버리는 동안에는 idleTimeout을 다시 세지 않는다.
+		for err == nil && f.framing == unknown && (b[0] == '\n' || b[0] == '\r') {
+			_, _ = f.r.Discard(1)
+			b, err = f.r.Peek(1)
+		}
+		if err != nil {
 			return err
 		}
 		f.wait(messageTimeout)
@@ -258,7 +264,6 @@ func (f *frames) read() error {
 		if f.framing != lines {
 			n = f.length()
 		}
-		var err error
 		switch {
 		case n > 0:
 			f.framing = counted
