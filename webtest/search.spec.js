@@ -240,6 +240,7 @@ test("상태 문구가 길어 머리글이 여러 줄이 돼도 고정된 머리
 		scrollTo(0, document.documentElement.scrollHeight);
 		Array.from(document.querySelectorAll("#app-root button:not(:disabled)")).at(-1).focus();
 	});
+	expect(await page.evaluate(() => scrollY > 0 && document.querySelector(".app-header").getBoundingClientRect().top), "머리글이 고정돼 있다").toBe(0);
 	let moved = 0;
 	for (; moved < 400; moved++) {
 		await page.keyboard.press("Shift+Tab");
