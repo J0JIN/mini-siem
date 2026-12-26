@@ -83,6 +83,7 @@ async function enoughForTop(request) {
 for (const [name, viewport] of [
 	["desktop", { width: 1280, height: 800 }],
 	["mobile", { width: 375, height: 812 }],
+	["wide", { width: 1920, height: 1080 }],
 ]) {
 	const ip = "2001:db8:" + randomUUID().slice(0, 4).replace(/^0*(?=.)/, "") + "::1"; // 실행마다 다르다.
 	test.describe(name, () => {
@@ -130,6 +131,10 @@ for (const [name, viewport] of [
 			await expectSamePlace(page, heading, place.y);
 			await expect(page.locator("#app-root img")).toHaveCount(0);
 			await expectNoSideScroll(page);
+			// 1600px 이상이면 Alert와 이벤트가 나란히 놓인다. 큰 수치는 열린 Alert 하나다.
+			const [left, right] = await Promise.all(["#overview-alerts", "#overview-events"].map((id) => page.locator(id).boundingBox()));
+			expect(right.x >= left.x + left.width).toBe(viewport.width >= 1600);
+			expect(await page.locator(".figures b").evaluateAll((all) => all.filter((b) => getComputedStyle(b).fontSize === "28px").map((b) => b.parentElement.innerText))).toEqual([expect.stringMatching(/^열린 Alert\s/)]);
 
 			// 막대로 읽은 건수의 합이 전체와 같다.
 			const bars = page.getByRole("slider");

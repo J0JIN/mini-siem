@@ -2,6 +2,7 @@
 	color-scheme: light dark;
 	--bg: #f3f4f6;
 	--surface: #ffffff;
+	--sunken: #f7f8fa;
 	--hover: #eef0f7;
 	--selected: #e4e8fa;
 	--text: #1a1f26;
@@ -29,6 +30,7 @@
 	:root {
 		--bg: #13161a;
 		--surface: #1a1e23;
+		--sunken: #161a1e;
 		--hover: #232a36;
 		--selected: #2a3150;
 		--text: #e3e6ea;
@@ -475,7 +477,7 @@ th {
 /* 색에 기대지 않는 표시는 옅은 밑줄이다. 가리키거나 focus가 오면 진해진다.
    49%는 본문 글자색일 때 두 테마의 면과 바탕 모두에서 대비 3:1을 넘는 가장 작은 값이다. */
 :is(a, button).value,
-.figures a,
+.figures a > span,
 .recent-alerts a {
 	color: inherit;
 	text-decoration: underline solid 1px;
@@ -484,7 +486,7 @@ th {
 }
 
 :is(a, button).value:is(:hover, :focus-visible),
-.figures a:is(:hover, :focus-visible),
+.figures a:is(:hover, :focus-visible) > span,
 .recent-alerts a:is(:hover, :focus-visible) {
 	background: none;
 	text-decoration-color: currentColor;
@@ -571,8 +573,27 @@ th {
 	font-variant-numeric: tabular-nums;
 }
 
+/* section이 곧 패널이다. 안의 구역은 선으로 나눈다. */
 #app-root > section[aria-labelledby] {
+	min-width: 0;
 	margin-top: 0.75rem;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	background: var(--surface);
+}
+
+#app-root > section[aria-labelledby] > h2 {
+	padding: 7px 12px;
+	border-bottom: 1px solid var(--border);
+}
+
+#app-root > section[aria-labelledby] > .problem:not(:empty) {
+	padding: 12px 12px 0;
+}
+
+#app-root > section[aria-labelledby] > .note {
+	margin: 0;
+	padding: 8px 12px;
 }
 
 #overview-events[aria-busy] {
@@ -580,7 +601,9 @@ th {
 }
 
 .overview-body h3 {
+	padding: 8px 12px 4px;
 	color: var(--muted);
+	font-size: 0.75rem;
 	font-weight: 600;
 }
 
@@ -592,15 +615,56 @@ th {
 }
 
 .overview-body .empty {
-	padding: 0.25rem 0;
+	margin: 0;
+	padding: 12px;
 }
 
+/* 수치는 이름이 위, 숫자가 아래다. 밑줄은 이름에만 긋는다. */
 .overview-body .figures {
 	display: flex;
 	flex-wrap: wrap;
-	gap: 0.15rem 1.25rem;
-	margin: 0.25rem 0 0.5rem;
+	align-items: end;
+	gap: 8px 24px;
+	padding: 12px 12px 8px;
 	font-variant-numeric: tabular-nums;
+}
+
+.figures a {
+	display: grid;
+	color: inherit;
+	text-decoration: none;
+}
+
+.figures a > span:not(.severity) {
+	color: var(--muted);
+	font-size: 0.75rem;
+}
+
+.figures b {
+	font-size: 1.25rem;
+	font-weight: 600;
+	line-height: 1.2;
+}
+
+/* 열린 Alert만 한 단계 크다. 심각도별 수는 한 줄로 작게 잇는다. */
+#overview-alerts .figures li:first-child {
+	padding-right: 24px;
+	border-right: 1px solid var(--border);
+}
+
+#overview-alerts .figures li:first-child b {
+	font-size: 1.75rem;
+}
+
+#overview-alerts .figures li + li a {
+	grid-auto-flow: column;
+	align-items: baseline;
+	gap: 6px;
+	padding-bottom: 5px;
+}
+
+#overview-alerts .figures li + li b {
+	font-size: 0.875rem;
 }
 
 .recent-alerts {
@@ -608,15 +672,21 @@ th {
 	background: var(--surface);
 }
 
+#overview-alerts .recent-alerts {
+	border-width: 1px 0 0;
+}
+
 .recent-alerts:empty {
 	display: none;
 }
 
+/* 줄의 높이는 안쪽 여백으로 만든다(한 줄이면 28px). 제목이 줄바꿈하면 다른 칸은 첫 줄에 맞는다. */
 .recent-alerts li {
 	display: grid;
-	grid-template-columns: 9.5rem 4.6rem minmax(0, 1fr) 4.6rem 8rem;
+	grid-template-columns: 9.3rem 4.6rem minmax(0, 1fr) 5.2rem 7rem;
+	align-items: baseline;
 	gap: 0 0.75rem;
-	padding: 0.2rem 0.6rem;
+	padding: calc((28px - 1.45em) / 2) 12px;
 }
 
 .recent-alerts li + li {
@@ -632,25 +702,146 @@ th {
 	font-variant-numeric: tabular-nums;
 }
 
+/* 패널 안의 막대는 테두리와 면을 뺀다. */
+#overview-events .histogram {
+	margin: 0;
+	padding: 8px 12px;
+	border: 0;
+	border-top: 1px solid var(--border);
+	background: none;
+}
+
+/* 위의 선은 최대값의 자리다. */
+#overview-events .histogram-bars {
+	height: 96px;
+	border-top: 1px solid var(--border);
+}
+
+#overview-events .histogram-bars > div > div {
+	border-radius: 1px 1px 0 0;
+}
+
 .overview-top {
 	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
-	gap: 0.75rem 1.5rem;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	border-top: 1px solid var(--border);
+}
+
+.overview-top > section + section {
+	border-left: 1px solid var(--border);
 }
 
 .overview-top li {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) auto;
+	align-items: baseline;
 	gap: 0 0.5rem;
-	padding: 0.1rem 0;
+	padding: 3px 12px;
+}
+
+/* 비율 막대의 빈 자리다. 막대와 같은 칸에 먼저 그려 막대가 위에 놓인다. 값이 없는 줄에는 막대도 빈 자리도 없다. */
+.share,
+.overview-top li:has(> .share)::before {
+	grid-area: 2 / 1 / auto / -1;
+	height: 3px;
+	margin-top: 2px;
+	border-radius: 2px;
+}
+
+.overview-top li:has(> .share)::before {
+	content: "";
+	background: var(--sunken);
 }
 
 .share {
-	grid-column: 1 / -1;
 	min-width: 2px;
-	height: 3px;
-	border-radius: 0 2px 2px 0;
 	background: var(--bar);
+}
+
+@media (min-width: 721px) and (max-width: 1100px) {
+	.overview-top {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+
+	.overview-top > section:nth-child(3) {
+		border-left: 0;
+	}
+
+	.overview-top > section:nth-child(n + 3) {
+		border-top: 1px solid var(--border);
+	}
+
+	/* 한 줄 배치로는 제목 칸이 100px쯤으로 좁아진다. 제목을 윗줄에 둔다. */
+	.recent-alerts li {
+		grid-template-columns: 4.6rem 5.4rem minmax(0, 1fr) auto;
+		row-gap: 1px;
+		padding-block: 6px;
+	}
+
+	.recent-alerts a,
+	.recent-alerts .alert-assignee {
+		grid-column: 1 / -1;
+	}
+
+	.recent-alerts a {
+		order: -1;
+	}
+
+	.recent-time {
+		order: 1;
+	}
+
+	.recent-alerts .number {
+		order: 2;
+	}
+
+	.recent-alerts .alert-assignee {
+		order: 3;
+	}
+}
+
+/* 두 열이면 Alert 패널이 좁다. 제목을 윗줄에 두고 아랫줄에 심각도, 상태, 시각, 건수를 둔다. */
+@media (min-width: 1600px) {
+	#app-root:has(> #overview-events) {
+		display: grid;
+		grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+		align-content: start;
+		align-items: start;
+		column-gap: 12px;
+	}
+
+	#app-root:has(> #overview-events) > :not(section) {
+		grid-column: 1 / -1;
+	}
+
+	#overview-alerts .figures li:first-child {
+		flex-basis: 100%;
+		padding-right: 0;
+		border-right: 0;
+	}
+
+	#overview-alerts .recent-alerts li {
+		grid-template-columns: 4.6rem 5.4rem minmax(0, 1fr) auto;
+		row-gap: 1px;
+		padding-block: 6px;
+	}
+
+	#overview-alerts .recent-alerts a {
+		grid-column: 1 / -1;
+		order: -1;
+	}
+
+	#overview-alerts .recent-time {
+		order: 1;
+	}
+
+	#overview-alerts .recent-alerts .number {
+		order: 2;
+	}
+
+	#overview-events .histogram-bars {
+		height: 132px;
+	}
 }
 
 /* ---- Search ---- */
@@ -1244,6 +1435,13 @@ button.danger {
 	.histogram-bars.pickable > .selected > div {
 		background: Highlight;
 	}
+
+	/* 배경은 지워지므로 빈 자리는 아래 선으로 남긴다. */
+	.overview-top li:has(> .share)::before {
+		box-sizing: border-box;
+		border-bottom: 1px solid;
+		border-radius: 0;
+	}
 }
 
 @media (max-width: 720px) {
@@ -1289,8 +1487,11 @@ button.danger {
 		margin-left: 0;
 	}
 
+	/* 제목 / 심각도·상태 / 시각·건수의 세 줄이다. */
 	.recent-alerts li {
-		grid-template-columns: minmax(0, 1fr) auto auto;
+		grid-template-columns: minmax(0, 1fr) auto;
+		row-gap: 2px;
+		padding-block: 6px;
 	}
 
 	.recent-alerts a {
@@ -1298,9 +1499,32 @@ button.danger {
 		order: -1;
 	}
 
-	.recent-alerts :is(.number, .alert-assignee) {
+	.recent-time {
+		order: 1;
+	}
+
+	.recent-alerts .number {
+		order: 2;
+	}
+
+	.recent-alerts .alert-assignee {
 		grid-column: 1 / -1;
-		text-align: left;
+		order: 3;
+	}
+
+	#overview-alerts .figures li:first-child {
+		flex-basis: 100%;
+		padding-right: 0;
+		border-right: 0;
+	}
+
+	.overview-top {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.overview-top > section + section {
+		border-top: 1px solid var(--border);
+		border-left: 0;
 	}
 
 	.rule-list li {
