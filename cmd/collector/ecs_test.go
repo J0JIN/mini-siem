@@ -390,6 +390,7 @@ func TestECSDatabase(t *testing.T) {
 		body, _ := json.Marshal(map[string]any{"query": query, "from": at.Add(-time.Hour).UTC(), "to": time.Now().Add(time.Hour).UTC()})
 		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/events/search", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(&http.Cookie{Name: "minisiem_session", Value: "any"})
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		var res struct {

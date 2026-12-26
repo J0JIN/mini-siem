@@ -57,7 +57,7 @@ func (m *memoryStore) messages() []string {
 
 const tokenValue = "TEST-TOKEN-VALUE"
 
-// testToken은 tokenValue만 쓸 수 있는 토큰 저장소다.
+// testToken은 tokenValue만 쓸 수 있는 토큰 저장소다. 저장한 것을 확인하는 검색에는 로그인을 요구하지 않는다.
 type testToken struct{ api.MetaStore }
 
 func (testToken) CheckIngestToken(_ context.Context, digest []byte) error {
@@ -66,6 +66,8 @@ func (testToken) CheckIngestToken(_ context.Context, digest []byte) error {
 	}
 	return nil
 }
+
+func (testToken) SessionUser(context.Context, []byte) (string, error) { return "test", nil }
 
 // fixture는 synctest 안에서 실제 파일과 실제 API 처리기로 collector를 돌린다.
 type fixture struct {
