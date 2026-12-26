@@ -26,10 +26,10 @@ type RuleStore interface {
 	ListRules(ctx context.Context) ([]metastore.Rule, error)
 	GetRule(ctx context.Context, id string) (metastore.Rule, error)
 	GetRuleNow(ctx context.Context, id string) (metastore.Rule, time.Time, error)
-	CreateRule(ctx context.Context, spec metastore.RuleSpec) (metastore.Rule, error)
-	UpdateRule(ctx context.Context, id string, spec metastore.RuleSpec) (metastore.Rule, error)
-	DeleteRule(ctx context.Context, id string) error
-	ClaimRuleByID(ctx context.Context, id string, lease time.Duration) (metastore.Claim, error)
+	CreateRule(ctx context.Context, by metastore.Actor, spec metastore.RuleSpec) (metastore.Rule, error)
+	UpdateRule(ctx context.Context, by metastore.Actor, id string, spec metastore.RuleSpec) (metastore.Rule, error)
+	DeleteRule(ctx context.Context, by metastore.Actor, id string) error
+	ClaimRuleByID(ctx context.Context, by metastore.Actor, id string, lease time.Duration) (metastore.Claim, error)
 	detection.Completer
 }
 
@@ -141,15 +141,15 @@ func (h *ruler) item(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodPut {
-		h.save(w, r, http.StatusOK, func(ctx context.Context, spec metastore.RuleSpec) (metastore.Rule, error) {
-			return h.store.UpdateRule(ctx, id, spec)
+		h.save(w, r, http.StatusOK, func(ctx context.Context, by metastore.Actor, spec metastore.RuleSpec) (metastore.Rule, error) {
+			return h.store.UpdateRule(ctx, by, id, spec)
 		})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), ruleStoreTimeout)
 	defer cancel()
 	if r.Method == http.MethodDelete {
-		if err := h.store.DeleteRule(ctx, id); err != nil {
+		if err := h.store.DeleteRule(ctx, currentUser(r), id); err != nil {
 			h.writeRuleError(w, r, err)
 			return
 		}
@@ -165,7 +165,7 @@ func (h *ruler) item(w http.ResponseWriter, r *http.Request) {
 }
 
 // save는 본문을 검증해 write로 저장하고 저장된 규칙으로 응답한다.
-func (h *ruler) save(w http.ResponseWriter, r *http.Request, status int, write func(context.Context, metastore.RuleSpec) (metastore.Rule, error)) {
+func (h *ruler) save(w http.ResponseWriter, r *http.Request, status int, write func(context.Context, metastore.Actor, metastore.RuleSpec) (metastore.Rule, error)) {
 	body, ok := readJSONBody(w, r)
 	if !ok {
 		return
@@ -198,7 +198,7 @@ func (h *ruler) save(w http.ResponseWriter, r *http.Request, status int, write f
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), ruleStoreTimeout)
 	defer cancel()
-	rule, err := write(ctx, spec)
+	rule, err := write(ctx, currentUser(r), spec)
 	if err != nil {
 		h.writeRuleError(w, r, err)
 		return
@@ -247,7 +247,7 @@ func (h *ruler) run(w http.ResponseWriter, r *http.Request) {
 		// 클라이언트가 끊어 claim의 응답을 받지 못하면 아무도 lease를 풀지 못한다.
 		claimCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ruleStoreTimeout)
 		defer cancel()
-		claim, err := h.store.ClaimRuleByID(claimCtx, id, detection.Lease)
+		claim, err := h.store.ClaimRuleByID(claimCtx, currentUser(r), id, detection.Lease)
 		if err != nil {
 			return detection.Evaluation{}, err
 		}

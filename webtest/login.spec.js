@@ -183,8 +183,11 @@ test("다른 탭의 알림을 받지 못해도 앞 사용자의 요청을 보내
 
 	await page.goto("/#/alerts?id=" + id);
 	await page.getByLabel("새 메모").fill("보내지 않을 메모");
-	await change();
-	await page.getByRole("button", { name: "메모 저장" }).click();
+	// 바꾼 뒤 누르기 전에 화면이 스스로 보낸 요청이 먼저 새로 불러오면 누를 단추가 없다.
+	await page.getByRole("button", { name: "메모 저장" }).evaluate((button) => {
+		localStorage.setItem("minisiem.user", "next-user");
+		button.click();
+	});
 	await expect(page).toHaveURL(/#\/overview$/);
 	expect(notes).toEqual(["먼저 보낸 메모"]);
 });

@@ -179,6 +179,7 @@ jobs:
           echo "::add-mask::$(cat short.txt)"
           expect 400 -H "Authorization: Bearer $(cat short.txt)" -H 'Content-Type: application/json' -d '{}' "$url/events"
           admin token disable short-lived
+          admin audit -limit 1 | grep -E ' _admin token.disable short-lived \{\}$'
           expect 401 -H "Authorization: Bearer $(cat short.txt)" -H 'Content-Type: application/json' -d '{}' "$url/events"
           docker compose logs --no-log-prefix api worker > auth.log
           if grep -qF -e "$password" -e "$token" -e "$(cat short.txt)" -e "$(awk '/minisiem_session/ {print $NF}' "$cookie")" auth.log; then

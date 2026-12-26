@@ -118,11 +118,11 @@ func alerts(t *testing.T, ctx context.Context, s *Store) []Alert {
 
 func TestRuleCRUD(t *testing.T) {
 	s, ctx := openStore(t)
-	first := must[Rule](t)(s.at(0).CreateRule(ctx, spec("first")))
+	first := must[Rule](t)(s.at(0).CreateRule(ctx, "tester", spec("first")))
 	if first.RuleSpec != spec("first") || !first.CreatedAt.Equal(base) || !first.UpdatedAt.Equal(base) {
 		t.Errorf("created = %+v", first)
 	}
-	second := must[Rule](t)(s.at(time.Second).CreateRule(ctx, spec("second")))
+	second := must[Rule](t)(s.at(time.Second).CreateRule(ctx, "tester", spec("second")))
 	if got := must[Rule](t)(s.GetRule(ctx, first.ID)); got != first {
 		t.Errorf("GetRule = %+v, want %+v", got, first)
 	}
@@ -130,7 +130,7 @@ func TestRuleCRUD(t *testing.T) {
 	changed := RuleSpec{
 		Name: "바뀜", Query: "severity>=4", DistinctField: "username", WindowSeconds: 1, Threshold: 2, Severity: 1, CooldownSeconds: 3, ScheduleSeconds: 4,
 	}
-	updated := must[Rule](t)(s.at(time.Minute).UpdateRule(ctx, first.ID, changed))
+	updated := must[Rule](t)(s.at(time.Minute).UpdateRule(ctx, "tester", first.ID, changed))
 	if updated.RuleSpec != changed || updated.ID != first.ID || !updated.CreatedAt.Equal(base) || !updated.UpdatedAt.Equal(base.Add(time.Minute)) {
 		t.Errorf("updated = %+v", updated)
 	}
@@ -138,15 +138,15 @@ func TestRuleCRUD(t *testing.T) {
 		t.Errorf("ListRules = %+v", got)
 	}
 
-	if err := s.DeleteRule(ctx, first.ID); err != nil {
+	if err := s.DeleteRule(ctx, "tester", first.ID); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{first.ID, unknownID, "", "not-a-uuid", "00000000x0000x4000x8000x000000000000"} {
 		_, err := s.GetRule(ctx, id)
 		expectErr(t, "get "+id, err, ErrNotFound)
-		_, err = s.UpdateRule(ctx, id, changed)
+		_, err = s.UpdateRule(ctx, "tester", id, changed)
 		expectErr(t, "update "+id, err, ErrNotFound)
-		expectErr(t, "delete "+id, s.DeleteRule(ctx, id), ErrNotFound)
+		expectErr(t, "delete "+id, s.DeleteRule(ctx, "tester", id), ErrNotFound)
 	}
 }
 
@@ -156,7 +156,7 @@ func TestLimits(t *testing.T) {
 	longest := spec(strings.Repeat("가", 66) + "aa")
 	longest.Description, longest.Query, longest.GroupBy = strings.Repeat("d", 4096), strings.Repeat("q", 4096), strings.Repeat("g", 200)
 	longest.DistinctField, longest.Severity, longest.WindowSeconds = strings.Repeat("d", 200), 5, 1<<31-1
-	rule := must[Rule](t)(s.CreateRule(ctx, longest))
+	rule := must[Rule](t)(s.CreateRule(ctx, "tester", longest))
 
 	for _, tt := range []struct {
 		field  string
@@ -181,9 +181,9 @@ func TestLimits(t *testing.T) {
 	} {
 		bad := spec("bad")
 		tt.change(&bad)
-		_, err := s.CreateRule(ctx, bad)
+		_, err := s.CreateRule(ctx, "tester", bad)
 		expectInvalid(t, "create", err, tt.field)
-		_, err = s.UpdateRule(ctx, rule.ID, bad)
+		_, err = s.UpdateRule(ctx, "tester", rule.ID, bad)
 		expectInvalid(t, "update", err, tt.field)
 	}
 
@@ -252,9 +252,9 @@ func TestClaimRule(t *testing.T) {
 	s, ctx := openStore(t)
 	disabled := spec("disabled")
 	disabled.Enabled = false
-	must[Rule](t)(s.at(-time.Hour).CreateRule(ctx, disabled))
-	later := must[Rule](t)(s.at(time.Second).CreateRule(ctx, spec("later")))
-	created := must[Rule](t)(s.at(0).CreateRule(ctx, spec("first")))
+	must[Rule](t)(s.at(-time.Hour).CreateRule(ctx, "tester", disabled))
+	later := must[Rule](t)(s.at(time.Second).CreateRule(ctx, "tester", spec("later")))
+	created := must[Rule](t)(s.at(0).CreateRule(ctx, "tester", spec("first")))
 
 	expectNoClaim(t, ctx, s.at(-time.Microsecond))
 	first := mustClaim(t, ctx, s.at(time.Second))
@@ -279,8 +279,8 @@ func TestClaimRule(t *testing.T) {
 // 다른 트랜잭션이 잠근 규칙을 기다리지 않고 다음 규칙을 가져온다.
 func TestClaimSkipsLockedRule(t *testing.T) {
 	s, ctx := openStore(t)
-	locked := must[Rule](t)(s.at(0).CreateRule(ctx, spec("locked")))
-	free := must[Rule](t)(s.at(time.Second).CreateRule(ctx, spec("free")))
+	locked := must[Rule](t)(s.at(0).CreateRule(ctx, "tester", spec("locked")))
+	free := must[Rule](t)(s.at(time.Second).CreateRule(ctx, "tester", spec("free")))
 	tx := must[pgx.Tx](t)(s.pool.Begin(ctx))
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, "SELECT FROM rules WHERE id = $1 FOR UPDATE", locked.ID); err != nil {
@@ -298,7 +298,7 @@ func TestClaimConcurrently(t *testing.T) {
 	s, ctx := openStore(t)
 	const rules, workers = 20, 8
 	for i := range rules {
-		must[Rule](t)(s.at(0).CreateRule(ctx, spec(fmt.Sprint(i))))
+		must[Rule](t)(s.at(0).CreateRule(ctx, "tester", spec(fmt.Sprint(i))))
 	}
 	// 처음에는 모두 새로 가져오고, 다음에는 만료된 lease를 회수한다.
 	for round, now := range []*Store{s.at(0), s.at(lease)} {
@@ -341,16 +341,16 @@ func TestClaimRuleByID(t *testing.T) {
 	s, ctx := openStore(t)
 	disabled := spec("disabled")
 	disabled.Enabled = false
-	rule := must[Rule](t)(s.at(time.Hour).CreateRule(ctx, disabled))
-	other := must[Rule](t)(s.at(0).CreateRule(ctx, spec("other")))
+	rule := must[Rule](t)(s.at(time.Hour).CreateRule(ctx, "tester", disabled))
+	other := must[Rule](t)(s.at(0).CreateRule(ctx, "tester", spec("other")))
 
-	claim := must[Claim](t)(s.at(0).ClaimRuleByID(ctx, rule.ID, lease))
+	claim := must[Claim](t)(s.at(0).ClaimRuleByID(ctx, "tester", rule.ID, lease))
 	if claim.Rule != rule || !claim.StartedAt.Equal(base) || !claim.LeaseToken.Valid {
 		t.Errorf("claim = %+v", claim)
 	}
-	_, err := s.at(lease-time.Microsecond).ClaimRuleByID(ctx, rule.ID, lease)
+	_, err := s.at(lease-time.Microsecond).ClaimRuleByID(ctx, "tester", rule.ID, lease)
 	expectErr(t, "leased", err, ErrRuleBusy)
-	again := must[Claim](t)(s.at(lease).ClaimRuleByID(ctx, rule.ID, lease))
+	again := must[Claim](t)(s.at(lease).ClaimRuleByID(ctx, "tester", rule.ID, lease))
 	expectErr(t, "late", s.at(lease).CompleteRule(ctx, claim, Result{}), ErrLeaseLost)
 	if err := s.at(lease).CompleteRule(ctx, again, Result{}); err != nil {
 		t.Error(err)
@@ -359,13 +359,13 @@ func TestClaimRuleByID(t *testing.T) {
 	if got := mustClaim(t, ctx, s.at(0)); got.ID != other.ID {
 		t.Errorf("claimed %q", got.Name)
 	}
-	_, err = s.at(0).ClaimRuleByID(ctx, other.ID, lease)
+	_, err = s.at(0).ClaimRuleByID(ctx, "tester", other.ID, lease)
 	expectErr(t, "claimed by worker", err, ErrRuleBusy)
 	for _, id := range []string{unknownID, "not-a-uuid"} {
-		_, err := s.ClaimRuleByID(ctx, id, lease)
+		_, err := s.ClaimRuleByID(ctx, "tester", id, lease)
 		expectErr(t, id, err, ErrNotFound)
 	}
-	if _, err := s.ClaimRuleByID(ctx, rule.ID, 0); err == nil {
+	if _, err := s.ClaimRuleByID(ctx, "tester", rule.ID, 0); err == nil {
 		t.Error("lease 0: err = nil")
 	}
 
@@ -373,7 +373,7 @@ func TestClaimRuleByID(t *testing.T) {
 	tx := must[pgx.Tx](t)(s.pool.Begin(ctx))
 	defer tx.Rollback(ctx)
 	must[pgconn.CommandTag](t)(tx.Exec(ctx, "SELECT FROM rules WHERE id = $1 FOR UPDATE", rule.ID))
-	_, err = s.ClaimRuleByID(ctx, rule.ID, lease)
+	_, err = s.ClaimRuleByID(ctx, "tester", rule.ID, lease)
 	expectErr(t, "locked", err, ErrRuleBusy)
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -382,7 +382,7 @@ func TestClaimRuleByID(t *testing.T) {
 	var wg sync.WaitGroup
 	var errs [8]error
 	for i := range errs {
-		wg.Go(func() { _, errs[i] = s.at(2*time.Hour).ClaimRuleByID(ctx, rule.ID, lease) })
+		wg.Go(func() { _, errs[i] = s.at(2*time.Hour).ClaimRuleByID(ctx, "tester", rule.ID, lease) })
 	}
 	wg.Wait()
 	claimed := 0
@@ -400,11 +400,11 @@ func TestClaimRuleByID(t *testing.T) {
 
 func TestLastRun(t *testing.T) {
 	s, ctx := openStore(t)
-	rule := must[Rule](t)(s.at(0).CreateRule(ctx, spec("r")))
-	never := must[Rule](t)(s.at(time.Second).CreateRule(ctx, spec("never")))
+	rule := must[Rule](t)(s.at(0).CreateRule(ctx, "tester", spec("r")))
+	never := must[Rule](t)(s.at(time.Second).CreateRule(ctx, "tester", spec("never")))
 	for i, code := range []string{"", "timeout"} {
 		now := s.at(time.Duration(i) * time.Hour)
-		claim := must[Claim](t)(now.ClaimRuleByID(ctx, rule.ID, lease))
+		claim := must[Claim](t)(now.ClaimRuleByID(ctx, "tester", rule.ID, lease))
 		finished := s.at(time.Duration(i)*time.Hour + 1500*time.Microsecond)
 		if err := finished.CompleteRule(ctx, claim, Result{ErrorCode: code}); err != nil {
 			t.Fatal(err)
@@ -413,7 +413,7 @@ func TestLastRun(t *testing.T) {
 		if len(list) != 2 || list[1].LastRun != nil || list[1].ID != never.ID {
 			t.Fatalf("ListRules = %+v", list)
 		}
-		for _, got := range []Rule{list[0], must[Rule](t)(s.GetRule(ctx, rule.ID)), must[Rule](t)(s.UpdateRule(ctx, rule.ID, rule.RuleSpec))} {
+		for _, got := range []Rule{list[0], must[Rule](t)(s.GetRule(ctx, rule.ID)), must[Rule](t)(s.UpdateRule(ctx, "tester", rule.ID, rule.RuleSpec))} {
 			run := got.LastRun
 			if run == nil || !run.StartedAt.Equal(claim.StartedAt) || !run.FinishedAt.Equal(claim.StartedAt.Add(1500*time.Microsecond)) || run.ErrorCode != code {
 				t.Errorf("LastRun = %+v", run)
@@ -431,8 +431,8 @@ func TestLastRun(t *testing.T) {
 // 이력이 많아도 규칙마다 인덱스의 항목 하나만 읽는다. 오래 실행하지 않은 규칙이 있으면 PK를 거꾸로 읽는 계획은 이력을 모두 읽는다.
 func TestLastRunPlan(t *testing.T) {
 	s, ctx := openStore(t)
-	quiet := must[Rule](t)(s.CreateRule(ctx, spec("quiet")))
-	busy := must[Rule](t)(s.CreateRule(ctx, spec("busy")))
+	quiet := must[Rule](t)(s.CreateRule(ctx, "tester", spec("quiet")))
+	busy := must[Rule](t)(s.CreateRule(ctx, "tester", spec("busy")))
 	insertRuns(t, ctx, s, quiet.ID, "10 days", 1)
 	insertRuns(t, ctx, s, busy.ID, "1 day", 50_000)
 	must[pgconn.CommandTag](t)(s.pool.Exec(ctx, "ANALYZE rules, rule_runs"))
@@ -470,7 +470,7 @@ func TestPruneRuns(t *testing.T) {
 	}
 	prune() // 이력이 없어도 된다.
 
-	quiet, active := must[Rule](t)(s.CreateRule(ctx, spec("quiet"))), must[Rule](t)(s.CreateRule(ctx, spec("active")))
+	quiet, active := must[Rule](t)(s.CreateRule(ctx, "tester", spec("quiet"))), must[Rule](t)(s.CreateRule(ctx, "tester", spec("active")))
 	for _, age := range []string{"30 days", "20 days"} {
 		insertRuns(t, ctx, s, quiet.ID, age, 1)
 	}
@@ -498,7 +498,7 @@ func TestPruneRuns(t *testing.T) {
 func TestPruneRunsConcurrently(t *testing.T) {
 	s, ctx := openStore(t)
 	const workers = 3
-	rule := must[Rule](t)(s.CreateRule(ctx, spec("r")))
+	rule := must[Rule](t)(s.CreateRule(ctx, "tester", spec("r")))
 	insertRuns(t, ctx, s, rule.ID, "8 days", workers*pruneBatch+10)
 	insertRuns(t, ctx, s, rule.ID, "1 day", 1)
 
@@ -534,7 +534,7 @@ func TestPruneRunsConcurrently(t *testing.T) {
 
 func TestCompleteRule(t *testing.T) {
 	s, ctx := openStore(t)
-	rule := must[Rule](t)(s.at(0).CreateRule(ctx, spec("r")))
+	rule := must[Rule](t)(s.at(0).CreateRule(ctx, "tester", spec("r")))
 	claim := mustClaim(t, ctx, s.at(0))
 	if err := s.at(2*time.Second).CompleteRule(ctx, claim, Result{Detections: []Detection{detection(5, eventA, eventB)}}); err != nil {
 		t.Fatal(err)
@@ -578,7 +578,7 @@ func TestFailedRunKeepsSchedule(t *testing.T) {
 	s, ctx := openStore(t)
 	hourly := spec("hourly")
 	hourly.ScheduleSeconds = 3600
-	rule := must[Rule](t)(s.at(0).CreateRule(ctx, hourly))
+	rule := must[Rule](t)(s.at(0).CreateRule(ctx, "tester", hourly))
 	complete := func(at time.Duration, claim Claim, code string) {
 		t.Helper()
 		if err := s.at(at).CompleteRule(ctx, claim, Result{ErrorCode: code}); err != nil {
@@ -588,7 +588,7 @@ func TestFailedRunKeepsSchedule(t *testing.T) {
 	complete(0, mustClaim(t, ctx, s.at(0)), "")
 	const due = time.Hour
 	// 수동 실행이 예정 100초 전에 실패하면 예정은 그대로다.
-	complete(due-100*time.Second, must[Claim](t)(s.at(due-100*time.Second).ClaimRuleByID(ctx, rule.ID, lease)), "canceled")
+	complete(due-100*time.Second, must[Claim](t)(s.at(due-100*time.Second).ClaimRuleByID(ctx, "tester", rule.ID, lease)), "canceled")
 	expectNoClaim(t, ctx, s.at(due-time.Microsecond))
 	// worker의 실행이 실패하면 60초를 쉰다.
 	complete(due, mustClaim(t, ctx, s.at(due)), "timeout")
@@ -598,7 +598,7 @@ func TestFailedRunKeepsSchedule(t *testing.T) {
 	mustClaim(t, ctx, s.at(2*due+time.Minute))
 
 	// 간격이 60초보다 짧은 규칙은 실패해도 그 간격으로 다시 실행한다.
-	must[Rule](t)(s.at(0).CreateRule(ctx, spec("15초")))
+	must[Rule](t)(s.at(0).CreateRule(ctx, "tester", spec("15초")))
 	complete(0, mustClaim(t, ctx, s.at(0)), "timeout")
 	expectNoClaim(t, ctx, s.at(15*time.Second-time.Microsecond))
 	complete(15*time.Second, mustClaim(t, ctx, s.at(15*time.Second)), "timeout")
@@ -609,7 +609,7 @@ func TestFailedRunKeepsSchedule(t *testing.T) {
 // 마지막 단계에서 실패해도 앞의 변경이 남지 않고, 같은 lease로 다시 완료할 수 있다.
 func TestCompleteRuleIsAtomic(t *testing.T) {
 	s, ctx := openStore(t)
-	must[Rule](t)(s.at(0).CreateRule(ctx, spec("r")))
+	must[Rule](t)(s.at(0).CreateRule(ctx, "tester", spec("r")))
 	claim := mustClaim(t, ctx, s.at(0))
 	result := Result{Detections: []Detection{detection(5)}}
 	must[pgconn.CommandTag](t)(s.pool.Exec(ctx, "ALTER TABLE rule_runs RENAME TO hidden"))
@@ -627,7 +627,7 @@ func TestCompleteRuleIsAtomic(t *testing.T) {
 
 func TestLateCompletion(t *testing.T) {
 	s, ctx := openStore(t)
-	must[Rule](t)(s.at(0).CreateRule(ctx, spec("r")))
+	must[Rule](t)(s.at(0).CreateRule(ctx, "tester", spec("r")))
 	late := mustClaim(t, ctx, s.at(0))
 	expectErr(t, "expired", s.at(lease).CompleteRule(ctx, late, Result{Detections: []Detection{detection(9)}}), ErrLeaseLost)
 	if a, r := count(t, ctx, s, "alerts"), count(t, ctx, s, "rule_runs"); a != 0 || r != 0 {
@@ -668,7 +668,7 @@ func TestLateCompletion(t *testing.T) {
 // 규칙의 잠금을 기다리는 사이에 lease가 만료되면 완료할 수 없다. 실제 DB 시각을 쓴다.
 func TestLeaseExpiresWhileWaiting(t *testing.T) {
 	s, ctx := openStore(t)
-	rule := must[Rule](t)(s.CreateRule(ctx, spec("r")))
+	rule := must[Rule](t)(s.CreateRule(ctx, "tester", spec("r")))
 	claim, ok, err := s.ClaimRule(ctx, 2*time.Second)
 	if err != nil || !ok {
 		t.Fatal(ok, err)
@@ -714,20 +714,20 @@ func TestRuleChangedDuringRun(t *testing.T) {
 	}{
 		{"수정", func(ctx context.Context, s *Store, r Rule) error {
 			r.Threshold++
-			_, err := s.UpdateRule(ctx, r.ID, r.RuleSpec)
+			_, err := s.UpdateRule(ctx, "tester", r.ID, r.RuleSpec)
 			return err
 		}, true},
 		{"비활성화", func(ctx context.Context, s *Store, r Rule) error {
 			r.Enabled = false
-			_, err := s.UpdateRule(ctx, r.ID, r.RuleSpec)
+			_, err := s.UpdateRule(ctx, "tester", r.ID, r.RuleSpec)
 			return err
 		}, false},
-		{"삭제", func(ctx context.Context, s *Store, r Rule) error { return s.DeleteRule(ctx, r.ID) }, false},
+		{"삭제", func(ctx context.Context, s *Store, r Rule) error { return s.DeleteRule(ctx, "tester", r.ID) }, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s, ctx := openStore(t)
 			s = s.at(0)
-			rule := must[Rule](t)(s.CreateRule(ctx, spec("r")))
+			rule := must[Rule](t)(s.CreateRule(ctx, "tester", spec("r")))
 			claim := mustClaim(t, ctx, s)
 			if err := tt.change(ctx, s, rule); err != nil {
 				t.Fatal(err)
@@ -754,7 +754,7 @@ func TestRuleDeletedWhileCompleting(t *testing.T) {
 		EXECUTE format('ALTER DATABASE %I SET default_transaction_isolation = %L', current_database(), 'repeatable read');
 	END $$`))
 	s.pool.Reset() // 새 연결부터 적용된다.
-	rule := must[Rule](t)(s.at(0).CreateRule(ctx, spec("r")))
+	rule := must[Rule](t)(s.at(0).CreateRule(ctx, "tester", spec("r")))
 	claim := mustClaim(t, ctx, s.at(0))
 	tx := must[pgx.Tx](t)(s.pool.Begin(ctx))
 	defer tx.Rollback(ctx)
@@ -774,7 +774,7 @@ func TestRuleDeletedWhileCompleting(t *testing.T) {
 // 규칙을 잠근 채 멈춘 worker가 있어도 서버가 그 연결을 끊은 뒤 다른 worker가 규칙을 가져간다.
 func TestClaimAfterStalledTransaction(t *testing.T) {
 	s, ctx := openStore(t)
-	rule := must[Rule](t)(s.at(0).CreateRule(ctx, spec("r")))
+	rule := must[Rule](t)(s.at(0).CreateRule(ctx, "tester", spec("r")))
 	mustClaim(t, ctx, s.at(0))
 	stalled := must[pgx.Tx](t)(s.pool.Begin(ctx))
 	defer stalled.Rollback(ctx)
@@ -807,7 +807,7 @@ func TestClaimAfterStalledTransaction(t *testing.T) {
 // 묶어 보내는 문장의 일부만 도착하고 멈춘 연결은 idle_in_transaction_session_timeout으로 끊기지 않는다. 결과를 기록하는 트랜잭션에는 전체 제한이 있어야 한다.
 func TestCompleteRuleLimitsTransaction(t *testing.T) {
 	s, ctx := openStore(t)
-	must[Rule](t)(s.at(0).CreateRule(ctx, spec("r")))
+	must[Rule](t)(s.at(0).CreateRule(ctx, "tester", spec("r")))
 	must[pgconn.CommandTag](t)(s.pool.Exec(ctx, `
 		CREATE FUNCTION check_limit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
 			IF current_setting('transaction_timeout') <> '5s' THEN RAISE EXCEPTION 'no limit'; END IF;
@@ -826,11 +826,11 @@ func TestCompleteRuleLimitsTransaction(t *testing.T) {
 
 func TestDeletedRuleKeepsAlerts(t *testing.T) {
 	s, ctx := openStore(t)
-	rule := must[Rule](t)(s.CreateRule(ctx, spec("지운 규칙")))
+	rule := must[Rule](t)(s.CreateRule(ctx, "tester", spec("지운 규칙")))
 	if err := s.CompleteRule(ctx, mustClaim(t, ctx, s), Result{Detections: []Detection{detection(5)}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteRule(ctx, rule.ID); err != nil {
+	if err := s.DeleteRule(ctx, "tester", rule.ID); err != nil {
 		t.Fatal(err)
 	}
 	got := must[[]Alert](t)(s.ListAlerts(ctx, AlertFilter{RuleID: rule.ID, Limit: 10}))
@@ -847,7 +847,7 @@ func TestCooldown(t *testing.T) {
 	for _, status := range []string{StatusOpen, StatusInvestigating, StatusClosed} {
 		t.Run(status, func(t *testing.T) {
 			s, ctx := openStore(t)
-			must[Rule](t)(s.at(0).CreateRule(ctx, spec("r")))
+			must[Rule](t)(s.at(0).CreateRule(ctx, "tester", spec("r")))
 			run := func(offset time.Duration, d ...Detection) {
 				t.Helper()
 				now := s.at(offset)
@@ -858,7 +858,7 @@ func TestCooldown(t *testing.T) {
 			run(0, detection(9, eventA))
 			first := alerts(t, ctx, s)[0]
 			if status != StatusOpen {
-				first = must[Alert](t)(s.at(0).SetAlertStatus(ctx, first.ID, status))
+				first = must[Alert](t)(s.at(0).SetAlertStatus(ctx, "tester", first.ID, status))
 			}
 
 			// 구간의 마지막 순간. 건수와 근거는 더하지 않고 바꾼다. 다른 그룹은 따로 센다.
@@ -897,7 +897,7 @@ func TestCooldown(t *testing.T) {
 // 평가 구간이 앞으로 움직여 오래된 이벤트만 빠진 결과는 Alert를 바꾸지 않는다. 함께 기록하는 다른 그룹은 영향을 받지 않는다.
 func TestReevaluationKeepsAlert(t *testing.T) {
 	s, ctx := openStore(t)
-	must[Rule](t)(s.at(0).CreateRule(ctx, spec("r")))
+	must[Rule](t)(s.at(0).CreateRule(ctx, "tester", spec("r")))
 	run := func(offset time.Duration, d ...Detection) {
 		t.Helper()
 		now := s.at(offset)
@@ -964,7 +964,7 @@ func TestReevaluationKeepsAlert(t *testing.T) {
 	expect("새 이벤트가 있는 5건")
 
 	// closed면 건수가 늘어도, 새 이벤트가 있어도 바꾸지 않는다.
-	want = must[Alert](t)(s.at(330*time.Second).SetAlertStatus(ctx, want.ID, StatusClosed))
+	want = must[Alert](t)(s.at(330*time.Second).SetAlertStatus(ctx, "tester", want.ID, StatusClosed))
 	newest := detection(10, eventB)
 	newest.LastSeen = base.Add(time.Minute)
 	run(340*time.Second, newest)
@@ -983,7 +983,7 @@ func sameAlert(a, b Alert) bool {
 // 정확히 cooldown이 지난 시각에는 새로 만든다. 규칙을 고친 뒤 더 이른 이벤트가 잡혀도 last_seen은 뒤로 가지 않는다.
 func TestCooldownBoundary(t *testing.T) {
 	s, ctx := openStore(t)
-	rule := must[Rule](t)(s.at(0).CreateRule(ctx, spec("r")))
+	rule := must[Rule](t)(s.at(0).CreateRule(ctx, "tester", spec("r")))
 	record := func(offset time.Duration, d Detection) {
 		t.Helper()
 		if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -1008,7 +1008,7 @@ func TestCooldownBoundary(t *testing.T) {
 // lease가 막지 못해 같은 규칙의 결과가 동시에 기록되더라도 고유 제약이 Alert를 하나로 유지한다.
 func TestRecordDetectionsConcurrently(t *testing.T) {
 	s, ctx := openStore(t)
-	rule := must[Rule](t)(s.at(0).CreateRule(ctx, spec("r")))
+	rule := must[Rule](t)(s.at(0).CreateRule(ctx, "tester", spec("r")))
 	// 첫 구간과, 이전 Alert가 있는 다음 구간을 모두 확인한다.
 	for round := range 2 {
 		now := s.at(time.Duration(round) * time.Hour)
@@ -1048,7 +1048,7 @@ func TestRecordDetectionsConcurrently(t *testing.T) {
 
 func TestSetAlertStatus(t *testing.T) {
 	s, ctx := openStore(t)
-	must[Rule](t)(s.at(0).CreateRule(ctx, spec("r")))
+	must[Rule](t)(s.at(0).CreateRule(ctx, "tester", spec("r")))
 	if err := s.at(0).CompleteRule(ctx, mustClaim(t, ctx, s.at(0)), Result{Detections: []Detection{detection(5)}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1060,7 +1060,7 @@ func TestSetAlertStatus(t *testing.T) {
 	for _, from := range statuses {
 		for _, to := range statuses {
 			must[pgconn.CommandTag](t)(s.pool.Exec(ctx, "UPDATE alerts SET status = $1", from))
-			got, err := s.at(time.Minute).SetAlertStatus(ctx, id, to)
+			got, err := s.at(time.Minute).SetAlertStatus(ctx, "tester", id, to)
 			if allowed[[2]string{from, to}] {
 				if err != nil || got.Status != to || !got.UpdatedAt.Equal(base.Add(time.Minute)) {
 					t.Errorf("%s -> %s = %+v, %v", from, to, got, err)
@@ -1075,10 +1075,10 @@ func TestSetAlertStatus(t *testing.T) {
 			}
 		}
 	}
-	_, err := s.SetAlertStatus(ctx, id, "resolved")
+	_, err := s.SetAlertStatus(ctx, "tester", id, "resolved")
 	expectInvalid(t, "unknown status", err, "status")
 	for _, id := range []string{unknownID, "not-a-uuid"} {
-		_, err := s.SetAlertStatus(ctx, id, StatusClosed)
+		_, err := s.SetAlertStatus(ctx, "tester", id, StatusClosed)
 		expectErr(t, "set "+id, err, ErrNotFound)
 		_, err = s.GetAlert(ctx, id)
 		expectErr(t, "get "+id, err, ErrNotFound)
@@ -1089,7 +1089,7 @@ func TestSetAlertStatus(t *testing.T) {
 	var wg sync.WaitGroup
 	var errs [6]error
 	for i := range errs {
-		wg.Go(func() { _, errs[i] = s.SetAlertStatus(ctx, id, StatusClosed) })
+		wg.Go(func() { _, errs[i] = s.SetAlertStatus(ctx, "tester", id, StatusClosed) })
 	}
 	wg.Wait()
 	succeeded := 0
@@ -1109,7 +1109,7 @@ func TestListAlerts(t *testing.T) {
 	s, ctx := openStore(t)
 	low := spec("low")
 	low.Severity = 2
-	rules := []Rule{must[Rule](t)(s.at(0).CreateRule(ctx, spec("high"))), must[Rule](t)(s.at(0).CreateRule(ctx, low))}
+	rules := []Rule{must[Rule](t)(s.at(0).CreateRule(ctx, "tester", spec("high"))), must[Rule](t)(s.at(0).CreateRule(ctx, "tester", low))}
 	// 규칙마다 같은 시각의 Alert 11개와 그보다 늦은 1개를 만든다.
 	for range rules {
 		var detections []Detection
@@ -1137,8 +1137,8 @@ func TestListAlerts(t *testing.T) {
 	}) {
 		t.Fatalf("%d alerts, or wrong order", len(all))
 	}
-	must[Alert](t)(s.SetAlertStatus(ctx, all[0].ID, StatusClosed))
-	must[Alert](t)(s.SetAlertStatus(ctx, all[5].ID, StatusClosed))
+	must[Alert](t)(s.SetAlertStatus(ctx, "tester", all[0].ID, StatusClosed))
+	must[Alert](t)(s.SetAlertStatus(ctx, "tester", all[5].ID, StatusClosed))
 	all = alerts(t, ctx, s)
 
 	for _, tt := range []struct {
@@ -1206,7 +1206,7 @@ func TestErrorsHideConnection(t *testing.T) {
 	pool := must[*pgxpool.Pool](t)(database.OpenPostgres(t.Context(), "postgres://someone:secret-value@127.0.0.1:1/hidden_db"))
 	defer pool.Close()
 	s := New(pool)
-	_, createErr := s.CreateRule(t.Context(), spec("입력값"))
+	_, createErr := s.CreateRule(t.Context(), "tester", spec("입력값"))
 	_, _, claimErr := s.ClaimRule(t.Context(), lease)
 	completeErr := s.CompleteRule(t.Context(), Claim{}, Result{})
 	_, listErr := s.ListAlerts(t.Context(), AlertFilter{Limit: 1})

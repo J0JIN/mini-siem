@@ -374,8 +374,8 @@ func (s docStore) GetRuleNow(ctx context.Context, id string) (metastore.Rule, ti
 	rule.Query = s.query
 	return rule, now, err
 }
-func (s docStore) ClaimRuleByID(ctx context.Context, id string, lease time.Duration) (metastore.Claim, error) {
-	claim, err := s.stubRules.ClaimRuleByID(ctx, id, lease)
+func (s docStore) ClaimRuleByID(ctx context.Context, by metastore.Actor, id string, lease time.Duration) (metastore.Claim, error) {
+	claim, err := s.stubRules.ClaimRuleByID(ctx, by, id, lease)
 	claim.Rule.Query = s.query
 	return claim, err
 }
@@ -684,7 +684,7 @@ func testOpenAPIExamples(t *testing.T, doc openAPI, ops map[string]apiOperation)
 	ops, all := maps.Clone(ops), ops
 	env := openRulesAPI(t)
 	handler := newHandler(slog.New(slog.DiscardHandler), env.conn, env.pool, env.events, env.events, env.rules)
-	if err := metastore.New(env.pool).CreateUser(env.ctx, "analyst", examplePassword); err != nil {
+	if err := metastore.New(env.pool).CreateUser(env.ctx, metastore.AdminCommand, "analyst", examplePassword); err != nil {
 		t.Fatal(err)
 	}
 	// 규칙 예시가 바로 Alert를 만들 이벤트다.

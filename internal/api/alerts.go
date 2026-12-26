@@ -35,9 +35,9 @@ var alertStatuses = []string{metastore.StatusOpen, metastore.StatusInvestigating
 type AlertStore interface {
 	ListAlerts(ctx context.Context, f metastore.AlertFilter) ([]metastore.Alert, error)
 	GetAlert(ctx context.Context, id string) (metastore.Alert, error)
-	SetAlertStatus(ctx context.Context, id, status string) (metastore.Alert, error)
-	SetAlertAssignee(ctx context.Context, id, assignee string) (metastore.Alert, error)
-	AddAlertNote(ctx context.Context, id, body string) (metastore.AlertNote, error)
+	SetAlertStatus(ctx context.Context, by metastore.Actor, id, status string) (metastore.Alert, error)
+	SetAlertAssignee(ctx context.Context, by metastore.Actor, id, assignee string) (metastore.Alert, error)
+	AddAlertNote(ctx context.Context, by metastore.Actor, id, body string) (metastore.AlertNote, error)
 	ListAlertNotes(ctx context.Context, id string) ([]metastore.AlertNote, error)
 	CountOpenAlerts(ctx context.Context) ([]metastore.SeverityCount, error)
 }
@@ -330,7 +330,7 @@ func (h *alerter) setStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), ruleStoreTimeout)
 	defer cancel()
-	alert, err := h.store.SetAlertStatus(ctx, id, req.Status)
+	alert, err := h.store.SetAlertStatus(ctx, currentUser(r), id, req.Status)
 	if err != nil {
 		h.writeAlertError(w, r, err)
 		return
@@ -357,7 +357,7 @@ func (h *alerter) setAssignee(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), ruleStoreTimeout)
 	defer cancel()
-	alert, err := h.store.SetAlertAssignee(ctx, id, strings.TrimSpace(*req.Assignee))
+	alert, err := h.store.SetAlertAssignee(ctx, currentUser(r), id, strings.TrimSpace(*req.Assignee))
 	if invalid := (event.ValidationError)(nil); errors.As(err, &invalid) {
 		writeError(w, r, http.StatusBadRequest, "invalid_assignee", "담당자가 올바르지 않습니다.", map[string]any{"errors": invalid})
 		return
@@ -387,7 +387,7 @@ func (h *alerter) addNote(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), ruleStoreTimeout)
 	defer cancel()
-	note, err := h.store.AddAlertNote(ctx, id, req.Body)
+	note, err := h.store.AddAlertNote(ctx, currentUser(r), id, req.Body)
 	if invalid := (event.ValidationError)(nil); errors.As(err, &invalid) {
 		writeError(w, r, http.StatusBadRequest, "invalid_note", "메모가 올바르지 않습니다.", map[string]any{"errors": invalid})
 		return

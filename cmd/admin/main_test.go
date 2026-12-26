@@ -1,10 +1,14 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+	"time"
+	"unicode"
 
 	"minisiem/internal/auth"
 	"minisiem/internal/metastore"
@@ -83,6 +87,58 @@ func TestAdmin(t *testing.T) {
 	ok("", "token", "disable", "web")
 	if err := store.CheckIngestToken(t.Context(), auth.Digest(token)); !errors.Is(err, metastore.ErrNotFound) {
 		t.Errorf("끈 토큰 = %v", err)
+	}
+
+	// 감사 로그. 최근 것부터이고, 비밀번호를 바꾼 사람은 _admin이다.
+	lines := func(args ...string) []string {
+		t.Helper()
+		out := ok("", append([]string{"audit"}, args...)...)
+		all.WriteString(out)
+		return strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	}
+	var actions []string
+	for _, line := range lines() {
+		fields := strings.SplitN(line, " ", 5)
+		at, err := time.Parse(time.RFC3339, fields[0])
+		if err != nil || time.Since(at).Abs() > time.Hour || fields[1] != "_admin" || fields[4] != "{}" {
+			t.Errorf("줄 = %q", line)
+		}
+		actions = append(actions, fields[2]+" "+fields[3])
+	}
+	if want := []string{"token.disable web", "token.create web", "user.disable analyst", "user.password analyst", "user.password analyst", "user.create analyst"}; !slices.Equal(actions, want) {
+		t.Errorf("기록 = %q, want %q", actions, want)
+	}
+	// 값에 줄바꿈, 터미널 제어 문자(C0, C1, DEL), 방향을 바꾸는 문자가 있어도 한 줄이고 화면을 바꾸지 못한다.
+	const evil = "한글 \"a\\\n2026-01-01T00:00:00Z kim login - {}\r\x1b[2J\x7f\u009b1A\u202e\u2028\U000e0041"
+	if _, err := pool.Exec(t.Context(), "INSERT INTO audit_log (at, actor, action, target, detail) VALUES ('2026-01-02 03:04:05.6Z', $1, 'login', $1, jsonb_build_object('name', $2::text))",
+		"\x1b]0;x\a\n", evil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(t.Context(), "INSERT INTO audit_log (at, actor, action, target, detail) SELECT '2026-01-02 03:04:05Z', NULL, 'login.failed', '', '{}' FROM generate_series(1, 120)"); err != nil {
+		t.Fatal(err)
+	}
+	got := lines("-to", "2026-01-02T12:04:06+09:00", "-limit", "1")
+	const prefix = `2026-01-02T03:04:05.600000Z \u001b]0;x\u0007\u000a login \u001b]0;x\u0007\u000a `
+	var detail map[string]string
+	if len(got) != 1 || !strings.HasPrefix(got[0], prefix) || !strings.Contains(got[0], "한글") || strings.ContainsFunc(got[0], func(r rune) bool { return !unicode.IsPrint(r) }) {
+		t.Fatalf("줄 = %q", got)
+	}
+	if err := json.Unmarshal([]byte(got[0][len(prefix):]), &detail); err != nil || detail["name"] != evil {
+		t.Errorf("내용 = %q, %v", detail, err)
+	}
+	if got := lines("-from", "2026-01-02T03:04:05Z", "-to", "2026-01-02T03:04:05.6Z"); len(got) != 100 || got[0] != "2026-01-02T03:04:05.000000Z - login.failed - {}" || !strings.Contains(all.String(), "최근 100건만") {
+		t.Errorf("기본 건수 %d, %q", len(got), got[0])
+	}
+	if got := lines("-user", "analyst"); got[0] != "" || !strings.Contains(all.String(), "없습니다") {
+		t.Errorf("다른 사람 = %q", got)
+	}
+	for _, args := range [][]string{
+		{"-from", "secret-value"}, {"-limit", "0"}, {"-limit", "1001"}, {"-secret-value"}, {"secret-value"}, {"-h"},
+		{"-user", ""}, {"-user="}, // 셸 변수가 비었을 때 모든 사람의 기록을 보이지 않는다.
+	} {
+		if _, err := try("", append([]string{"audit"}, args...)...); !errors.Is(err, errUsage) {
+			t.Errorf("%v: %v", args, err)
+		}
 	}
 
 	for _, args := range [][]string{

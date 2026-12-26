@@ -36,10 +36,17 @@ type AuthStore interface {
 	CreateSession(ctx context.Context, username string, verified auth.Password, digest, previous []byte, ttl time.Duration) error
 	SessionUser(ctx context.Context, digest []byte) (username string, err error)
 	DeleteSession(ctx context.Context, digest []byte) error
+	LoginFailed(ctx context.Context, username string) error
 	CheckIngestToken(ctx context.Context, digest []byte) error
 }
 
 type userKey struct{}
+
+// currentUser는 requireSession이 확인한 사용자다. 거치지 않은 요청이면 비어 있고, 저장소가 그 변경을 거부한다.
+func currentUser(r *http.Request) metastore.Actor {
+	username, _ := r.Context().Value(userKey{}).(string)
+	return metastore.Actor(username)
+}
 
 // sameOrigin은 다른 사이트의 페이지가 브라우저의 쿠키로 바꾸는 요청을 보내지 못하게 한다. 본문이 없는 요청도 막는다.
 func sameOrigin(next http.HandlerFunc) http.HandlerFunc {
@@ -180,7 +187,7 @@ func (h *login) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !password.Matches(req.Password) {
-		writeInvalidCredentials(w, r)
+		h.reject(w, r, req.Username)
 		return
 	}
 	secret := auth.NewSecret()
@@ -188,7 +195,7 @@ func (h *login) create(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	err = h.store.CreateSession(ctx, req.Username, password, auth.Digest(secret), sessionDigest(r), sessionTTL)
 	if errors.Is(err, metastore.ErrNotFound) { // 확인하는 사이 비밀번호를 바꿨거나 계정을 껐다.
-		writeInvalidCredentials(w, r)
+		h.reject(w, r, req.Username)
 		return
 	}
 	if err != nil {
@@ -201,7 +208,15 @@ func (h *login) create(w http.ResponseWriter, r *http.Request) {
 	respondFresh(w, http.StatusOK, userResponse{req.Username})
 }
 
-func writeInvalidCredentials(w http.ResponseWriter, r *http.Request) {
+// reject는 틀린 로그인을 적고 거절한다. 적지 못하면 맞는 비밀번호로 세션을 만들지 못할 때와 같은 503이다. 401로 답하면 그동안
+// 기록을 남기지 않고 비밀번호가 맞는지 알아볼 수 있다. 비밀번호는 확인했으므로 실패로 센 것은 빼지 않는다.
+func (h *login) reject(w http.ResponseWriter, r *http.Request, username string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), ruleStoreTimeout) // 응답을 기다리지 않고 끊어도 적는다.
+	defer cancel()
+	if err := h.store.LoginFailed(ctx, username); err != nil {
+		writeAuthStoreError(w, r, h.logger, err, nil)
+		return
+	}
 	writeError(w, r, http.StatusUnauthorized, "invalid_credentials", "아이디 또는 비밀번호가 맞지 않습니다.", nil)
 }
 
@@ -222,8 +237,7 @@ func (h *login) remove(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *login) show(w http.ResponseWriter, r *http.Request) {
-	username, _ := r.Context().Value(userKey{}).(string)
-	respondFresh(w, http.StatusOK, userResponse{username})
+	respondFresh(w, http.StatusOK, userResponse{string(currentUser(r))})
 }
 
 // loginKey는 보낸 곳과 아이디의 해시다. 다른 곳에서 틀린 것이 이 사용자를 막지 않게 보낸 곳을 넣고,
