@@ -509,6 +509,79 @@ go run ./cmd/collector -format ecs -file events.ndjson -state ecs.state.json -so
 - **재전송:** ECS의 `event.id`는 `attributes`에만 남기며 중복 확인에 쓰지 않는다. 같은 이벤트가 파일에 두 번 있으면 두 번 저장된다.
 - **이전 버전으로 되돌리기:** `ecs`를 모르는 버전은 이 상태 파일로 시작하지 않는다. `text`로 읽으면 ECS 줄이 모두 거부되므로, 상태 파일을 그대로 두고 이 형식을 아는 버전으로 돌아올 때까지 수집을 멈춘다.
 
+### Syslog 수집
+
+`cmd/syslog`는 Syslog를 TCP와 UDP로 받아 bulk API로 보낸다. **이 PC 안에서 보낸 것만 받는다.** 다른 장비에서는 보낼 수 없고, `-listen`에 `127.0.0.1`이나 `::1` 같은 loopback이 아닌 주소를 주면 시작하지 않는다. Compose에는 들어 있지 않아 Go로 실행한다. [수집 토큰](#계정과-수집-토큰)은 `MINISIEM_INGEST_TOKEN` 환경 변수로만 받는다.
+
+> [!WARNING]
+> - 메시지 전체가 그대로 저장되고 로그인한 모든 사용자가 검색할 수 있다. 개인정보, 비밀번호, 토큰이 든 로그는 보내지 않는다.
+> - Syslog에는 인증이 없다. 이 PC의 모든 프로그램과 사용자가 메시지를 보낼 수 있으며, 시각, `host`, `process_name`, 심각도, 본문은 보낸 쪽이 적은 값이다. 가짜 sshd 줄로 로그인 실패를 만들거나 PRI의 심각도 0으로 "치명 이벤트" Alert를 만들 수 있다. 믿을 수 없는 프로그램이 도는 PC에서는 쓰지 않는다.
+
+```sh
+go run ./cmd/syslog
+```
+
+| 옵션 | 기본값 | 설명 |
+|---|---|---|
+| `-listen` | `127.0.0.1:5514` | TCP와 UDP로 함께 받을 주소. 이름을 주면 IP 하나로 바꿔 확인하고 그 IP에서만 받는다 |
+| `-url` | `http://127.0.0.1:8080` | API 주소. 계정이나 쿼리는 넣을 수 없다 |
+
+**보내기.** util-linux의 `logger`로 시험한다. TCP와 UDP(`--udp`), `--rfc3164`, `--octet-count`를 CI의 Ubuntu에서 확인했다. 아래를 다섯 번 실행하면 기본 규칙 "반복 로그인 실패"가 울린다.
+
+```sh
+logger --server 127.0.0.1 --port 5514 --tcp -p authpriv.info -t sshd 'Failed password for root from 192.0.2.1 port 50000 ssh2'
+```
+
+rsyslog에서 보내는 설정이다. rsyslog 문서를 보고 적었고 **실제 rsyslog로는 확인하지 않았다**. 큐와 재시도를 켜 두지 않으면 이 프로그램이나 API가 멈춘 동안 rsyslog가 메시지를 버리거나 다른 로그까지 늦출 수 있다. 이 큐는 메모리에 기본 약 1,000건을 담고([버전마다 다를 수 있다](https://www.rsyslog.com/doc/rainerscript/queue_parameters.html)) 넘치면 버린다. 더 담으려면 `queue.size`를 정한다. 오래 멈춰 있었으면 rsyslog가 재시도 간격을 늘려, 다시 켠 뒤 보내기까지 [최대 30분](https://www.rsyslog.com/doc/configuration/actions.html) 걸릴 수 있다. `action.resumeIntervalMax`로 줄인다.
+
+```text
+auth,authpriv.* action(type="omfwd" target="127.0.0.1" port="5514" protocol="tcp" TCP_Framing="octet-counted"
+                       template="RSYSLOG_SyslogProtocol23Format" queue.type="LinkedList" action.resumeRetryCount="-1")
+```
+
+**형식.** [RFC 5424](https://www.rfc-editor.org/rfc/rfc5424)와 [RFC 3164](https://www.rfc-editor.org/rfc/rfc3164)를 메시지마다 구분한다. RFC 3164의 자리에 RFC 3339 시각을 쓴 것도 읽는다. TCP에서는 앞에 길이를 붙이는 방식과 줄바꿈으로 나누는 방식([RFC 6587](https://www.rfc-editor.org/rfc/rfc6587))을 모두 받는다. 어느 쪽인지는 연결의 첫 메시지로 정하고 바꾸지 않으므로 한 연결에 섞어 보내지 않는다. 첫 메시지가 끊긴 조각처럼 길이나 PRI로 시작하지 않으면 끝까지 줄바꿈으로 나누며, 그 연결에서는 길이를 붙인 메시지를 해석하지 못한다. 줄바꿈은 LF와 CRLF만 알아보며, NUL로 끝내는 장비는 지원하지 않는다. UDP는 datagram 하나가 메시지 하나다.
+
+| 정규화 필드 | 값 |
+|---|---|
+| `timestamp` | 메시지의 시각. 아래의 시각 규칙을 따른다 |
+| `source_type`, `source` | 로그인 기록이면 `auth`, 아니면 `application`. `source`는 항상 `syslog` |
+| `host`, `process_name` | HOSTNAME, APP-NAME(RFC 3164에서는 `[번호]`를 뺀 TAG) |
+| `severity` | 아래 표. 로그인 기록은 `linux-auth`와 같이 실패 3, 나머지 1 |
+| `message` | 본문. 본문이 없으면 메시지 전체 |
+| `src_ip` | sshd 등의 본문에 있는 접속한 주소만 넣는다. 메시지를 보낸 주소는 공격의 출발지가 아니라 `attributes`에 둔다 |
+| `attributes.syslog.facility`, `.severity` | PRI의 두 값(0~23, 0~7) |
+| `attributes.syslog.procid`, `.msgid`, `.structured_data` | RFC 5424의 값. `procid`는 TAG의 번호이기도 하다. structured data는 원문을 문자열 하나로 남긴다. 이름을 보낸 쪽이 정해, 펼치면 이름이 겹쳐 거부될 수 있다 |
+| `attributes.syslog.transport`, `.sender` | `tcp`나 `udp`, 보낸 주소와 포트 |
+
+이벤트 상세의 `raw`에 있는 `original`이 받은 메시지 전체다.
+
+| Syslog 심각도 | 이벤트 `severity` |
+|---|---|
+| 0 emerg | 5 |
+| 1 alert, 2 crit | 4 |
+| 3 err | 3 |
+| 4 warning | 2 |
+| 5 notice, 6 info, 7 debug, PRI 없음 | 1 |
+
+기본 규칙 "치명 이벤트"는 `severity=5` 한 건으로 울린다. alert와 crit은 sshd가 연결 하나를 오류로 끝낼 때도 쓰는 값이라 4로 둔다.
+
+- **로그인 기록:** sshd, su, sudo, PAM의 줄은 [`linux-auth`](#인증-로그)와 같은 줄만 같은 필드로 센다. `message repeated N times`도 같다. PRI가 없거나 RFC 3164에 시각이 없으면 프로그램을 알 수 없어 해석하지 않는다. collector와 rsyslog로 같은 로그를 함께 보내면 두 번 세므로 하나만 쓴다.
+- **시각:** 연도와 시간대가 없는 RFC 3164의 시각은 [`linux-auth`](#인증-로그)와 같이 이 PC의 시간대로 정한다. UTC로 도는 컨테이너처럼 시간대가 다른 곳에서 보내면 몇 시간 어긋나 탐지에서 빠질 수 있으므로 RFC 5424로 보낸다. 시각이 없거나(`-`) 읽을 수 없으면 받은 시각이다. 29일보다 오래됐거나 23시간 넘게 앞선 시각도 받은 시각으로 바꾸고 적힌 시각을 `attributes.syslog.timestamp`에 남긴다. 그대로 보내면 API가 거부할 수 있어서다. 그래서 아주 오래된 로그인 실패를 다시 보내면 지금 일어난 일로 센다.
+- **읽을 수 없는 메시지:** 형식이 틀리면 버리지 않고 전체나 PRI 뒤를 `message`에 넣는다. JSON도 본문으로만 넣고 필드로 읽지 않는다. UTF-8이 아닌 글자는 `U+FFFD`로 바꾼다. 빈 메시지는 넘어간다.
+- **긴 메시지와 끊긴 메시지:** 32KiB를 넘으면 32KiB씩 여러 이벤트로 나눈다. 나눈 것과, 길이만큼 오지 않았거나 끝나기 전에 연결이 끊긴 것에는 `attributes.syslog.partial=true`를 붙이고 로그인 기록으로 해석하지 않는다. 줄바꿈 없이 정상으로 닫은 마지막 줄은 온전한 메시지로 본다. 제어 문자가 많아 이벤트가 256KiB를 넘으면 `original`을 뺀다.
+- **길이가 틀렸을 때:** 길이가 실제보다 크면 뒤의 메시지가 합쳐진다. 작으면 남은 조각을 줄바꿈까지 `partial=true`로 저장하고 해석하지 않으며, 그다음 줄부터 다시 길이를 찾는다. 조각의 수는 `wrong message length`에 남긴다. 줄바꿈이 32KiB 안에 없거나 1분 안에 오지 않으면 거기까지 저장하고 연결을 닫는다. 읽지 않은 메시지는 사라지고 셀 수 없다.
+- **줄바꿈으로 나누는 방식의 한계:** 본문에 줄바꿈이 있으면 그 뒤가 새 메시지가 된다. 원래 로그에 남이 쓴 글이 들어가면 가짜 메시지를 끼워 넣을 수 있으므로, 보내는 프로그램이 지원하면 길이를 붙이는 방식을 쓴다.
+
+**유실**
+
+- 메시지는 메모리에만 쌓는다. **받은 뒤 저장되기 전에 프로그램이 갑자기 끝나면 사라지고, 몇 건인지 알 수 없다.** 보낸 쪽은 전달된 것으로 안다. 빠지면 안 되는 로그는 파일로 남겨 [collector](#로그-파일-수집)로 읽는다.
+- 1초 동안 모아 보내고, 몰리면 약 1만 건이나 4MiB마다 바로 보낸다. 요청은 한 번에 하나다. 실패하면 같은 키와 같은 본문으로 끝없이 다시 보내므로 응답만 받지 못했으면 중복되지 않는다. [재시도](#재시도)의 드문 예외는 같다.
+- 401과 403이면 `check the ingest token` 경고를, 404 같은 응답이면 `send failed` 경고를 남기고 버리지 않고 기다린다. 토큰이나 주소를 바꾸려면 다시 실행해야 하며 그때 쌓인 것은 사라진다.
+- API가 멈추면 TCP는 256건까지 쌓고 읽기를 멈춰 보내는 쪽을 기다리게 한다. UDP는 20,000건이나 16MiB까지 쌓고 버리며, 버린 수를 10초마다 `udp queue full, messages dropped`에 남긴다. 운영체제의 버퍼가 넘쳐 버려진 UDP는 셀 수 없다(Linux는 `/proc/net/udp`의 `drops`에 있다).
+- API가 거부한 수는 `events rejected and lost`에, DB가 값을 받지 않아(422) 버린 묶음은 `batch refused by the database`에 남긴다.
+- Ctrl+C를 누르면 새 연결과 UDP를 받지 않고 남은 것을 15초 동안 보낸다. TCP는 이미 온 메시지를 5초까지 마저 읽되 1초 동안 조용한 연결은 먼저 끊는다. 이렇게 끊은 열린 연결의 수를 `open connections closed`에 남긴다. 그 연결에 읽지 않은 메시지가 있었는지는 알 수 없다. 자리를 기다리던 연결처럼 아직 받지 않은 연결의 메시지도 사라지며, 이 수에 들지 않는다. 보내던 요청의 응답은 20초까지 더 기다린다. 보내지 못한 것이 있으면 `messages lost`에 수를 남기고 종료 코드 1로 끝난다. 이미 저장됐지만 응답을 받지 못한 것도 이 수에 들 수 있다. 운영체제의 버퍼에 있던 것은 세지 못한다. 한 번 더 누르면 바로 끝난다.
+- TCP 연결은 64개까지 받고, 더 오면 자리가 날 때까지 기다리게 한다. 1시간 동안 쉬거나 메시지 하나를 1분 안에 끝내지 못한 연결은 닫는다. 닫힌 것을 모르고 보낸 첫 메시지는 사라질 수 있다.
+
 ## 이벤트 검색
 
 브라우저에서 `http://127.0.0.1:8080/#/search`를 연다. 검색식과 기간은 주소에 남아 새로고침, 뒤로 가기, 링크 공유에 쓸 수 있다. 시각은 브라우저의 시간대로 보인다. 이벤트의 시각을 누르면 상세가 열리고, 상세나 분포의 값을 누르면 검색 조건에 더해진다. "최근 1시간" 같은 기간은 이때도 현재를 기준으로 다시 잡는다.

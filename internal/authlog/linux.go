@@ -46,7 +46,7 @@ var (
 // Linux는 rsyslog가 파일에 쓰는 줄을 해석한다. 시각은 "Dec 25 13:00:01"이나 RFC 3339다. 연도와 시간대가 없으면
 // readAt과 zone으로 정한다. 센 결과가 없는 줄이면 false다.
 func Linux(line string, readAt time.Time, zone Zone) (Event, bool) {
-	at, rest, ok := syslogTime(line, readAt, zone)
+	at, rest, ok := Time(line, readAt, zone)
 	if !ok {
 		return Event{}, false
 	}
@@ -73,7 +73,8 @@ func Linux(line string, readAt time.Time, zone Zone) (Event, bool) {
 	return e, ok && e.finish()
 }
 
-func syslogTime(line string, readAt time.Time, zone Zone) (at time.Time, rest string, ok bool) {
+// Time은 줄 앞의 시각을 읽고 그 뒤를 rest로 반환한다. 읽는 형식과 규칙은 Linux와 같다.
+func Time(line string, readAt time.Time, zone Zone) (at time.Time, rest string, ok bool) {
 	if n := len(time.Stamp); len(line) > n && line[n] == ' ' {
 		if wall, err := time.Parse(time.Stamp, line[:n]); err == nil {
 			at, ok = zone.resolve(wall, readAt)
