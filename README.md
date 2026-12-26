@@ -328,7 +328,7 @@ go run ./cmd/collector -format windows-security -file "$HOME/security.xml" -stat
 
 `-format ecs`는 한 줄에 JSON 객체 하나인 [Elastic Common Schema](https://www.elastic.co/docs/reference/ecs) 이벤트를 읽는다. `{"source":{"ip":"..."}}`와 `{"source.ip":"..."}`를 모두 받고 섞여 있어도 된다. 뜻은 ECS 9.6.0을 기준으로 했다.
 
-`event.category`, `event.outcome`, `source.ip`, `user.name` 등이 이미 채워진 이벤트를 받는 형식이며, 원래 로그를 해석해 채우지는 않는다. Winlogbeat 8 이상과 Filebeat의 모듈은 이 값을 [Elasticsearch의 ingest 파이프라인](https://www.elastic.co/docs/reference/beats/winlogbeat/load-ingest-pipelines)에서 채운다. 그래서 `output.file`로 바로 쓴 파일을 읽으면 저장은 되지만 **기본 규칙 "반복 로그인 실패"가 울리지 않는다**. Windows 로그인은 [`windows-security`](#인증-로그), sshd는 [`linux-auth`](#인증-로그)를 쓴다.
+`event.category`, `event.outcome`, `source.ip`, `user.name` 등이 이미 채워진 이벤트를 받는 형식이며, 원래 로그를 해석해 채우지는 않는다. Winlogbeat 8 이상과 Filebeat의 모듈은 `event.category`, `source.ip`, `user.name`을 [Elasticsearch의 ingest 파이프라인](https://www.elastic.co/docs/reference/beats/winlogbeat/load-ingest-pipelines)에서 채운다. 그래서 `output.file`로 바로 쓴 파일을 읽으면 저장은 되지만 **기본 규칙 "반복 로그인 실패"가 울리지 않는다**. Windows 로그인은 [`windows-security`](#인증-로그), sshd는 [`linux-auth`](#인증-로그)를 쓴다.
 
 ```sh
 go run ./cmd/collector -format ecs -file events.ndjson -state ecs.state.json -source my-app
