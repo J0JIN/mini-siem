@@ -125,7 +125,7 @@
 |---|---|
 | 머리글 | 최소 높이 44px(`min-height`, 위아래 안쪽 11px, 줄 높이 20px, 아래 선 1px). `flex-wrap: wrap`이라 상태 문구가 길면 두 줄이 된다. 721px 이상에서만 `position: sticky; top: 0`이다. |
 | 왼쪽 탐색 | 폭 176px, 항목 높이 34px, 지금 화면은 왼쪽 3px 강조선 + `--selected` 배경 + 600. 고정하지 않는다. |
-| 고정된 머리글과 focus | `html { scroll-padding-top: 120px }`(721px 이상). 상태 문구가 길어 여러 줄이 된 머리글(QA 측정 최대 110px)에도 focus가 가리지 않는 값이다. |
+| 고정된 머리글과 focus | `html { scroll-padding-top: 128px }`(721px 이상). 상태 문구가 길어 여러 줄이 된 머리글(64바이트 이름까지 넣어 최대 118px)에도 focus가 가리지 않는 값이다. |
 | 본문 | 여백 12px 16px 24px. 문서 전체가 스크롤한다. |
 | 모서리 | 4px. 알약 모양은 상단의 열린 Alert 하나뿐이다. |
 | 줄 높이 | 목록과 표 약 29px(글자 한 줄 18.85px + 위아래 안쪽 4.575px씩 = 28px, 아래 선 1px). 정수로 맞추지 않는다. 입력란과 버튼 28px 이상 |
@@ -189,7 +189,7 @@
 
 ```css
 text-decoration: underline solid 1px;
-text-decoration-color: color-mix(in srgb, currentColor 32%, transparent);
+text-decoration-color: color-mix(in srgb, currentColor 49%, transparent);
 text-underline-offset: 3px;
 /* 가리키거나 focus가 오면 */
 text-decoration-color: currentColor;

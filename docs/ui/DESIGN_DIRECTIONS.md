@@ -126,11 +126,11 @@ B의 약점인 평범함은 심각도 막대, 강조색, 고정폭 값의 세 �
 
 ### 5.1 점선 밑줄을 무엇으로 대신하나
 
-밑줄은 남기고 모양을 바꾼다. **1px 실선, 글자색의 32%, 글자에서 3px 아래**다. 가리키거나 focus가 오면 글자색 100%가 된다.
+밑줄은 남기고 모양을 바꾼다. **1px 실선, 글자색의 49%(처음 32%는 대비 3:1에 못 미쳐 올림), 글자에서 3px 아래**다. 가리키거나 focus가 오면 글자색 100%가 된다.
 
 ```css
 text-decoration: underline solid 1px;
-text-decoration-color: color-mix(in srgb, currentColor 32%, transparent);
+text-decoration-color: color-mix(in srgb, currentColor 49%, transparent);
 text-underline-offset: 3px;
 ```
 
