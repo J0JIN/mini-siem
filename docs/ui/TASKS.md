@@ -28,7 +28,7 @@
 | UI-GLOBAL-001 | UX 진단, 디자인 기준, 첫 시안 | 디자인 | 전체 화면 진단, 공통 틀과 Overview 시안 | - | 사용자 확인 | DONE |
 | UI-GLOBAL-002 | 안전하게 바꿀 구조와 순서 파악 | 개발 | `web/`, `webtest/` 분석. 코드 변경 없음 | - | 마스터 검토 | DONE |
 | UI-GLOBAL-003 | 변경 전 기준선 기록 | QA | 전체 화면의 현재 동작과 필수 시나리오 | - | 1단계(서버 없이) 완료. 실제 화면 수동 확인은 실행 환경 대기 | BLOCKED |
-| UI-GLOBAL-004 | 공통 틀에 디자인 기준 적용 | 개발 | 색·글자·간격 변수, 머리글, 탐색, 공통 요소 | 001 확인, 002 | 공통 틀 시나리오, QA-001(강제 색상에서 현재 메뉴 표시) 수정, `qunit.html`을 `index.html`과 맞춤 | IN_PROGRESS |
+| UI-GLOBAL-004 | 공통 틀에 디자인 기준 적용 | 개발 | 색·글자·간격 변수, 머리글, 탐색, 공통 요소 | 001 확인, 002 | 공통 틀 시나리오, QA-001(강제 색상에서 현재 메뉴 표시)과 QA-002(고정 머리글이 focus를 가림) 수정, `qunit.html`을 `index.html`과 맞춤 | REWORK |
 | UI-OVERVIEW-001 | 중요한 수치와 Alert가 먼저 보이게 함 | 개발 | Overview | UI-GLOBAL-004 | Overview 시나리오 | BACKLOG |
 | UI-SEARCH-001 | 목록을 보며 연달아 조사 | 디자인 → 개발 | Search와 이벤트 상세 | UI-OVERVIEW-001 | Search 시나리오 | DESIGN |
 | UI-ALERTS-001 | Alert 분류와 처리 동선 단축 | 디자인 → 개발 | Alerts와 상세 | UI-SEARCH-001 | Alerts 시나리오 | BACKLOG |

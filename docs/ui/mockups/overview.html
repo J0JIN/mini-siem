@@ -496,7 +496,7 @@ function shellB(screen, main) {
 			<span class="range mono" title="지금 화면이 보여 주는 기간">${screen === "overview" ? D.range : "2026-12-26 13:32:00 ~ 14:32:00 (UTC+09:00)"}</span>
 			<div class="right">
 				${long ? `<span>수집 <span class="state state-unknown">${ic("unknown")}갱신 못 함 · 2026-12-26 14:31:37에 정상 · 마지막 3초 전 (기준 5분)</span></span>` : `<span>수집 <span class="state state-ok">${ic("ok")}정상 · 마지막 3초 전 (기준 5분)</span></span>`}
-				<a class="pill" href="#">${ic("alerts")}열린 Alert ${D.open}건${long ? " (갱신 못 함 · 2026-12-26 14:31:37의 값)" : ""}</a>
+				<a class="pill" href="#">열린 Alert ${D.open}건${long ? " (갱신 못 함 · 2026-12-26 14:31:37의 값)" : ""}</a>
 				${long ? `<span>API <span class="state state-warning">${ic("warn")}DB 준비 안 됨: clickhouse, postgres</span></span>` : `<span class="nw">API <span class="state state-ok">${ic("ok")}정상</span></span>`}
 				<span class="nw">${ic("user")} analyst01 <button class="quiet">로그아웃</button></span>
 			</div>
