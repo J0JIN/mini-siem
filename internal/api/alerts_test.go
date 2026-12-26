@@ -568,8 +568,9 @@ func TestAlertLargeEvidence(t *testing.T) {
 	env := openRulesAPI(t)
 	id := env.create(t, nil)
 	large := fields{"src_ip": "10.0.0.8", "attributes": fields{"long": strings.Repeat("a", 250<<10)}} // message보다 메모리를 더 쓴다.
-	for range 2 {
-		env.ingest(t, slices.Repeat([]fields{large}, 50)...)
+	// 한 요청에 50개(약 12.5MB)를 넣으면 race와 느린 러너에서 저장이 요청 시간 제한을 넘는다. 근거의 한도인 100개를 나눠 넣는다.
+	for range 10 {
+		env.ingest(t, slices.Repeat([]fields{large}, 10)...)
 	}
 	call[any](t, env, "POST", "/"+id+"/run", "", 200)
 	clickhousetest.Exec(t, env.ctx, env.conn, "INSERT INTO events SELECT * FROM events SETTINGS max_memory_usage = 536870912")
