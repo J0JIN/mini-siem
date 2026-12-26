@@ -186,6 +186,11 @@ test("키보드만으로 규칙을 만들고 켜고, Alert를 열어 상태를 �
 		}
 		await expect(locator).toBeFocused();
 		expect(await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle)).toBe("solid");
+		expect(await page.evaluate(() => {
+			const el = document.activeElement;
+			return !el.closest("#app-root") || !!el.closest("dialog") ||
+				el.getBoundingClientRect().top >= document.querySelector(".app-header").getBoundingClientRect().bottom;
+		}), "고정된 머리글이 focus를 가리지 않는다").toBe(true);
 	};
 	const act = async (locator) => { await tabTo(locator); await page.keyboard.press("Enter"); };
 	const fill = async (locator, value) => { await tabTo(locator); await page.keyboard.press("Control+A"); await page.keyboard.insertText(value); };

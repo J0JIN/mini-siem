@@ -97,6 +97,8 @@ QUnit.module("overview.js", function (hooks) {
 		assert.deepEqual(texts($(".recent-alerts a")), ["Alert 1", HTML]);
 		assert.true(text(".recent-alerts li:first").includes("열림"));
 		assert.true(text(".recent-alerts li:last").includes("닫힘"));
+		assert.deepEqual($(".recent-alerts .alert-status").map(function () { return this.className; }).get(),
+			["alert-status status-open", "alert-status status-closed"]);
 		assert.deepEqual(texts(field("severity").find("a")), ["5 치명", "2 낮음"], "심각도가 높은 순서다");
 		assert.deepEqual(texts(field("source_type").find("li")), ["auth1,234"]);
 		assert.deepEqual(texts(field("username").find("a")), ["(값 없음)", HTML]);

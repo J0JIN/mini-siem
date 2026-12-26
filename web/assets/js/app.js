@@ -29,9 +29,12 @@
 	}
 
 	function readHealth() {
-		// 같은 글자를 다시 넣어도 화면 낭독기가 읽을 수 있어 바뀔 때만 넣는다.
+		// 같은 글자를 다시 넣어도 화면 낭독기가 읽을 수 있어 바뀔 때만 넣는다. 정상이 아니면 모두 주의다.
 		const $status = $("#health-status");
-		const show = function (text) { if ($status.text() !== text) $status.text(text); };
+		const show = function (text) {
+			$status.attr("class", "state state-" + (text === "정상" ? "ok" : "warning"));
+			if ($status.text() !== text) $status.text(text);
+		};
 		return api.health().then(function () {
 			show("정상");
 		}, function (error) {

@@ -227,7 +227,13 @@ test("키보드만으로 검색, 상세, 히스토그램, 페이지 이동을 �
 	const tabTo = async (locator) => {
 		for (let i = 0; i < 200; i++) {
 			await page.keyboard.press("Tab");
-			if (await locator.evaluate((el) => el === document.activeElement)) return;
+			if (!await locator.evaluate((el) => el === document.activeElement)) continue;
+			expect(await page.evaluate(() => {
+				const el = document.activeElement;
+				return !el.closest("#app-root") || !!el.closest("dialog") ||
+					el.getBoundingClientRect().top >= document.querySelector(".app-header").getBoundingClientRect().bottom;
+			}), "고정된 머리글이 focus를 가리지 않는다").toBe(true);
+			return;
 		}
 		throw new Error("Tab으로 닿지 않음: " + locator);
 	};

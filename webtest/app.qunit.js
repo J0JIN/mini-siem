@@ -95,6 +95,7 @@ QUnit.module("app.js health 표시", function () {
 	QUnit.test("정상", async function (assert) {
 		const body = { status: "ok", components: { api: "ok", clickhouse: "ok", postgres: "ok" } };
 		assert.equal(await statusFor(assert, 200, body), "정상");
+		assert.equal($("#health-status")[0].className, "state state-ok");
 	});
 
 	QUnit.test.each("503이면 준비되지 않은 DB만 표시", {
@@ -104,10 +105,12 @@ QUnit.module("app.js health 표시", function () {
 	}, async function (assert, [dbs, want]) {
 		const body = { status: "degraded", components: { api: "ok", ...dbs }, code: "database_unavailable" };
 		assert.equal(await statusFor(assert, 503, body), want);
+		assert.equal($("#health-status")[0].className, "state state-warning");
 	});
 
 	QUnit.test("API 응답 없음", async function (assert) {
 		assert.equal(await statusFor(assert, 0, ""), "API 응답 없음");
+		assert.equal($("#health-status")[0].className, "state state-warning");
 	});
 
 	QUnit.test.each("components가 없는 오류", {
