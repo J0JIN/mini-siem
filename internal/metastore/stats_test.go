@@ -34,11 +34,11 @@ func TestRuleStats(t *testing.T) {
 
 	disabled := spec("disabled")
 	disabled.Enabled = false
-	must[Rule](t)(s.at(-time.Hour).CreateRule(ctx, disabled))
-	must[Rule](t)(s.at(0).CreateRule(ctx, spec("first")))
+	must[Rule](t)(s.at(-time.Hour).CreateRule(ctx, "tester", disabled))
+	must[Rule](t)(s.at(0).CreateRule(ctx, "tester", spec("first")))
 	check("예정 시각 전", -time.Millisecond, RuleStats{})
 	check("예정 시각", 0, RuleStats{Overdue: 1})
-	must[Rule](t)(s.at(10*time.Second).CreateRule(ctx, spec("second")))
+	must[Rule](t)(s.at(10*time.Second).CreateRule(ctx, "tester", spec("second")))
 	check("가장 오래 밀린 규칙", 12500*time.Millisecond, RuleStats{Overdue: 2, Delay: 12500 * time.Millisecond})
 
 	// 실행 중인 규칙도 끝날 때까지 밀린 것이다. 끝나면 다음 예정은 15초 뒤다.
@@ -63,7 +63,7 @@ func TestRuleStats(t *testing.T) {
 // 이력이 많아도 최근 구간의 행만 읽는다.
 func TestRuleStatsPlan(t *testing.T) {
 	s, ctx := openStore(t)
-	rule := must[Rule](t)(s.at(0).CreateRule(ctx, spec("busy")))
+	rule := must[Rule](t)(s.at(0).CreateRule(ctx, "tester", spec("busy")))
 	insertRuns(t, ctx, s, rule.ID, "1 day", 190_000)
 	insertRuns(t, ctx, s, rule.ID, "1 minute", 1_000)
 	for _, step := range []string{"통계 없음", "ANALYZE 뒤"} {

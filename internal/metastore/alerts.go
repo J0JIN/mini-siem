@@ -202,7 +202,7 @@ func (s *Store) GetAlert(ctx context.Context, id string) (Alert, error) {
 }
 
 // SetAlertStatus는 Alert의 상태를 바꾼다. Alert가 없으면 ErrNotFound, 허용하지 않는 전이면 ErrTransition을 반환한다.
-func (s *Store) SetAlertStatus(ctx context.Context, id, status string) (Alert, error) {
+func (s *Store) SetAlertStatus(ctx context.Context, by Actor, id, status string) (Alert, error) {
 	previous, known := previousStatuses[status]
 	var v validator
 	v.check(known, "status", "is not a valid status")
@@ -210,36 +210,70 @@ func (s *Store) SetAlertStatus(ctx context.Context, id, status string) (Alert, e
 		return Alert{}, err
 	}
 	// 현재 상태를 UPDATE의 조건으로 확인해야 동시에 바꿔도 한쪽만 성공한다.
-	rows, _ := s.pool.Query(ctx, "UPDATE alerts SET status = $2, updated_at = "+s.clock+`
-		WHERE id = $1 AND status = ANY($3) RETURNING `+alertColumns, parseID(id), status, previous)
-	alert, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Alert])
-	if errors.Is(err, pgx.ErrNoRows) {
+	var alert Alert
+	err := s.change(ctx, "set alert status", func(tx pgx.Tx) error {
+		rows, _ := tx.Query(ctx, "UPDATE alerts SET status = $2, updated_at = "+s.clock+`
+			WHERE id = $1 AND status = ANY($3) RETURNING `+alertColumns+", old.status AS before", parseID(id), status, previous)
+		changed, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[changedAlert])
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrTransition
+		}
+		if err != nil {
+			return err
+		}
+		alert = changed.Alert
+		return s.auditAlert(ctx, tx, by, actionAlertStatus, alert, "status", [2]string{changed.Before, status})
+	})
+	if errors.Is(err, ErrTransition) {
 		if _, err := s.GetAlert(ctx, id); err != nil {
 			return Alert{}, err
 		}
-		err = ErrTransition
 	}
 	if err != nil {
-		return Alert{}, fmt.Errorf("set alert status: %w", safeError(ctx, err))
+		return Alert{}, err
 	}
 	return alert, nil
 }
 
+// changedAlert은 바꾼 Alert와 바꾼 열의 앞의 값이다.
+type changedAlert struct {
+	Alert
+	Before string
+}
+
+// auditAlert은 어느 규칙의 어떤 그룹이었는지 함께 적는다. 규칙이 지워진 뒤에도 기록만으로 알 수 있어야 한다.
+func (s *Store) auditAlert(ctx context.Context, tx pgx.Tx, by Actor, action string, alert Alert, key string, value any) error {
+	return s.audit(ctx, tx, by, action, alert.ID, map[string]any{
+		"rule_id": alert.RuleID, "rule_name": alert.RuleName, "group_key": alert.GroupKey, key: value})
+}
+
 // SetAlertAssignee는 상태와 관계없이 담당자만 바꾼다. 빈 문자열이면 담당자를 비운다. 동시에 바꾸면 나중 것이 남는다.
-// Alert가 없으면 ErrNotFound를 반환한다.
-func (s *Store) SetAlertAssignee(ctx context.Context, id, assignee string) (Alert, error) {
+// Alert가 없으면 ErrNotFound를 반환한다. 담당자가 그대로면 감사 로그에 적지 않는다.
+func (s *Store) SetAlertAssignee(ctx context.Context, by Actor, id, assignee string) (Alert, error) {
 	var v validator
 	v.text("assignee", assignee, 0, 200)
 	if err := v.err(); err != nil {
 		return Alert{}, err
 	}
-	rows, _ := s.pool.Query(ctx, "UPDATE alerts SET assignee = $2, updated_at = "+s.clock+" WHERE id = $1 RETURNING "+alertColumns, parseID(id), assignee)
-	alert, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Alert])
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = ErrNotFound
-	}
+	var alert Alert
+	err := s.change(ctx, "set alert assignee", func(tx pgx.Tx) error {
+		rows, _ := tx.Query(ctx, "UPDATE alerts SET assignee = $2, updated_at = "+s.clock+" WHERE id = $1 RETURNING "+alertColumns+", old.assignee AS before",
+			parseID(id), assignee)
+		changed, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[changedAlert])
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		alert = changed.Alert
+		if changed.Before == assignee {
+			return nil
+		}
+		return s.auditAlert(ctx, tx, by, actionAlertAssignee, alert, "assignee", [2]string{changed.Before, assignee})
+	})
 	if err != nil {
-		return Alert{}, fmt.Errorf("set alert assignee: %w", safeError(ctx, err))
+		return Alert{}, err
 	}
 	return alert, nil
 }
@@ -251,8 +285,8 @@ type AlertNote struct {
 }
 
 // AddAlertNote는 메모를 덧붙인다. alerts의 행은 바꾸지 않는다.
-// Alert가 없으면 ErrNotFound, 이미 MaxAlertNotes개면 ErrNoteLimit를 반환한다.
-func (s *Store) AddAlertNote(ctx context.Context, id, body string) (AlertNote, error) {
+// Alert가 없으면 ErrNotFound, 이미 MaxAlertNotes개면 ErrNoteLimit를 반환한다. 감사 로그에는 메모의 내용 대신 번호를 적는다.
+func (s *Store) AddAlertNote(ctx context.Context, by Actor, id, body string) (AlertNote, error) {
 	var v validator
 	v.text("body", body, 1, 4096)
 	v.check(body == "" || strings.TrimSpace(body) != "", "body", "must not be blank")
@@ -260,20 +294,35 @@ func (s *Store) AddAlertNote(ctx context.Context, id, body string) (AlertNote, e
 		return AlertNote{}, err
 	}
 	// CreateSavedSearch처럼 잠그지 않고 센다. 동시에 덧붙이면 그 요청 수만큼 상한을 넘을 수 있지만 다음 메모부터는 막힌다.
-	rows, _ := s.pool.Query(ctx, `
-		INSERT INTO alert_notes (alert_id, body, created_at)
-		SELECT id, $2::text, `+s.clock+` FROM alerts
-		WHERE id = $1 AND (SELECT count(*) FROM alert_notes WHERE alert_id = $1) < $3
-		RETURNING body, created_at`, parseID(id), body, MaxAlertNotes)
-	note, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[AlertNote])
-	if errors.Is(err, pgx.ErrNoRows) {
+	var note AlertNote
+	err := s.change(ctx, "add alert note", func(tx pgx.Tx) error {
+		var noteID int64
+		alert := Alert{ID: id}
+		err := tx.QueryRow(ctx, `
+			WITH alert AS (SELECT id, rule_id, rule_name, group_key FROM alerts WHERE id = $1),
+			note AS (
+				INSERT INTO alert_notes (alert_id, body, created_at)
+				SELECT id, $2::text, `+s.clock+` FROM alert
+				WHERE (SELECT count(*) FROM alert_notes WHERE alert_id = $1) < $3
+				RETURNING id, body, created_at
+			)
+			SELECT note.id, body, created_at, alert.id, rule_id, rule_name, group_key FROM note, alert`, parseID(id), body, MaxAlertNotes).
+			Scan(&noteID, &note.Body, &note.CreatedAt, &alert.ID, &alert.RuleID, &alert.RuleName, &alert.GroupKey)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNoteLimit
+		}
+		if err != nil {
+			return err
+		}
+		return s.auditAlert(ctx, tx, by, actionAlertNote, alert, "note_id", noteID)
+	})
+	if errors.Is(err, ErrNoteLimit) {
 		if _, err := s.GetAlert(ctx, id); err != nil {
 			return AlertNote{}, err
 		}
-		err = ErrNoteLimit
 	}
 	if err != nil {
-		return AlertNote{}, fmt.Errorf("add alert note: %w", safeError(ctx, err))
+		return AlertNote{}, err
 	}
 	return note, nil
 }

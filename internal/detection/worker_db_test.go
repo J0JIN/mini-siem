@@ -142,7 +142,7 @@ func (env workerEnv) rule(t *testing.T, name string, change func(*metastore.Rule
 	if change != nil {
 		change(&s)
 	}
-	rule, err := env.rules.CreateRule(env.ctx, s)
+	rule, err := env.rules.CreateRule(env.ctx, "tester", s)
 	if err != nil {
 		t.Fatal(err)
 	}

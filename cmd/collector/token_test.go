@@ -41,7 +41,7 @@ func TestTokenDatabase(t *testing.T) {
 	newToken := func(name string) string {
 		t.Helper()
 		token := auth.NewSecret()
-		if err := accounts.CreateIngestToken(ctx, name, auth.Digest(token)); err != nil {
+		if err := accounts.CreateIngestToken(ctx, metastore.AdminCommand, name, auth.Digest(token)); err != nil {
 			t.Fatal(err)
 		}
 		return token
@@ -132,7 +132,7 @@ func TestTokenDatabase(t *testing.T) {
 	first := newToken("first")
 	run(first, func() {
 		sent()
-		if err := accounts.DisableIngestToken(ctx, "first"); err != nil {
+		if err := accounts.DisableIngestToken(ctx, metastore.AdminCommand, "first"); err != nil {
 			t.Fatal(err)
 		}
 		mu.Lock()

@@ -74,30 +74,57 @@ func (r RuleSpec) Validate() error {
 	return v.err()
 }
 
+// args는 사용자가 정하는 모든 열의 이름과 값이다. 감사 로그에도 이 이름으로 적는다.
 func (r RuleSpec) args() pgx.NamedArgs {
 	return pgx.NamedArgs{
 		"name": r.Name, "description": r.Description, "enabled": r.Enabled, "query": r.Query,
-		"window": r.WindowSeconds, "threshold": r.Threshold, "group_by": r.GroupBy, "distinct_field": r.DistinctField, "severity": r.Severity,
-		"cooldown": r.CooldownSeconds, "schedule": r.ScheduleSeconds,
+		"window_seconds": r.WindowSeconds, "threshold": r.Threshold, "group_by": r.GroupBy, "distinct_field": r.DistinctField, "severity": r.Severity,
+		"cooldown_seconds": r.CooldownSeconds, "schedule_seconds": r.ScheduleSeconds,
 	}
 }
 
+// changes는 after에서 달라진 열마다 앞뒤의 값이다.
+func (r RuleSpec) changes(after RuleSpec) map[string]any {
+	changes, values := map[string]any{}, after.args()
+	for column, old := range r.args() {
+		if values[column] != old {
+			changes[column] = [2]any{old, values[column]}
+		}
+	}
+	return changes
+}
+
 // CreateRule은 규칙을 저장한다. 활성화된 규칙은 바로 실행 대상이 된다.
-func (s *Store) CreateRule(ctx context.Context, spec RuleSpec) (Rule, error) {
+func (s *Store) CreateRule(ctx context.Context, by Actor, spec RuleSpec) (Rule, error) {
 	if err := spec.Validate(); err != nil {
 		return Rule{}, err
 	}
-	return s.rule(ctx, "create rule", `
+	var rule Rule
+	err := s.change(ctx, "create rule", func(tx pgx.Tx) (err error) {
+		rule, err = readRule(ctx, tx, `
 		INSERT INTO rules (name, description, enabled, query, window_seconds, threshold, group_by, distinct_field, severity,
 			cooldown_seconds, schedule_seconds, next_run_at, created_at, updated_at)
-		VALUES (@name, @description, @enabled, @query, @window, @threshold, @group_by, @distinct_field, @severity,
-			@cooldown, @schedule, `+s.clock+`, `+s.clock+`, `+s.clock+`)
+		VALUES (@name, @description, @enabled, @query, @window_seconds, @threshold, @group_by, @distinct_field, @severity,
+			@cooldown_seconds, @schedule_seconds, `+s.clock+`, `+s.clock+`, `+s.clock+`)
 		RETURNING `+ruleColumns+lastRunColumn, spec.args())
+		if err != nil {
+			return err
+		}
+		return s.audit(ctx, tx, by, actionRuleCreate, rule.ID, rule.args())
+	})
+	if err != nil {
+		return Rule{}, err
+	}
+	return rule, nil
 }
 
 // GetRule은 규칙이 없으면 ErrNotFound를 반환한다.
 func (s *Store) GetRule(ctx context.Context, id string) (Rule, error) {
-	return s.rule(ctx, "get rule", "SELECT "+ruleColumns+lastRunColumn+" FROM rules WHERE id = $1", parseID(id))
+	rule, err := readRule(ctx, s.pool, "SELECT "+ruleColumns+lastRunColumn+" FROM rules WHERE id = $1", parseID(id))
+	if err != nil {
+		return Rule{}, fmt.Errorf("get rule: %w", safeError(ctx, err))
+	}
+	return rule, nil
 }
 
 // GetRuleNow는 규칙과 지금의 DB 시각을 함께 읽는다. 규칙을 맡지 않고 평가할 때 쓴다.
@@ -126,42 +153,65 @@ func (s *Store) ListRules(ctx context.Context) ([]Rule, error) {
 
 // UpdateRule은 규칙의 내용을 모두 바꾸고 바로 실행 대상으로 만든다. 규칙이 없으면 ErrNotFound를 반환한다.
 // 실행 중이던 평가는 이전 내용으로 계산한 것이므로 lease를 없애 그 결과를 버린다.
-func (s *Store) UpdateRule(ctx context.Context, id string, spec RuleSpec) (Rule, error) {
+// 내용이 그대로면 감사 로그에 적지 않는다.
+func (s *Store) UpdateRule(ctx context.Context, by Actor, id string, spec RuleSpec) (Rule, error) {
 	if err := spec.Validate(); err != nil {
 		return Rule{}, err
 	}
 	args := spec.args()
 	args["id"] = parseID(id)
-	return s.rule(ctx, "update rule", `
+	var rule Rule
+	err := s.change(ctx, "update rule", func(tx pgx.Tx) error {
+		// UPDATE와 같은 잠금이다.
+		before, err := readRule(ctx, tx, "SELECT "+ruleColumns+lastRunColumn+" FROM rules WHERE id = $1 FOR NO KEY UPDATE", args["id"])
+		if err != nil {
+			return err
+		}
+		rule, err = readRule(ctx, tx, `
 		UPDATE rules SET name = @name, description = @description, enabled = @enabled, query = @query,
-			window_seconds = @window, threshold = @threshold, group_by = @group_by, distinct_field = @distinct_field, severity = @severity,
-			cooldown_seconds = @cooldown, schedule_seconds = @schedule,
+			window_seconds = @window_seconds, threshold = @threshold, group_by = @group_by, distinct_field = @distinct_field, severity = @severity,
+			cooldown_seconds = @cooldown_seconds, schedule_seconds = @schedule_seconds,
 			next_run_at = `+s.clock+`, updated_at = `+s.clock+`, lease_token = NULL, lease_expires_at = NULL
 		WHERE id = @id RETURNING `+ruleColumns+lastRunColumn, args)
+		if err != nil {
+			return err
+		}
+		changes := before.changes(rule.RuleSpec)
+		if len(changes) == 0 {
+			return nil
+		}
+		return s.audit(ctx, tx, by, actionRuleUpdate, rule.ID, map[string]any{"name": before.Name, "changes": changes})
+	})
+	if err != nil {
+		return Rule{}, err
+	}
+	return rule, nil
 }
 
 // DeleteRule은 규칙과 실행 이력을 지운다. Alert는 남는다. 규칙이 없으면 ErrNotFound를 반환한다.
-func (s *Store) DeleteRule(ctx context.Context, id string) error {
-	tag, err := s.pool.Exec(ctx, "DELETE FROM rules WHERE id = $1", parseID(id))
-	if err == nil && tag.RowsAffected() == 0 {
-		err = ErrNotFound
-	}
-	if err != nil {
-		return fmt.Errorf("delete rule: %w", safeError(ctx, err))
-	}
-	return nil
+func (s *Store) DeleteRule(ctx context.Context, by Actor, id string) error {
+	return s.change(ctx, "delete rule", func(tx pgx.Tx) error {
+		rule, err := readRule(ctx, tx, "DELETE FROM rules WHERE id = $1 RETURNING "+ruleColumns+lastRunColumn, parseID(id))
+		if err != nil {
+			return err
+		}
+		return s.audit(ctx, tx, by, actionRuleDelete, rule.ID, rule.args())
+	})
 }
 
-func (s *Store) rule(ctx context.Context, action, query string, args ...any) (Rule, error) {
-	rows, _ := s.pool.Query(ctx, query, args...) // 오류는 CollectExactlyOneRow가 반환한다.
+// querier는 연결 풀이나 트랜잭션이다.
+type querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// readRule의 오류는 드라이버의 것이다. 호출하는 쪽이 safeError로 바꾼다.
+func readRule(ctx context.Context, db querier, query string, args ...any) (Rule, error) {
+	rows, _ := db.Query(ctx, query, args...) // 오류는 CollectExactlyOneRow가 반환한다.
 	rule, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Rule])
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}
-	if err != nil {
-		return Rule{}, fmt.Errorf("%s: %w", action, safeError(ctx, err))
-	}
-	return rule, nil
+	return rule, err
 }
 
 // Claim은 worker 하나가 lease 동안 맡은 규칙이다.
@@ -175,13 +225,25 @@ type Claim struct {
 // ClaimRule은 실행할 때가 됐고 아무도 맡지 않은 활성 규칙 중 가장 오래 기다린 것을 lease 동안 맡는다.
 // 맡을 규칙이 없으면 ok가 false다. lease는 연장할 수 없으므로 평가의 제한 시간보다 길어야 한다.
 func (s *Store) ClaimRule(ctx context.Context, lease time.Duration) (claim Claim, ok bool, err error) {
-	return s.claim(ctx, lease, "enabled AND next_run_at <= "+s.clock)
+	claim, ok, err = s.claim(ctx, s.pool, lease, "enabled AND next_run_at <= "+s.clock)
+	if err != nil {
+		return Claim{}, false, fmt.Errorf("claim rule: %w", safeError(ctx, err))
+	}
+	return claim, ok, nil
 }
 
 // ClaimRuleByID는 실행할 때나 활성화 여부와 관계없이 규칙 하나를 맡는다. 나머지는 ClaimRule과 같다.
 // 규칙이 없으면 ErrNotFound, 이미 실행 중이거나 다른 트랜잭션이 바꾸는 중이면 ErrRuleBusy를 반환한다.
-func (s *Store) ClaimRuleByID(ctx context.Context, id string, lease time.Duration) (Claim, error) {
-	claim, ok, err := s.claim(ctx, lease, "id = $2", parseID(id))
+// 사람이 직접 실행할 때만 쓴다. 맡은 때 감사 로그에 적으며, 실행의 결과는 실행 이력에 있다.
+func (s *Store) ClaimRuleByID(ctx context.Context, by Actor, id string, lease time.Duration) (Claim, error) {
+	var claim Claim
+	var ok bool
+	err := s.change(ctx, "claim rule", func(tx pgx.Tx) (err error) {
+		if claim, ok, err = s.claim(ctx, tx, lease, "id = $2", parseID(id)); err != nil || !ok {
+			return err
+		}
+		return s.audit(ctx, tx, by, actionRuleRun, claim.ID, map[string]any{"name": claim.Name})
+	})
 	if err != nil {
 		return Claim{}, err
 	}
@@ -195,11 +257,12 @@ func (s *Store) ClaimRuleByID(ctx context.Context, id string, lease time.Duratio
 }
 
 // claim은 condition에 맞고 아무도 맡지 않은 규칙 중 가장 오래 기다린 것을 맡는다. condition의 인자는 $2부터다.
-func (s *Store) claim(ctx context.Context, lease time.Duration, condition string, args ...any) (claim Claim, ok bool, err error) {
+// 오류는 readRule처럼 호출하는 쪽이 바꾼다.
+func (s *Store) claim(ctx context.Context, db querier, lease time.Duration, condition string, args ...any) (claim Claim, ok bool, err error) {
 	if lease <= 0 {
-		return Claim{}, false, errors.New("claim rule: lease must be positive")
+		return Claim{}, false, errLease
 	}
-	rows, _ := s.pool.Query(ctx, `
+	rows, _ := db.Query(ctx, `
 		UPDATE rules SET lease_token = gen_random_uuid(), lease_expires_at = `+s.clock+` + $1::interval
 		WHERE id = (
 			SELECT id FROM rules
@@ -211,10 +274,7 @@ func (s *Store) claim(ctx context.Context, lease time.Duration, condition string
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Claim{}, false, nil
 	}
-	if err != nil {
-		return Claim{}, false, fmt.Errorf("claim rule: %w", safeError(ctx, err))
-	}
-	return claim, true, nil
+	return claim, err == nil, err
 }
 
 // Result는 규칙을 한 번 평가한 결과다.
