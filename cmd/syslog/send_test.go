@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -67,6 +68,7 @@ type fixture struct {
 	*server
 	store     memoryStore
 	api       http.Handler
+	mu        sync.Mutex
 	intercept func(w http.ResponseWriter, r *http.Request) error // nil이면 api가 응답한다.
 	requests  []request
 	logs      bytes.Buffer
@@ -81,6 +83,8 @@ func (f *fixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.requests = append(f.requests, request{time.Now(), r.Header.Get("Idempotency-Key"), string(body)})
 	rec := httptest.NewRecorder()
 	if f.intercept == nil {
@@ -106,6 +110,19 @@ func inBubble(t *testing.T, name string, test func(t *testing.T, f *fixture)) {
 			}
 		})
 	})
+}
+
+// reply는 다음 요청부터 응답할 방법을 바꾼다.
+func (f *fixture) reply(intercept func(http.ResponseWriter, *http.Request) error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.intercept = intercept
+}
+
+// pause는 d가 지나고 더 할 일이 없을 때까지 기다린다. 그 뒤에는 요청과 저장한 것을 읽어도 된다.
+func (f *fixture) pause(d time.Duration) {
+	time.Sleep(d)
+	synctest.Wait()
 }
 
 // put은 큐에 메시지를 넣는다. 자리가 없으면 기다린다.
@@ -141,14 +158,14 @@ func respond(status int, body string) func(http.ResponseWriter, *http.Request) e
 func TestBatches(t *testing.T) {
 	inBubble(t, "적으면 1초 모아서", func(t *testing.T, f *fixture) {
 		f.put("<1>a")
-		time.Sleep(batchDelay / 2)
+		f.pause(batchDelay / 2)
 		f.packet([]byte("<1>b"), sender)
-		time.Sleep(batchDelay)
+		f.pause(batchDelay)
 		if len(f.requests) != 1 || f.requests[0].at.Sub(f.started) != batchDelay || f.udpBytes.Load() != 0 {
 			t.Errorf("%+v", f.requests)
 		}
 		f.put("\n", "<1>c")
-		time.Sleep(2 * batchDelay)
+		f.pause(2 * batchDelay)
 		if n := f.stop(); n != 0 || len(f.requests) != 2 || f.requests[0].key == f.requests[1].key {
 			t.Errorf("못 보낸 것 %d, %+v", n, f.requests)
 		}
@@ -158,12 +175,12 @@ func TestBatches(t *testing.T) {
 		for range event.MaxBulkEvents + 10 {
 			f.put("<1>a")
 		}
-		time.Sleep(batchDelay)
+		f.pause(batchDelay)
 		big := "<1>" + strings.Repeat("x", 30<<10)
 		for range 200 {
 			f.put(big)
 		}
-		time.Sleep(batchDelay)
+		f.pause(batchDelay)
 		f.stop()
 		// 수의 한도는 되풀이하는 메시지가 넘지 않게 여유를 둔다. 크기의 한도로도 나뉜다.
 		if n := strings.Count(f.requests[0].body, "\n"); n != event.MaxBulkEvents-maxRepeat+1 || f.requests[0].at != f.started {
@@ -187,7 +204,7 @@ func TestBatches(t *testing.T) {
 		for range 100 {
 			f.packet([]byte("<1>udp"), sender)
 		}
-		time.Sleep(10 * batchDelay)
+		f.pause(10 * batchDelay)
 		f.stop()
 		if n := strings.Count(f.requests[0].body, "<1>udp"); n != 100 || len(f.store.messages) != 5*event.MaxBulkEvents+100 {
 			t.Errorf("첫 요청의 UDP %d건, %d건 저장", n, len(f.store.messages))
@@ -195,7 +212,7 @@ func TestBatches(t *testing.T) {
 	})
 	inBubble(t, "반복 상한", func(t *testing.T, f *fixture) {
 		f.put("<38>1 - h sshd - - - message repeated 5000 times: [ " + failedLogin + "]")
-		time.Sleep(2 * batchDelay)
+		f.pause(2 * batchDelay)
 		f.stop()
 		if len(f.store.messages) != maxRepeat || !strings.Contains(f.logs.String(), "counted only up to the limit") {
 			t.Errorf("%d건, %s", len(f.store.messages), f.logs.String())
@@ -224,9 +241,9 @@ func TestResponses(t *testing.T) {
 		"건수가 다른 200": {respond(200, `{"accepted":1}`), bulk.DefaultRetryAfter, "HTTP 200"},
 	} {
 		inBubble(t, name, func(t *testing.T, f *fixture) {
-			f.intercept = c.reply
+			f.reply(c.reply)
 			f.put("<1>SECRET a", "<1>SECRET b")
-			time.Sleep(batchDelay + 20*c.wait + time.Millisecond)
+			f.pause(batchDelay + 20*c.wait + time.Millisecond)
 			f.put("<1>later")
 			synctest.Wait()
 			if len(f.requests) != 21 {
@@ -240,8 +257,8 @@ func TestResponses(t *testing.T) {
 			if n := strings.Count(f.logs.String(), "retrying"); n != 2 || !strings.Contains(f.logs.String(), c.log) {
 				t.Errorf("경고 %d번: %s", n, f.logs.String())
 			}
-			f.intercept = nil
-			time.Sleep(c.wait + 2*batchDelay)
+			f.reply(nil)
+			f.pause(c.wait + 2*batchDelay)
 			if n := f.stop(); n != 0 {
 				t.Errorf("못 보낸 것 %d", n)
 			}
@@ -249,13 +266,13 @@ func TestResponses(t *testing.T) {
 		})
 	}
 	inBubble(t, "저장했지만 응답을 받지 못함", func(t *testing.T, f *fixture) {
-		f.intercept = func(_ http.ResponseWriter, r *http.Request) error {
+		f.reply(func(_ http.ResponseWriter, r *http.Request) error {
 			f.intercept = nil
 			f.api.ServeHTTP(httptest.NewRecorder(), r)
 			return errors.New("reset")
-		}
+		})
 		f.put("<1>a", "<1>a")
-		time.Sleep(batchDelay + 2*bulk.DefaultRetryAfter)
+		f.pause(batchDelay + 2*bulk.DefaultRetryAfter)
 		f.stop()
 		f.wantStored(t, "a", "a")
 		if len(f.requests) != 2 || !strings.Contains(f.logs.String(), "duplicates=2") {
@@ -267,10 +284,10 @@ func TestResponses(t *testing.T) {
 		old := message{[]byte("<1>SECRET"), time.Now().Add(-event.Retention - time.Hour), sender, "tcp", whole}
 		f.tcp <- old
 		f.put("<1>a")
-		time.Sleep(2 * batchDelay)
+		f.pause(2 * batchDelay)
 		f.tcp <- old
 		f.tcp <- old
-		time.Sleep(2 * batchDelay)
+		f.pause(2 * batchDelay)
 		f.put("<1>b")
 		if n := f.stop(); n != 0 || len(f.requests) != 3 {
 			t.Errorf("못 보낸 것 %d, 요청 %d번", n, len(f.requests))
@@ -283,10 +300,10 @@ func TestResponses(t *testing.T) {
 		}
 	})
 	inBubble(t, "DB가 값을 거부", func(t *testing.T, f *fixture) {
-		f.intercept = respond(422, `{"code":"storage_rejected","details":{"stored":1}}`)
+		f.reply(respond(422, `{"code":"storage_rejected","details":{"stored":1}}`))
 		f.put("<1>a", "<1>b")
-		time.Sleep(2 * batchDelay)
-		f.intercept = nil
+		f.pause(2 * batchDelay)
+		f.reply(nil)
 		f.put("<1>c")
 		f.stop()
 		f.wantStored(t, "c")
@@ -308,7 +325,7 @@ func TestStop(t *testing.T) {
 		f.wantStored(t, "a", "b")
 	})
 	inBubble(t, "한 번 실패해도 보냄", func(t *testing.T, f *fixture) {
-		f.intercept = func(http.ResponseWriter, *http.Request) error { f.intercept = nil; return errors.New("refused") }
+		f.reply(func(http.ResponseWriter, *http.Request) error { f.intercept = nil; return errors.New("refused") })
 		f.put("<1>a")
 		if n := f.stop(); n != 0 {
 			t.Errorf("못 보낸 것 %d", n)
@@ -316,9 +333,9 @@ func TestStop(t *testing.T) {
 		f.wantStored(t, "a")
 	})
 	inBubble(t, "API가 멈춤", func(t *testing.T, f *fixture) {
-		f.intercept = respond(503, "")
+		f.reply(respond(503, ""))
 		f.put("<1>a", "<1>b", "\n")
-		time.Sleep(2 * batchDelay)
+		f.pause(2 * batchDelay)
 		// 큐가 차서 기다리는 연결의 메시지까지 센다.
 		for i := range 5 {
 			f.packet(fmt.Appendf(nil, "<1>%d", i), sender)
@@ -330,7 +347,7 @@ func TestStop(t *testing.T) {
 				f.put("<1>c")
 			}
 		}()
-		time.Sleep(time.Minute)
+		f.pause(time.Minute)
 		at := time.Now()
 		f.cancel()
 		go func() { <-blocked; close(f.tcp); close(f.udp) }()
