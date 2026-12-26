@@ -173,7 +173,8 @@ func TestSyslogDatabase(t *testing.T) {
 	write(t, tcp, "<38>"+stamp+" web-1 sshd[1]: "+fail(1)+"\n")
 	write(t, tcp, "<38>1 "+full+" web-1 sshd 1 - - "+fail(2)+"\n")
 	frame := "<38>" + full + " web-1 sshd[1]: " + fail(3)
-	write(t, tcp, fmt.Sprintf("%d %s", len(frame), frame))
+	framed := dial(t, "tcp", c.tcp)
+	write(t, framed, fmt.Sprintf("%d %s", len(frame), frame))
 	write(t, udp, "<38>"+stamp+" web-1 sshd[1]: "+fail(4))
 	write(t, udp, "<38>1 - web-1 sshd-session 1 - - "+fail(5))
 	write(t, udp, "<34>1 - web-1 sshd 1 ID47 [a.b@1 c=\"d\" c=\"e\"] fatal: x")
@@ -219,13 +220,13 @@ func TestSyslogDatabase(t *testing.T) {
 		"<13>1 - odd a - - - \xff\xfe {\"a\":\"\\ud800\"}", `<13>1 - odd a - - - {"timestamp":"2026-12-25T00:00:00Z","severity":5}`, "<13>1 1970-01-01T00:00:00Z odd a - - - 옛날",
 	}
 	for _, text := range odd {
-		write(t, tcp, fmt.Sprintf("%d %s", len(text), text))
+		write(t, framed, fmt.Sprintf("%d %s", len(text), text))
 	}
 	stored("host = 'odd' AND severity = 1", uint64(len(odd)))
 	write(t, udp, "<13>1 - big a - - - "+strings.Repeat("x", 40000)) // 둘로 나뉜다.
 	stored("message LIKE 'xxxxx%'", 2)
 
-	// API를 멈춘다. TCP는 세 연결에서 형식을 바꿔 가며, UDP는 큐보다 많이 보낸다.
+	// API를 멈춘다. TCP는 세 연결에서 두 가지 나누는 방식으로, UDP는 큐보다 많이 보낸다.
 	server.Close()
 	write(t, tcp, "<13>1 - down a - - - first\n")
 	eventually(t, ctx, "전송 실패", func() bool { return c.find("send failed, retrying") != nil })
@@ -236,7 +237,7 @@ func TestSyslogDatabase(t *testing.T) {
 		writers.Go(func() {
 			for n := range perConnection {
 				text := fmt.Sprintf("<13>1 - tcp a - - - %d-%d %s", i, n, strings.Repeat("x", 1000))
-				if n%2 == i%2 {
+				if i == 0 {
 					write(t, conn, text+"\n")
 				} else {
 					write(t, conn, fmt.Sprintf("%d %s", len(text), text))
@@ -294,6 +295,45 @@ func kernelDrops(t *testing.T, address string) (drops uint64) {
 		}
 	}
 	return drops
+}
+
+// 종료할 때 운영체제의 버퍼에 이미 온 메시지도 저장한다. 실제 소켓으로 확인한다.
+func TestStopReceived(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	var mu sync.Mutex
+	store := &memoryStore{ids: map[string]bool{}}
+	handler := api.New(slog.New(slog.DiscardHandler), nil, nil, store, nil, testToken{})
+	requested, release := make(chan struct{}, 100), make(chan struct{})
+	api := serve(t, ctx, "127.0.0.1:0", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requested <- struct{}{}
+		<-release
+		mu.Lock()
+		defer mu.Unlock()
+		handler.ServeHTTP(w, r)
+	}))
+	listener, packets, err := open("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs strings.Builder
+	s := newServer(bulk.NewClient(1), "http://"+api.Addr+"/api/v1/events/bulk", tokenValue, slog.New(slog.NewTextHandler(&logs, nil)))
+	stopping, stop := context.WithCancel(ctx)
+	unsent := make(chan int, 1)
+	go func() { unsent <- s.run(stopping, listener, packets) }()
+	conn := dial(t, "tcp", listener.Addr().String())
+	write(t, conn, "<13>first\n")
+	<-requested // 이제 큐와 버퍼가 차면 나머지는 운영체제에 남는다.
+	const n = 8000
+	write(t, conn, strings.Repeat("<13>0123456789\n", n))
+	stop()
+	close(release)
+	if lost := <-unsent; lost != 0 || len(store.messages) != n+1 {
+		t.Errorf("못 보낸 것 %d, %d건 저장", lost, len(store.messages))
+	}
+	if !strings.Contains(logs.String(), "unread messages cannot be counted\" connections=1") {
+		t.Errorf("끊은 연결을 알리지 않았다: %s", logs.String())
+	}
 }
 
 func TestRefuse(t *testing.T) {

@@ -501,14 +501,14 @@ go run ./cmd/syslog
 logger --server 127.0.0.1 --port 5514 --tcp -p authpriv.info -t sshd 'Failed password for root from 192.0.2.1 port 50000 ssh2'
 ```
 
-rsyslog에서 보내는 설정이다. rsyslog 문서를 보고 적었고 **실제 rsyslog로는 확인하지 않았다**. 큐와 재시도를 켜 두지 않으면 이 프로그램이나 API가 멈춘 동안 rsyslog가 메시지를 버리거나 다른 로그까지 늦출 수 있다.
+rsyslog에서 보내는 설정이다. rsyslog 문서를 보고 적었고 **실제 rsyslog로는 확인하지 않았다**. 큐와 재시도를 켜 두지 않으면 이 프로그램이나 API가 멈춘 동안 rsyslog가 메시지를 버리거나 다른 로그까지 늦출 수 있다. 이 큐는 메모리에 기본 약 1,000건을 담고([버전마다 다를 수 있다](https://www.rsyslog.com/doc/rainerscript/queue_parameters.html)) 넘치면 버린다. 더 담으려면 `queue.size`를 정한다. 오래 멈춰 있었으면 rsyslog가 재시도 간격을 늘려, 다시 켠 뒤 보내기까지 [최대 30분](https://www.rsyslog.com/doc/configuration/actions.html) 걸릴 수 있다. `action.resumeIntervalMax`로 줄인다.
 
 ```text
 auth,authpriv.* action(type="omfwd" target="127.0.0.1" port="5514" protocol="tcp" TCP_Framing="octet-counted"
                        template="RSYSLOG_SyslogProtocol23Format" queue.type="LinkedList" action.resumeRetryCount="-1")
 ```
 
-**형식.** [RFC 5424](https://www.rfc-editor.org/rfc/rfc5424)와 [RFC 3164](https://www.rfc-editor.org/rfc/rfc3164)를 메시지마다 구분한다. RFC 3164의 자리에 RFC 3339 시각을 쓴 것도 읽는다. TCP에서는 앞에 길이를 붙이는 방식과 줄바꿈으로 나누는 방식([RFC 6587](https://www.rfc-editor.org/rfc/rfc6587))을 메시지마다 구분하며 한 연결에 섞여도 된다. UDP는 datagram 하나가 메시지 하나다.
+**형식.** [RFC 5424](https://www.rfc-editor.org/rfc/rfc5424)와 [RFC 3164](https://www.rfc-editor.org/rfc/rfc3164)를 메시지마다 구분한다. RFC 3164의 자리에 RFC 3339 시각을 쓴 것도 읽는다. TCP에서는 앞에 길이를 붙이는 방식과 줄바꿈으로 나누는 방식([RFC 6587](https://www.rfc-editor.org/rfc/rfc6587))을 모두 받는다. 어느 쪽인지는 연결의 첫 메시지로 정하고 바꾸지 않으므로 한 연결에 섞어 보내지 않는다. 줄바꿈은 LF와 CRLF만 알아보며, NUL로 끝내는 장비는 지원하지 않는다. UDP는 datagram 하나가 메시지 하나다.
 
 | 정규화 필드 | 값 |
 |---|---|
@@ -535,10 +535,11 @@ auth,authpriv.* action(type="omfwd" target="127.0.0.1" port="5514" protocol="tcp
 기본 규칙 "치명 이벤트"는 `severity=5` 한 건으로 울린다. alert와 crit은 sshd가 연결 하나를 오류로 끝낼 때도 쓰는 값이라 4로 둔다.
 
 - **로그인 기록:** sshd, su, sudo, PAM의 줄은 [`linux-auth`](#인증-로그)와 같은 줄만 같은 필드로 센다. `message repeated N times`도 같다. PRI가 없거나 RFC 3164에 시각이 없으면 프로그램을 알 수 없어 해석하지 않는다. collector와 rsyslog로 같은 로그를 함께 보내면 두 번 세므로 하나만 쓴다.
-- **시각:** 연도와 시간대가 없는 RFC 3164의 시각은 [`linux-auth`](#인증-로그)와 같이 정한다. 시각이 없거나(`-`) 읽을 수 없으면 받은 시각이다. 29일보다 오래됐거나 23시간 넘게 앞선 시각도 받은 시각으로 바꾸고 적힌 시각을 `attributes.syslog.timestamp`에 남긴다. 그대로 보내면 API가 거부할 수 있어서다. 그래서 아주 오래된 로그인 실패를 다시 보내면 지금 일어난 일로 센다.
+- **시각:** 연도와 시간대가 없는 RFC 3164의 시각은 [`linux-auth`](#인증-로그)와 같이 이 PC의 시간대로 정한다. UTC로 도는 컨테이너처럼 시간대가 다른 곳에서 보내면 몇 시간 어긋나 탐지에서 빠질 수 있으므로 RFC 5424로 보낸다. 시각이 없거나(`-`) 읽을 수 없으면 받은 시각이다. 29일보다 오래됐거나 23시간 넘게 앞선 시각도 받은 시각으로 바꾸고 적힌 시각을 `attributes.syslog.timestamp`에 남긴다. 그대로 보내면 API가 거부할 수 있어서다. 그래서 아주 오래된 로그인 실패를 다시 보내면 지금 일어난 일로 센다.
 - **읽을 수 없는 메시지:** 형식이 틀리면 버리지 않고 전체나 PRI 뒤를 `message`에 넣는다. JSON도 본문으로만 넣고 필드로 읽지 않는다. UTF-8이 아닌 글자는 `U+FFFD`로 바꾼다. 빈 메시지는 넘어간다.
 - **긴 메시지와 끊긴 메시지:** 32KiB를 넘으면 32KiB씩 여러 이벤트로 나눈다. 나눈 것과, 길이만큼 오지 않았거나 끝나기 전에 연결이 끊긴 것에는 `attributes.syslog.partial=true`를 붙이고 로그인 기록으로 해석하지 않는다. 줄바꿈 없이 정상으로 닫은 마지막 줄은 온전한 메시지로 본다. 제어 문자가 많아 이벤트가 256KiB를 넘으면 `original`을 뺀다.
-- **줄바꿈으로 나누는 방식의 한계:** 본문에 줄바꿈이 있으면 그 뒤가 새 메시지가 된다. 원래 로그에 남이 쓴 글이 들어가면 가짜 메시지를 끼워 넣을 수 있으므로, 보내는 프로그램이 지원하면 길이를 붙이는 방식을 쓴다. 길이가 틀리면 앞뒤 메시지가 합쳐지거나 나뉜다.
+- **길이가 틀렸을 때:** 길이가 실제보다 크면 뒤의 메시지가 합쳐진다. 작으면 남은 조각을 줄바꿈까지 `partial=true`로 저장하고 해석하지 않으며, 그다음 줄부터 다시 길이를 찾는다. 조각의 수는 `wrong message length`에 남긴다. 줄바꿈이 32KiB 안에 없거나 1분 안에 오지 않으면 거기까지 저장하고 연결을 닫는다. 읽지 않은 메시지는 사라지고 셀 수 없다.
+- **줄바꿈으로 나누는 방식의 한계:** 본문에 줄바꿈이 있으면 그 뒤가 새 메시지가 된다. 원래 로그에 남이 쓴 글이 들어가면 가짜 메시지를 끼워 넣을 수 있으므로, 보내는 프로그램이 지원하면 길이를 붙이는 방식을 쓴다.
 
 **유실**
 
@@ -547,7 +548,7 @@ auth,authpriv.* action(type="omfwd" target="127.0.0.1" port="5514" protocol="tcp
 - 401과 403이면 `check the ingest token` 경고를, 404 같은 응답이면 `send failed` 경고를 남기고 버리지 않고 기다린다. 토큰이나 주소를 바꾸려면 다시 실행해야 하며 그때 쌓인 것은 사라진다.
 - API가 멈추면 TCP는 256건까지 쌓고 읽기를 멈춰 보내는 쪽을 기다리게 한다. UDP는 20,000건이나 16MiB까지 쌓고 버리며, 버린 수를 10초마다 `udp queue full, messages dropped`에 남긴다. 운영체제의 버퍼가 넘쳐 버려진 UDP는 셀 수 없다(Linux는 `/proc/net/udp`의 `drops`에 있다).
 - API가 거부한 수는 `events rejected and lost`에, DB가 값을 받지 않아(422) 버린 묶음은 `batch refused by the database`에 남긴다.
-- Ctrl+C를 누르면 새로 받지 않고 남은 것을 15초 동안 보낸다. 보내던 요청의 응답은 20초까지 더 기다린다. 보내지 못한 것이 있으면 `messages lost`에 수를 남기고 종료 코드 1로 끝난다. 이미 저장됐지만 응답을 받지 못한 것도 이 수에 들 수 있다. 운영체제의 버퍼에 있던 것은 세지 못한다. 한 번 더 누르면 바로 끝난다.
+- Ctrl+C를 누르면 새 연결과 UDP를 받지 않고 남은 것을 15초 동안 보낸다. TCP는 이미 온 메시지를 5초까지 마저 읽고, 그때까지 열려 있던 연결은 끊으며 수를 `open connections closed`에 남긴다. 그 연결에 읽지 않은 메시지가 있었는지는 알 수 없다. 자리를 기다리던 연결처럼 아직 받지 않은 연결의 메시지도 사라지며, 이 수에 들지 않는다. 보내던 요청의 응답은 20초까지 더 기다린다. 보내지 못한 것이 있으면 `messages lost`에 수를 남기고 종료 코드 1로 끝난다. 이미 저장됐지만 응답을 받지 못한 것도 이 수에 들 수 있다. 운영체제의 버퍼에 있던 것은 세지 못한다. 한 번 더 누르면 바로 끝난다.
 - TCP 연결은 64개까지 받고, 더 오면 자리가 날 때까지 기다리게 한다. 1시간 동안 쉬거나 메시지 하나를 1분 안에 끝내지 못한 연결은 닫는다. 닫힌 것을 모르고 보낸 첫 메시지는 사라질 수 있다.
 
 ## 이벤트 검색

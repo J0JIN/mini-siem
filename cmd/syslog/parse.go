@@ -67,6 +67,16 @@ type parsed struct {
 	msgid, data             string
 }
 
+// priority는 text 앞의 PRI를 읽고 그 뒤를 after로 반환한다.
+func priority(text string) (n int, after string, ok bool) {
+	m := pri.FindStringSubmatch(text)
+	if m == nil {
+		return 0, "", false
+	}
+	n, _ = strconv.Atoi(m[1])
+	return n, text[len(m[0]):], n < 24*8
+}
+
 // parse는 PRI 뒤의 text를 읽는다. 두 형식이 모두 아니면 전체가 본문이다(RFC 3164 4.3.2).
 func parse(text string, receivedAt time.Time) parsed {
 	if p, ok := parse5424(text, receivedAt); ok {
@@ -159,7 +169,8 @@ func (e outEvent) encode() []byte {
 // encode는 메시지를 이벤트 하나의 JSON 줄로 바꾼다. count는 같은 이벤트를 보낼 횟수이며, 내용이 없는 메시지면 0이다.
 // JSON처럼 보이는 메시지도 본문으로만 넣는다. 그대로 보내면 보낸 쪽이 모든 필드를 정할 수 있다.
 func (m message) encode() (out []byte, count int) {
-	text := strings.TrimRight(string(m.data), "\r\n\x00") // 올바르지 않은 UTF-8은 JSON으로 쓸 때 U+FFFD가 된다.
+	// 틀린 UTF-8은 U+FFFD로 바꾸면 길어지므로, 필드의 길이를 확인하기 전에 바꾼다.
+	text := strings.TrimRight(strings.ToValidUTF8(string(m.data), "\ufffd"), "\r\n\x00")
 	if strings.TrimSpace(text) == "" {
 		return nil, 0
 	}
@@ -169,12 +180,10 @@ func (m message) encode() (out []byte, count int) {
 	}
 	p := parsed{at: m.at, body: text}
 	e := outEvent{SourceType: "application", Source: "syslog", Severity: 1, Attributes: map[string]any{"syslog": syslog}}
-	if found := pri.FindStringSubmatch(text); found != nil && m.part != rest {
-		if n, _ := strconv.Atoi(found[1]); n < 24*8 {
-			syslog["facility"], syslog["severity"] = n/8, n%8
-			e.Severity = severities[n%8]
-			p = parse(text[len(found[0]):], m.at)
-		}
+	if n, after, ok := priority(text); ok && m.part != rest {
+		syslog["facility"], syslog["severity"] = n/8, n%8
+		e.Severity = severities[n%8]
+		p = parse(after, m.at)
 	}
 	// 시계가 틀린 장비의 메시지가 거부되지 않게 받은 시각을 쓴다.
 	if p.at.Before(m.at.Add(-oldestAge)) || p.at.After(m.at.Add(maxClockLead)) {
@@ -208,7 +217,7 @@ func (m message) encode() (out []byte, count int) {
 	}
 
 	if count > 1 && len(text) > maxRepeatedMessage {
-		e.Message, e.Original = authlog.Clip(e.Message, maxRepeatedMessage), ""
+		e.Message, e.Original = authlog.Clip(strings.TrimSpace(e.Message), maxRepeatedMessage), ""
 		delete(syslog, "structured_data")
 	}
 	if out = e.encode(); len(out) > event.MaxEventBytes {

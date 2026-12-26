@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/netip"
 	"slices"
@@ -128,15 +129,22 @@ func TestFrames(t *testing.T) {
 		sent string
 		want []string
 	}{
-		"줄바꿈":           {"<1>a\n<1>b\r\n\n\n<1>c\n", []string{"0:<1>a", "0:<1>b", "0:<1>c"}},
-		"줄바꿈 없는 끝":      {"<1>a\n<1>b", []string{"0:<1>a", "0:<1>b"}},
-		"길이":            {"4 <1>a6 <1>b\nc4 <1>d", []string{"0:<1>a", "0:<1>b\nc", "0:<1>d"}},
-		"길이는 바이트 수":     {"9 <1>가나4 <1>d", []string{"0:<1>가나", "0:<1>d"}},
-		"섞임":            {"4 <1>a<1>b\n4 <1>c\n<1>d\nplain\n4 <1>e", []string{"0:<1>a", "0:<1>b", "0:<1>c", "0:<1>d", "0:plain", "0:<1>e"}},
-		"도중에 끊긴 길이":     {"4 <1>a90 <1>bcd", []string{"0:<1>a", "1:<1>bcd"}},
-		"너무 작은 길이":      {"4 <1>abc\n4 <1>d", []string{"0:<1>a", "0:bc", "0:<1>d"}},
-		"너무 큰 길이":       {"10 <1>a\n<1>b\n<1>c\n", []string{"0:<1>a\n<1>b", "0:<1>c"}},
-		"길이가 아닌 숫자":     {"2026 year\n0 <1>a\n12345678 <1>b\n-4 <1>c\n4  <1>d\n12\n7", []string{"0:2026 year", "0:0 <1>a", "0:12345678 <1>b", "0:-4 <1>c", "0:4  <1>d", "0:12", "0:7"}},
+		"줄바꿈":       {"<1>a\n<1>b\r\n\n\n<1>c\n", []string{"0:<1>a", "0:<1>b", "0:<1>c"}},
+		"줄바꿈 없는 끝":  {"<1>a\n<1>b", []string{"0:<1>a", "0:<1>b"}},
+		"길이":        {"4 <1>a6 <1>b\nc4 <1>d", []string{"0:<1>a", "0:<1>b\nc", "0:<1>d"}},
+		"길이는 바이트 수": {"9 <1>가나4 <1>d", []string{"0:<1>가나", "0:<1>d"}},
+		// 길이로 시작한 연결에서 길이가 없는 것은 앞의 길이가 틀려 남은 조각일 수 있다. 저장하되 해석하지 않고, 다음 줄에서 길이를 다시 찾는다.
+		"섞임":        {"4 <1>a<1>b\n4 <1>c\n<1>d\nplain\n4 <1>e", []string{"0:<1>a", "2:<1>b", "0:<1>c", "2:<1>d", "2:plain", "0:<1>e"}},
+		"도중에 끊긴 길이": {"4 <1>a90 <1>bcd", []string{"0:<1>a", "1:<1>bcd"}},
+		"너무 작은 길이":  {"4 <1>abc\n4 <1>d", []string{"0:<1>a", "2:bc", "0:<1>d"}},
+		"너무 큰 길이":   {"10 <1>a\n<1>b\n<1>c\n", []string{"0:<1>a\n<1>b", "2:<1>c"}},
+		"길이가 아닌 숫자": {"2026 year\n0 <1>a\n12345678 <1>b\n-4 <1>c\n4  <1>d\n12\n7", []string{"0:2026 year", "0:0 <1>a", "0:12345678 <1>b", "0:-4 <1>c", "0:4  <1>d", "0:12", "0:7"}},
+		// 줄로 시작한 연결은 끝까지 줄이다. 본문에 들어온 남의 글이 뒤의 메시지를 삼키지 못한다.
+		"줄에 섞인 길이":      {"<1>a\n9999999 <b>\n<1>c\n9999999 <13>d\n<1>e\n", []string{"0:<1>a", "0:9999999 <b>", "0:<1>c", "0:9999999 <13>d", "0:<1>e"}},
+		"첫 줄이 길이 비슷함":   {"404 <html> not found\n<1>a\n", []string{"0:404 <html> not found", "0:<1>a"}},
+		"첫 줄의 틀린 PRI":   {"404 <200> x\n<1>a\n", []string{"0:404 <200> x", "0:<1>a"}},
+		"첫 줄의 짧은 PRI":   {"40 <1\n<1>a\n", []string{"0:40 <1", "0:<1>a"}},
+		"길이가 틀리고 긴 나머지": {"4 <1>a" + x(maxMessageBytes+2) + "4 <1>b", []string{"0:<1>a", "2:" + x(maxMessageBytes+2)}},
 		"긴 줄":           {"<1>" + x(maxMessageBytes*2) + "\n<1>b\n", []string{"1:<1>" + x(maxMessageBytes-1), "2:" + x(maxMessageBytes+1), "0:<1>b"}},
 		"긴 줄의 가운데":      {x(maxMessageBytes+2) + "<38>forged\n<1>b\n", []string{"1:" + x(maxMessageBytes+2), "2:<38>forged", "0:<1>b"}},
 		"딱 맞는 줄":        {x(maxMessageBytes) + "\n<1>b\n", []string{"0:" + x(maxMessageBytes), "0:<1>b"}},
@@ -153,7 +161,9 @@ func TestFrames(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					conn := connect(t)
 					for part := range slices.Chunk([]byte(c.sent), size) {
-						conn.send(t, string(part))
+						if _, err := conn.Write(part); err != nil {
+							break // 받는 쪽이 먼저 닫을 수 있다.
+						}
 					}
 					conn.Close()
 					<-conn.closed
@@ -241,10 +251,27 @@ func TestConnectionLimits(t *testing.T) {
 			t.Errorf("%d개", len(all))
 		}
 	})
+	run("짧은 줄에서 기다리지 않음", func(t *testing.T, c *connection) {
+		c.send(t, "40 <1\n")
+		if got := got(c.s.tcp); !slices.Equal(got, []string{"0:40 <1"}) {
+			t.Errorf("%q", got)
+		}
+	})
+	run("틀린 길이를 알림", func(t *testing.T, c *connection) {
+		c.send(t, "4 <1>a\n4 <1>bcd\n4 <1>e")
+		if got := got(c.s.tcp); !slices.Equal(got, []string{"0:<1>a", "0:<1>b", "2:cd", "0:<1>e"}) || c.s.misframed.Load() != 1 {
+			t.Errorf("%q, 조각 %d", got, c.s.misframed.Load())
+		}
+		_, _ = io.WriteString(c, strings.Repeat("x", 2*maxMessageBytes))
+		if !closed(c) || !strings.Contains(c.logs.String(), "wrong message length, connection closed") {
+			t.Errorf("닫지 않았거나 알리지 않았다: %s", c.logs.String())
+		}
+	})
 	run("종료", func(t *testing.T, c *connection) {
 		c.send(t, "<1>a\n<1>b\n<1>c")
 		synctest.Wait() // 나머지를 읽으려고 기다리는 중이어야 한다.
 		c.cancel()
+		time.Sleep(stopQuiet)
 		if !closed(c) {
 			t.Fatal("ctx가 끝났는데 읽고 있다")
 		}
@@ -257,13 +284,55 @@ func TestConnectionLimits(t *testing.T) {
 	})
 }
 
+// 종료할 때 이미 온 것은 마저 읽고, 계속 보내는 연결은 정한 시각에 끊는다.
+func TestStopReading(t *testing.T) {
+	for _, total := range []int{2000, math.MaxInt} {
+		synctest.Test(t, func(t *testing.T) {
+			c := connect(t)
+			written, stopped := 0, make(chan struct{})
+			go func() {
+				defer close(stopped)
+				for ; written < total; written++ {
+					if total == math.MaxInt {
+						time.Sleep(stopQuiet / 2) // 쉬지 않은 것으로 보일 만큼만 쉰다.
+					}
+					if _, err := io.WriteString(c, "<1>a\n"); err != nil {
+						return
+					}
+				}
+			}()
+			if total != math.MaxInt {
+				synctest.Wait()
+			}
+			at := time.Now()
+			c.cancel()
+			received := 0
+			for open := true; open; {
+				select {
+				case <-c.s.tcp:
+					received++
+				case <-c.closed:
+					open = false
+				}
+			}
+			took := time.Since(at)
+			received += len(c.s.tcp)
+			<-stopped
+			if total != math.MaxInt && written != total || received != written || received == 0 || took > stopReading || c.s.cut.Load() != 1 {
+				t.Errorf("%d건 중 %d건, %s, 끊은 연결 %d", written, received, took, c.s.cut.Load())
+			}
+			c.Close()
+		})
+	}
+}
+
 // 갑자기 끊긴 연결은 받은 데까지 남기고, 온전하지 않다고 표시한다.
 func TestReset(t *testing.T) {
 	broken := errors.New("reset")
 	var got []string
 	f := frames{wait: func(time.Duration) {}, put: func(data []byte, p part) { got = append(got, fmt.Sprintf("%d:%s", p, data)) }}
 	for _, text := range []string{"<1>a\n<1>b", "4 <1>a9 <1>b"} {
-		got = nil
+		got, f.framing = nil, unknown
 		f.r = newReader(io.MultiReader(strings.NewReader(text), errReader{broken}))
 		if err := f.read(); !errors.Is(err, broken) || len(got) != 2 || got[1] != "1:<1>b" {
 			t.Errorf("%q %v", got, err)

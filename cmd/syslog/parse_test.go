@@ -230,7 +230,12 @@ func TestLimits(t *testing.T) {
 		"긴 호스트":            "<13>Dec 31 22:14:15 " + strings.Repeat("h", 2000) + " app: m", "긴 이름": "<13>1 - h " + strings.Repeat("a", 2000) + " - - - m",
 		"필드 상한":  "<13>1 - " + strings.Repeat("\x01", 1024) + strings.Repeat(" "+strings.Repeat("\x01", 1024), 3) + ` [a@1 b="` + strings.Repeat("\x01", 28000) + `"]`,
 		"겹치는 이름": `<13>1 - h a - - [a.b c="1" c="2"][a b.c="3"][a b.c="3"] ` + strings.Repeat("[", 50) + strings.Repeat(`{"a":`, 100),
-		"NUL":    "<13>1 - h\x00 a\x00 - - [a@1 b=\"\x00\"] \x00 m",
+		// 틀린 글자 하나는 U+FFFD 3바이트가 되고, 이어진 것은 하나로 줄어든다.
+		"틀린 호스트":      "<13>Dec 31 22:14:15 " + strings.Repeat("\xffh", 400) + " app: m",
+		"틀린 이름":       "<13>1 - h " + strings.Repeat("\xff", 1000) + " - - - m",
+		"틀린 호스트의 로그인": "<38>1 - " + strings.Repeat("\xffh", 400) + " sshd - - - " + failedLogin,
+		"공백뿐인 반복":     "<38>1 - h sudo - - - " + strings.Repeat("\t", 5000) + " : 3 incorrect password attempts ; TTY=x",
+		"NUL":         "<13>1 - h\x00 a\x00 - - [a@1 b=\"\x00\"] \x00 m",
 	} {
 		d := decode(t, tcpMessage(text))
 		if strings.HasPrefix(name, "긴 ") && (d.ev.Host != "" || d.ev.ProcessName != "" || !strings.HasSuffix(text, d.ev.Message)) {
@@ -246,6 +251,8 @@ func TestLimits(t *testing.T) {
 func FuzzEncode(f *testing.F) {
 	for _, text := range []string{
 		"<34>1 2026-12-31T22:14:15.003Z h su - ID47 [a@1 b=\"c\\\"\"] \ufeffm", "<34>Dec 31 22:14:15 h sshd[1]: " + failedLogin,
+		"<38>1 - " + strings.Repeat("\xffh", 400) + " sshd - - - " + failedLogin, "<13>Dec 31 22:14:15 h " + strings.Repeat("\xff", 400) + ": m",
+		"<38>1 - h sudo - - - " + strings.Repeat("\t", 5000) + " : 3 incorrect password attempts ; TTY=x",
 		"<13>2026-12-31T22:14:15+24:00 h a: \xff", "<13>Feb 29 22:14:15 a[: ]: b",
 	} {
 		f.Add(text, byte(0))
