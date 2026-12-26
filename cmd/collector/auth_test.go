@@ -191,7 +191,7 @@ func TestAuthDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := eventstore.New(conn)
-	handler := api.New(slog.New(slog.DiscardHandler), nil, nil, store, nil, nil)
+	handler := api.New(slog.New(slog.DiscardHandler), nil, nil, store, nil, testToken{})
 	var first sync.Once
 	process := make(chan *os.Process, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -219,7 +219,7 @@ var savedCalls = []struct{ method, path, body string }{{"GET", "", ""}, {"POST",
 // PostgreSQL이 멈추면 정한 시간에 끝나고, 꺼져 있어도 검색은 된다.
 func TestSavedSearchStoreFails(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		handler := New(slog.New(slog.DiscardHandler), nil, nil, nil, searchFunc(func(context.Context) error { return nil }),
+		handler := newHandler(slog.New(slog.DiscardHandler), nil, nil, nil, searchFunc(func(context.Context) error { return nil }),
 			stubRules{func(ctx context.Context, _ string) error { <-ctx.Done(); return ctx.Err() }, nil})
 		for _, c := range savedCalls {
 			start := time.Now()
@@ -236,7 +236,7 @@ func TestSavedSearchStoreFails(t *testing.T) {
 	}
 	defer pool.Close()
 	var logs bytes.Buffer
-	handler := New(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, nil, searchFunc(func(context.Context) error { return nil }), metastore.New(pool))
+	handler := newHandler(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, nil, searchFunc(func(context.Context) error { return nil }), metastore.New(pool))
 	for _, c := range savedCalls {
 		if rec := callSaved(handler, c.method, c.path, c.body); rec.Code != 503 || strings.Contains(rec.Body.String(), "secret") {
 			t.Errorf("%s: %d %s", c.method, rec.Code, rec.Body)

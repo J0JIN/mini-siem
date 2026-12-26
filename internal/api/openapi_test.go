@@ -314,7 +314,7 @@ func testOpenAPIRoutes(t *testing.T, doc openAPI, ops map[string]apiOperation) {
 	if !slices.Equal(documented, actual) {
 		t.Errorf("문서  %v\n라우터 %v", documented, actual)
 	}
-	for name, body := range map[string]any{"SearchRequest": searchRequest{}, "RuleInput": ruleRequest{}, "SavedSearchInput": savedSearchRequest{}} {
+	for name, body := range map[string]any{"SearchRequest": searchRequest{}, "RuleInput": ruleRequest{}, "SavedSearchInput": savedSearchRequest{}, "Login": loginRequest{}} {
 		var fields []string
 		for f := range reflect.TypeOf(body).Fields() {
 			fields = append(fields, f.Tag.Get("json"))
@@ -405,7 +405,7 @@ func (s inputStore) ListAlerts(ctx context.Context, f metastore.AlertFilter) ([]
 func testOpenAPIInputs(t *testing.T, doc openAPI, ops map[string]apiOperation) {
 	var size int
 	store := inputStore{docStore{stubRules: okRules(), query: "host=a"}, &size}
-	handler := New(slog.New(slog.DiscardHandler), store, store, store, store, store)
+	handler := withCredentials(New(slog.New(slog.DiscardHandler), store, store, store, store, store))
 	// send는 상태 코드와, 요청마다 달라지지 않는 오류 내용을 돌려준다.
 	send := func(req *http.Request) (int, string) {
 		rec := do(handler, req)
@@ -557,6 +557,8 @@ func testOpenAPIResponses(t *testing.T, doc openAPI, ops map[string]apiOperation
 		"list notes":    {other},
 		"list searches": {other}, "create search": {metastore.ErrNameTaken, metastore.ErrSearchLimit, other},
 		"delete search": {metastore.ErrNotFound, other},
+		"session":       {metastore.ErrNotFound, other}, "token": {metastore.ErrNotFound, other}, "delete session": {other},
+		"user password": {metastore.ErrNotFound, other}, "create session": {metastore.ErrNotFound, other},
 	}
 	huge := strings.Repeat(" ", 16<<20+1)
 	bodies := []func() io.Reader{
@@ -576,7 +578,7 @@ func testOpenAPIResponses(t *testing.T, doc openAPI, ops map[string]apiOperation
 				var mu sync.Mutex
 				observed := map[string]bool{}
 				send := func(store docStore, req *http.Request) {
-					handler := New(slog.New(slog.DiscardHandler), store, store, store, store, store)
+					handler := withCredentials(New(slog.New(slog.DiscardHandler), store, store, store, store, store))
 					record(t, doc, op, observed, &mu, handler, req)
 				}
 				okStore := docStore{stubRules: okRules(), query: "host=a"}
@@ -596,6 +598,17 @@ func testOpenAPIResponses(t *testing.T, doc openAPI, ops map[string]apiOperation
 				req := good()
 				req.URL.Path = strings.Replace(req.URL.Path, testID, "x", 1)
 				send(okStore, req)
+				req = good()
+				req.Header.Set("Sec-Fetch-Site", "cross-site")
+				send(okStore, req)
+				if name == "POST /api/v1/login" {
+					handler := New(slog.New(slog.DiscardHandler), okStore, okStore, okStore, okStore, okStore)
+					for range maxLoginFailures + 1 {
+						req = good()
+						req.Body = io.NopCloser(strings.NewReader(`{"username":"a","password":"wrong"}`))
+						record(t, doc, op, observed, &mu, handler, req)
+					}
+				}
 				if op.RequestBody.Content != nil {
 					req = good()
 					req.Header.Set("Content-Type", "text/plain")
@@ -625,7 +638,7 @@ func testOpenAPIResponses(t *testing.T, doc openAPI, ops map[string]apiOperation
 					}
 					// 멈춘 저장소에 한꺼번에 보내면 시간 초과와 동시 실행 상한이 모두 나온다.
 					store := failing(func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() })
-					handler := New(slog.New(slog.DiscardHandler), store, store, store, store, store)
+					handler := withCredentials(New(slog.New(slog.DiscardHandler), store, store, store, store, store))
 					var wg sync.WaitGroup
 					for range 40 {
 						wg.Go(func() { record(t, doc, op, observed, &mu, handler, good()) })
@@ -670,14 +683,17 @@ func record(t *testing.T, doc openAPI, op apiOperation, observed map[string]bool
 func testOpenAPIExamples(t *testing.T, doc openAPI, ops map[string]apiOperation) {
 	ops, all := maps.Clone(ops), ops
 	env := openRulesAPI(t)
-	handler := New(slog.New(slog.DiscardHandler), env.conn, env.pool, env.events, env.events, env.rules)
+	handler := newHandler(slog.New(slog.DiscardHandler), env.conn, env.pool, env.events, env.events, env.rules)
+	if err := metastore.New(env.pool).CreateUser(env.ctx, "analyst", examplePassword); err != nil {
+		t.Fatal(err)
+	}
 	// 규칙 예시가 바로 Alert를 만들 이벤트다.
 	attack := fields{"src_ip": "192.0.2.10"}
 	env.ingest(t, attack, attack, attack, attack, attack)
 
 	ids := map[string]string{} // 앞에서 만든 이벤트, 규칙, Alert의 id
 	for _, name := range []string{
-		"GET /api/v1/health", "GET /metrics",
+		"GET /api/v1/health", "GET /metrics", "POST /api/v1/login", "GET /api/v1/me", "POST /api/v1/logout",
 		"POST /api/v1/events", "POST /api/v1/events/bulk", "POST /api/v1/events/search", "GET /api/v1/events/{id}",
 		"POST /api/v1/rules", "PUT /api/v1/rules/{id}", "POST /api/v1/rules/{id}/preview", "POST /api/v1/rules/{id}/run",
 		"GET /api/v1/rules", "GET /api/v1/rules/{id}",

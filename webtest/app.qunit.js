@@ -1,11 +1,38 @@
 QUnit.module("app.js 시작", function () {
-	QUnit.test("상태를 확인하고 기본 화면을 연다", async function (assert) {
-		// 기본 화면으로 옮기는 hashchange는 스크립트를 모두 불러온 뒤에 온다.
-		while (network.count() < 2) await new Promise(function (resolve) { setTimeout(resolve); });
-		assert.equal(location.hash, "#/overview");
+	QUnit.test("로그인한 사용자를 확인한 뒤에 기본 화면을 연다", async function (assert) {
 		const health = network.take();
 		assert.equal(health.name, "GET /api/v1/health");
 		await health.reply(200, { status: "ok" });
+		const me = network.take();
+		assert.equal(me.name, "GET /api/v1/me");
+		assert.equal(network.count(), 0);
+		await me.reply(401, { code: "unauthenticated", message: "로그인이 필요합니다.", details: null, request_id: "r" });
+		assert.true($("#login-dialog")[0].open);
+		assert.equal($("#app-root").text(), "");
+
+		$("#login-username").val("kim");
+		$("#login-password").val("wrong");
+		$("#login-form").trigger("submit").trigger("submit"); // 두 번 눌러도 한 번 보낸다.
+		let login = network.take();
+		assert.equal(network.count(), 0);
+		assert.equal(login.name, "POST /api/v1/login");
+		assert.deepEqual(login.body, { username: "kim", password: "wrong" });
+		await login.reply(401, { code: "invalid_credentials", message: "아이디나 비밀번호가 틀렸습니다.", details: null, request_id: "r" });
+		assert.true($("#login-error").text().includes("아이디나 비밀번호가 틀렸습니다."));
+		assert.equal($("#login-password").val(), "");
+		$("#login-form").trigger("submit");
+		await network.take().reply(429, { code: "too_many_attempts", message: "m", details: null, request_id: "r" }, "Retry-After: 60");
+		assert.true($("#login-error").text().includes("로그인에 여러 번 실패했습니다. 60초 뒤에"));
+
+		$("#login-form").trigger("submit");
+		login = network.take();
+		await login.reply(200, { username: "kim" });
+		assert.false($("#login-dialog")[0].open);
+		assert.equal($("#login-error").text() + $("#login-password").val(), "");
+		assert.equal($("#user-name").text(), "kim");
+		// 기본 화면으로 옮기는 hashchange를 기다린다.
+		while (!network.count()) await new Promise(function (resolve) { setTimeout(resolve); });
+		assert.equal(location.hash, "#/overview");
 		const overview = network.take();
 		assert.true(overview.name.startsWith("GET /api/v1/dashboard/summary?"));
 		await visit("#/blank");
@@ -15,6 +42,39 @@ QUnit.module("app.js 시작", function () {
 		await header.reply(503, {});
 		assert.equal($("#ingest-status").text(), "확인 못 함");
 		assert.equal($("#open-alerts").text(), "열린 Alert 확인 못 함");
+	});
+});
+
+QUnit.module("login.js 세션이 끝났을 때", function () {
+	const expired = { code: "unauthenticated", message: "로그인이 필요합니다.", details: null, request_id: "r" };
+	const failed = function (path) { return MiniSIEM.api.request("GET", path).catch(function (error) { return error; }); };
+
+	QUnit.test("한 번만 묻고, 다시 로그인하면 보던 화면에서 이어진다", async function (assert) {
+		const calls = [];
+		MiniSIEM.views.blank = { open: function () { calls.push("open"); }, update: function (params) { calls.push(params.get("a")); }, close: function () {} };
+		await visit("#/overview");
+		await network.take().reply(503, {});
+		await visit("#/blank?a=1");
+		const waiting = [failed("/x"), failed("/y"), failed("/late")];
+		await network.take().reply(401, expired);
+		await network.take().reply(401, expired);
+		const late = network.take();
+		assert.true($("#login-dialog")[0].open);
+		assert.equal($("#login-username").val(), "kim");
+		assert.true($("#login-note").text().includes("보던 화면에서 이어집니다"));
+		$("#login-password").val("right");
+		$("#login-form").trigger("submit");
+		await network.take().reply(200, { username: "kim" });
+		assert.false($("#login-dialog")[0].open);
+		assert.deepEqual(calls, ["open", "1", "1"]);
+		await network.take().reply(503, {}); // 상단의 요약
+		await late.reply(401, expired); // 다시 로그인하기 전에 보낸 요청이다.
+		assert.false($("#login-dialog")[0].open);
+		assert.deepEqual((await Promise.all(waiting)).map(function (error) { return error.status; }), [401, 401, 401]);
+		delete MiniSIEM.views.blank;
+		await visit("#/overview");
+		await network.take().reply(503, {});
+		await visit("#/blank");
 	});
 });
 

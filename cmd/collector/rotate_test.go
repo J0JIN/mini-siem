@@ -537,7 +537,7 @@ func TestUnreadableCountResets(t *testing.T) {
 	inBubble(t, "초기화", func(t *testing.T, f *fixture) {
 		f.append(f.path, "하나\n")
 		c := &collector{path: f.path, statePath: f.statePath(), logger: slog.New(slog.DiscardHandler), client: &http.Client{Transport: f},
-			url: "http://test/api/v1/events/bulk", text: f.text, state: newState(f.path, time.Now())}
+			url: "http://test/api/v1/events/bulk", token: tokenValue, text: f.text, state: newState(f.path, time.Now())}
 		defer c.closeFile()
 		step := func() {
 			t.Helper()

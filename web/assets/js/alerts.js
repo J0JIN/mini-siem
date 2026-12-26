@@ -68,7 +68,7 @@
 				<form id="alert-assignee-form" class="alert-work" novalidate>
 					<label for="alert-assignee">담당자</label> <b id="alert-assigned"></b>
 					<div class="actions"><input id="alert-assignee" type="text" autocomplete="off" aria-describedby="alert-assignee-hint"><button type="submit">담당자 저장</button></div>
-					<small id="alert-assignee-hint">200바이트까지. 비우고 저장하면 담당자가 없어집니다. 로그인이 없어 누구나 적을 수 있고 본인인지 확인하지 않습니다.</small>
+					<small id="alert-assignee-hint">200바이트까지. 비우고 저장하면 담당자가 없어집니다. 누구나 적을 수 있고 로그인한 사람과 같은지 확인하지 않습니다.</small>
 				</form>
 				<p id="alert-assignee-status" class="notice" role="status" tabindex="-1"></p>
 				<div id="alert-assignee-error" role="alert"></div>

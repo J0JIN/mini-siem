@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
@@ -14,6 +15,9 @@ import (
 )
 
 const maxRetries = 8
+
+// 요청마다 같은 안내를 되풀이하지 않는다.
+var tokenNotice sync.Once
 
 var errInterrupted = errors.New("중단 요청")
 
@@ -29,6 +33,7 @@ type stats struct {
 type sender struct {
 	client      *http.Client
 	url         string
+	token       string
 	gen         generator
 	batch       int
 	concurrency int
@@ -106,8 +111,9 @@ func (t *stats) add(res stats) {
 // send는 요청 하나를 결과가 확인될 때까지 같은 키와 같은 본문으로 보낸다.
 func (s sender) send(ctx context.Context, key string, body []byte, n int) stats {
 	res := stats{sent: n}
+	refused := 0 // 토큰이 틀려 다시 보낸 횟수. 이벤트의 실패가 아니므로 maxRetries에 넣지 않는다.
 	for {
-		rep, err := bulk.Post(s.client, s.url, key, body)
+		rep, err := bulk.Post(s.client, s.url, s.token, key, body)
 		if err == nil && rep.Complete(n) {
 			res.accepted, res.rejected, res.duplicates = rep.Accepted, rep.Rejected, rep.Duplicates
 			res.setRejection(rep.Errors)
@@ -118,6 +124,13 @@ func (s sender) send(ctx context.Context, key string, body []byte, n int) stats 
 		if err == nil {
 			err = fmt.Errorf("HTTP %d %s", rep.Status, rep.Code)
 			wait, retry = rep.RetryAfter, rep.Retryable()
+			if rep.Unauthorized() {
+				retry = true
+				refused++
+				tokenNotice.Do(func() {
+					fmt.Fprintf(os.Stderr, "HTTP %d: 수집 토큰이 맞지 않아 기다립니다. 멈추고 %s을 고친 뒤 다시 실행하세요.\n", rep.Status, bulk.TokenEnv)
+				})
+			}
 			// 저장에 실패한 요청도 일부는 저장이 확인됐을 수 있다. 다음 시도가 건수를 주지 않아도 잊지 않는다.
 			if d := rep.Details; d.Stored+d.Duplicates+d.Rejected > res.accepted+res.rejected {
 				res.accepted, res.rejected, res.duplicates = d.Stored+d.Duplicates, d.Rejected, d.Duplicates
@@ -127,7 +140,7 @@ func (s sender) send(ctx context.Context, key string, body []byte, n int) stats 
 				return res
 			}
 		}
-		if retry && res.retries < maxRetries {
+		if retry && res.retries-refused < maxRetries {
 			if bulk.Sleep(ctx, wait) {
 				res.retries++
 				continue

@@ -7,13 +7,14 @@
 
 ## 준비
 
-[빠른 시작](../README.md#빠른-시작)처럼 Compose를 띄운 뒤, 저장소 폴더에서 아래 함수를 셸에 붙여 넣는다. sh 문법이므로 Windows에서는 Git Bash를 쓴다. k6는 설치하지 않고 공식 이미지로 실행한다.
+[빠른 시작](../README.md#빠른-시작)처럼 Compose를 띄운 뒤, 저장소 폴더에서 아래 함수를 셸에 붙여 넣는다. sh 문법이므로 Windows에서는 Git Bash를 쓴다. k6는 설치하지 않고 공식 이미지로 실행한다. 그 전에 같은 셸에서 [계정과 수집 토큰](../README.md#계정과-수집-토큰)의 값을 `MINISIEM_USER`, `MINISIEM_PASSWORD`, `MINISIEM_INGEST_TOKEN` 환경 변수로 지정한다.
 
 ```sh
-generator() { docker compose exec -T api generator "$@" </dev/null; }
+generator() { docker compose exec -T -e MINISIEM_INGEST_TOKEN api generator "$@" </dev/null; }
 k6() {
   docker run --rm -i --network "${K6_NETWORK:-minisiem_default}" -e URL="${URL:-http://api:8080}" \
-    -e MODE -e DURATION -e VUS -e DETECTIONS -e TARGETS docker.io/grafana/k6:2.4.0 run --no-usage-report - < perf/k6.js
+    -e MODE -e DURATION -e VUS -e DETECTIONS -e TARGETS \
+    -e MINISIEM_USER -e MINISIEM_PASSWORD -e MINISIEM_INGEST_TOKEN docker.io/grafana/k6:2.4.0 run --no-usage-report - < perf/k6.js
 }
 storage() {
   docker compose exec -T clickhouse sh -c \

@@ -3,7 +3,7 @@
 보안 이벤트를 수집하고, Splunk처럼 검색하며, 임계치 기반 탐지 규칙으로 Alert를 만드는 학습용 로컬 웹 애플리케이션이다.
 
 > [!WARNING]
-> **로컬에서만 쓴다.** 인증, TLS, 권한 구분이 없어 접속할 수 있는 사람은 누구나 모든 이벤트를 읽고 규칙을 바꿀 수 있다.
+> **로컬에서만 쓴다.** 로그인은 있지만 TLS가 없어 비밀번호, 세션, 수집 토큰이 암호화되지 않은 채 오간다. 권한 구분도 없어 로그인한 사람은 누구나 모든 이벤트를 읽고 규칙을 바꿀 수 있다.
 >
 > - 외부나 공용 네트워크에 공개하지 않는다. 모든 포트는 `127.0.0.1`에만 게시한다.
 > - 실제 로그, 개인정보, 비밀번호와 키를 넣지 않는다. 합성 데이터만 쓴다.
@@ -17,32 +17,59 @@ git clone https://github.com/J0JIN/mini-siem.git
 cd mini-siem
 ```
 
-DB, API, worker를 띄우고 합성 이벤트 1,000건을 넣는다. 처음에는 이미지를 받고 빌드하느라 몇 분 걸린다.
+DB, API, worker를 띄운다. 처음에는 이미지를 받고 빌드하느라 몇 분 걸린다.
 
 ```sh
 docker compose up -d --build --wait
-docker compose exec api generator
 ```
 
-`accepted`가 1000이면 모두 저장된 것이다. 대부분 정상 이벤트이고, 마지막 8건은 같은 IP가 잇달아 낸 로그인 실패다. `generator`가 끝난 뒤 30초 안에 기본 규칙 "반복 로그인 실패"가 Alert를 만든다. `items`가 비어 있으면 몇 초 뒤 아래 `curl`만 다시 실행한다. 전에 만든 Alert가 있으면 [여러 번 실행할 때](#여러-번-실행할-때)를 보고 구별한다.
+기본 계정과 기본 비밀번호는 없다. 로그인할 계정 `analyst`와, 이벤트를 넣을 때 쓰는 수집 토큰 `demo`를 만든다. 첫 줄은 비밀번호를 기다린다. 15자 이상을 입력하고 Enter를 누른다. 입력하는 글자는 보이지 않는다.
 
 ```sh
-curl 'http://127.0.0.1:8080/api/v1/alerts?status=open'
+read -rs PW
+printf '%s' "$PW" | docker compose exec -T api admin user create analyst
+export MINISIEM_INGEST_TOKEN=$(docker compose exec -T api admin token create demo)
+```
+
+PowerShell에서는 이렇게 한다. 비밀번호는 영문자, 숫자, 기호로만 정한다. Windows PowerShell 5.1은 한글을 `?`로 바꿔 넘긴다.
+
+```powershell
+[Net.NetworkCredential]::new('', (Read-Host -AsSecureString '비밀번호')).Password | docker compose exec -T api admin user create analyst
+$env:MINISIEM_INGEST_TOKEN = docker compose exec -T api admin token create demo
+```
+
+같은 셸에서 합성 이벤트 1,000건을 넣는다.
+
+```sh
+docker compose exec -T -e MINISIEM_INGEST_TOKEN api generator
+```
+
+`accepted`가 1000이면 모두 저장된 것이다. 대부분 정상 이벤트이고, 마지막 8건은 같은 IP가 잇달아 낸 로그인 실패다. `generator`가 끝난 뒤 30초 안에 기본 규칙 "반복 로그인 실패"가 Alert를 만든다. 브라우저에서 <http://127.0.0.1:8080/#/alerts>를 열고 `analyst`로 로그인하면 보인다. 비어 있으면 몇 초 뒤 "조회"를 누른다. 전에 만든 Alert가 있으면 [여러 번 실행할 때](#여러-번-실행할-때)를 보고 구별한다. 이어서 Search 화면에서 [검색 문법](docs/SEARCH_SYNTAX.md)의 예시를 검색해 본다.
+
+`curl`로 보려면 먼저 로그인해 쿠키를 파일로 받는다. 비밀번호에 `"`나 `\`가 있으면 앞에 `\`를 붙여야 한다.
+
+```sh
+printf '{"username":"analyst","password":"%s"}' "$PW" |
+  curl -fsS -c .minisiem-cookie -H 'Content-Type: application/json' -d @- http://127.0.0.1:8080/api/v1/login
+```
+
+```sh
+curl -b .minisiem-cookie 'http://127.0.0.1:8080/api/v1/alerts?status=open'
 ```
 
 ```text
 {"items":[{"id":"...","rule_name":"반복 로그인 실패","severity":4,"status":"open","group_key":"src_ip=...","event_count":8,...}],"next_cursor":null}
 ```
 
-브라우저에서는 <http://127.0.0.1:8080>에서 확인한다. 이어서 [검색 문법](docs/SEARCH_SYNTAX.md)의 예시를 검색해 본다. PowerShell에서는 `curl` 대신 `curl.exe`를 쓴다. 이 문서의 다른 `curl` 예시는 sh 문법이므로 Windows에서는 Git Bash에서 실행한다.
+이 문서의 다른 `curl` 예시도 이 쿠키를 쓴다. sh 문법이므로 Windows에서는 Git Bash에서 실행한다. 쿠키 파일을 가진 사람은 그 사용자로 접속할 수 있다. 다 쓰면 로그아웃하고 지운다([계정과 수집 토큰](#계정과-수집-토큰)).
 
 ### 여러 번 실행할 때
 
-`docker compose exec api generator`는 수집 API로 이벤트를 더하기만 한다. 기존 데이터를 지우지 않는다.
+`generator`는 수집 API로 이벤트를 더하기만 한다. 기존 데이터를 지우지 않는다. 새 셸에서는 `MINISIEM_INGEST_TOKEN`을 다시 지정한다. 토큰을 옮겨 두지 않았으면 `admin token create`에 다른 이름을 주어 새로 만든다.
 
 - 실행할 때마다 새 이벤트 1,000건이 저장된다. 이전 실행의 이벤트와 중복으로 처리되지 않는다.
 - Alert가 생긴 지 10분(`cooldown_seconds`) 안에 다시 실행하면 새 Alert가 생기지 않고, 있던 Alert의 `event_count`, `updated_at`과 근거가 바뀐다. 그 Alert가 `closed`면 바뀌지도 않는다.
-- 새 Alert를 바로 보려면 `docker compose exec api generator -seed 2`처럼 `-seed`를 바꾼다. 공격자의 IP가 달라져 다른 Alert가 된다. 목록은 최근에 만든 것부터 나오므로, 맨 위의 `created_at`이 `generator` 출력의 `end`보다 늦으면 이번에 생긴 것이다. 둘 다 UTC다.
+- 새 Alert를 바로 보려면 `docker compose exec -T -e MINISIEM_INGEST_TOKEN api generator -seed 2`처럼 `-seed`를 바꾼다. 공격자의 IP가 달라져 다른 Alert가 된다. 목록은 최근에 만든 것부터 나오므로, 맨 위의 `created_at`이 `generator` 출력의 `end`보다 늦으면 이번에 생긴 것이다. 둘 다 UTC다.
 
 다른 옵션은 [샘플 이벤트 만들기](#샘플-이벤트-만들기)에 있다.
 
@@ -50,10 +77,10 @@ curl 'http://127.0.0.1:8080/api/v1/alerts?status=open'
 
 ```sh
 docker compose down       # 종료. 데이터는 남는다
-docker compose down -v    # 종료하고 이벤트, 규칙, Alert를 모두 지운다. 되돌릴 수 없다
+docker compose down -v    # 종료하고 이벤트, 규칙, Alert, 계정, 토큰을 모두 지운다. 되돌릴 수 없다
 ```
 
-기본 규칙은 다음에 띄울 때 다시 들어간다. 다른 폴더에 받은 저장소도 같은 볼륨을 쓰므로 함께 지워진다([실행 설정](#실행-설정)).
+기본 규칙은 다음에 띄울 때 다시 들어간다. 계정과 토큰은 새로 만든다. 다른 폴더에 받은 저장소도 같은 볼륨을 쓰므로 함께 지워진다([실행 설정](#실행-설정)).
 
 ## 문제 해결
 
@@ -62,16 +89,16 @@ docker compose down -v    # 종료하고 이벤트, 규칙, Alert를 모두 지�
 이벤트를 넣고 30초가 지나도 Alert가 없으면 차례로 확인한다.
 
 1. `generator`의 `accepted`가 1000인가. 아니면 출력의 "멈춘 이유"를 본다.
-2. 앞서 넣은 이벤트로 만든 Alert가 있는가. [10분 안에는 새로 생기지 않는다](#여러-번-실행할-때). `status` 조건 없이 `curl http://127.0.0.1:8080/api/v1/alerts`로 `closed`까지 본다.
+2. 앞서 넣은 이벤트로 만든 Alert가 있는가. [10분 안에는 새로 생기지 않는다](#여러-번-실행할-때). `status` 조건 없이 `curl -b .minisiem-cookie http://127.0.0.1:8080/api/v1/alerts`로 `closed`까지 본다.
 3. worker가 실행 중인가. `docker compose ps -a worker`가 `Up`이어야 한다. 아니면 `docker compose logs worker`를 본다.
-4. "반복 로그인 실패" 규칙이 켜져 있고 성공했는가. `curl http://127.0.0.1:8080/api/v1/rules`에서 이 규칙의 `enabled`와 `last_run.success`가 `true`여야 한다. 이름에 "(예제)"가 있는 규칙은 처음부터 꺼져 있다.
+4. "반복 로그인 실패" 규칙이 켜져 있고 성공했는가. `curl -b .minisiem-cookie http://127.0.0.1:8080/api/v1/rules`에서 이 규칙의 `enabled`와 `last_run.success`가 `true`여야 한다. 이름에 "(예제)"가 있는 규칙은 처음부터 꺼져 있다.
 5. 규칙은 최근 5분의 이벤트만 본다. worker가 5분 넘게 멈춰 있었거나 `-end`로 지난 시각을 지정했으면 다시 넣는다. 호스트에서 `go run ./cmd/generator`로 보냈으면 호스트와 컨테이너의 시각이 같은지도 본다.
 
 데모 이벤트는 기본 규칙 중 "반복 로그인 실패"에만 걸린다. 심각도 5인 이벤트가 없고, 악성코드 차단은 여러 호스트에 흩어져 있다.
 
 ### 503이 계속될 때
 
-`docker compose logs api`에서 `health check failed`의 `cause`를 본다.
+`docker compose logs api`에서 `health check failed`나 `auth store failed`의 `cause`를 본다. 뒤의 것(`code`는 `auth_store_failed`)은 PostgreSQL에서 로그인이나 토큰을 확인하지 못한 것이다.
 
 | `cause` | 의미 |
 |---|---|
@@ -105,6 +132,76 @@ docker compose -p <이전 이름> up -d --build --wait --remove-orphans
 
 - PostgreSQL은 볼륨을 만들 때의 비밀번호를 그대로 쓴다. 이전 구성의 비밀번호는 `minisiem`이다.
 - PostgreSQL 볼륨 경로를 고친 커밋 `ab10e0b`보다 오래된 구성에서는 PostgreSQL 18 이미지가 시작 단계에서 멈춰 볼륨에 데이터가 저장되지 않았다. 이 경우 PostgreSQL은 빈 상태로 시작한다.
+
+### 인증이 없던 버전에서 올릴 때
+
+새 이미지로 `docker compose up -d --build --wait`를 실행하면 계정과 토큰의 테이블이 생긴다. 이벤트, 규칙, Alert는 그대로다. 그 뒤에는 로그인과 토큰 없이는 아무것도 되지 않으므로 이어서 할 일이 있다.
+
+1. [계정과 수집 토큰](#계정과-수집-토큰)을 만든다. 만들기 전에는 화면에 들어갈 수 없다.
+2. collector와 generator를 새 버전으로 바꾸고 `MINISIEM_INGEST_TOKEN`을 지정한다. 옛 collector는 토큰을 보내지 못해 401을 받으면 위치를 남기고 끝난다. 새 collector를 같은 상태 파일로 실행하면 그 자리에서 이어서 보낸다.
+3. 직접 만든 수집 프로그램에는 `Authorization: Bearer <토큰>`을, 다른 API를 쓰는 스크립트에는 로그인을 더한다.
+4. 열어 둔 화면은 새로 고친다.
+
+이전 버전의 API로 되돌리면 새 스키마에서도 동작하지만 **인증이 없는 상태로 돌아간다.**
+
+## 계정과 수집 토큰
+
+사람은 계정으로 로그인하고, 이벤트를 보내는 프로그램은 수집 토큰을 쓴다. 둘 다 서버에서 `admin` 명령으로만 만들고 끈다.
+
+| 명령 (`docker compose exec -T api` 뒤에 붙인다) | 기능 |
+|---|---|
+| `admin user create <아이디>` | 계정 만들기. 비밀번호는 표준 입력으로 받는다 |
+| `admin user password <아이디>` | 비밀번호 바꾸기. 끈 계정이면 다시 켠다. 그 계정의 세션이 모두 끝난다 |
+| `admin user disable <아이디>` | 계정 끄기. 그 계정의 세션이 모두 끝난다 |
+| `admin token create <이름>` | 수집 토큰 만들기. 토큰은 이때 한 번만 보인다 |
+| `admin token disable <이름>` | 수집 토큰 끄기. 다시 켤 수 없다 |
+
+```sh
+read -rs PW    # 비밀번호를 인자로 넘기면 셸 기록에 남는다
+printf '%s' "$PW" | docker compose exec -T api admin user password analyst
+```
+
+- 아이디와 이름은 영문 소문자나 숫자로 시작하는 64자까지이고 `.`, `_`, `-`도 쓸 수 있다. 끈 것의 이름은 다시 쓸 수 없다. 비밀번호는 15자 이상, 1,024바이트까지다.
+- Compose를 쓰지 않으면 [API와 같은 환경 변수](#api-직접-실행)로 `go run ./cmd/admin user create analyst`를 실행한다.
+- 토큰은 보내는 프로그램마다 따로 만든다. 새 나간 것만 끌 수 있다.
+- DB에는 비밀번호를 사용자마다 다른 salt로 PBKDF2-HMAC-SHA256 60만 번 계산한 값과, 세션과 토큰의 SHA-256만 저장한다.
+
+**로그인이 필요한 곳.** `/api/v1`의 모든 경로다. 없는 경로도 로그인하지 않으면 401이다. 예외는 다음뿐이다.
+
+| 경로 | 조건 |
+|---|---|
+| `POST /api/v1/login`, `GET /api/v1/health`, `GET /metrics` | 없음. 상태와 지표에는 이벤트의 내용이 없고 건수는 있다 |
+| `POST /api/v1/events`, `POST /api/v1/events/bulk` | `Authorization: Bearer <수집 토큰>`. 로그인으로는 보낼 수 없다 |
+| 화면의 HTML, CSS, JavaScript | 없음 |
+
+수집 토큰으로는 다른 API를 쓸 수 없다.
+
+| 상태 | `code` | 뜻 |
+|---|---|---|
+| 401 | `unauthenticated` | 로그인하지 않았거나 세션이 끝났다 |
+| 401 | `invalid_credentials` | 아이디나 비밀번호가 틀렸다. 없는 계정과 끈 계정도 같다 |
+| 401 | `invalid_token` | 수집 토큰이 없거나 틀렸거나 꺼졌다 |
+| 403 | `cross_origin` | 다른 사이트의 페이지가 보낸 바꾸는 요청이다 |
+| 429 | `too_many_attempts` | 같은 주소에서 같은 아이디로 1분에 5번 틀렸다. `Retry-After` 뒤에 다시 한다 |
+| 429 | `too_many_requests` | 로그인이 몰렸다. 비밀번호는 동시에 2개까지 확인한다 |
+| 503 | `auth_store_failed` | PostgreSQL이 2초 안에 답하지 않아 확인하지 못했다. 인증을 건너뛰지 않는다 |
+
+**세션**
+
+- 로그인한 때부터 12시간이 지나면 끝난다. 쓰고 있어도 늘어나지 않는다. 화면은 보던 자리에서 다시 로그인을 받고, 쓰던 메모를 그대로 둔다.
+- 로그아웃하면 서버에서도 끝나고 같은 브라우저의 다른 탭도 로그인 화면이 된다. 저장하지 않은 메모와 규칙은 사라진다. 다른 사용자가 로그인해도 앞 사용자의 화면은 모두 비운다. 브라우저의 방문 기록에 남은 주소(검색식)는 지우지 못한다.
+- `curl`로 받은 세션은 이렇게 끝낸다.
+
+```sh
+curl -b .minisiem-cookie -X POST http://127.0.0.1:8080/api/v1/logout && rm .minisiem-cookie
+```
+
+**한계**
+
+- 쿠키에 `Secure`가 없다. API가 http로만 받기 때문이다. 쿠키는 포트를 가리지 않으므로 `127.0.0.1`의 다른 포트에서 실행한 웹 서버에도 이 쿠키가 전송된다. 믿을 수 없는 프로그램을 같은 PC에서 띄워 두고 접속하지 않는다.
+- 로그인 실패는 보낸 주소와 아이디마다 API의 메모리에서 센다. Compose에서는 이 PC의 모든 접속이 같은 주소로 보이므로, 누가 계속 틀리면 그동안 그 아이디로 새로 로그인하지 못할 수 있다. 이미 로그인한 세션은 그대로이고, API를 다시 시작하면 바로 풀린다.
+- 토큰을 요청마다 PostgreSQL에서 확인하므로 끈 토큰은 바로 막힌다. 대신 PostgreSQL이 멈추면 수집도 503이다. generator와 collector는 다시 보낸다.
+- 누가 무엇을 했는지는 기록하지 않는다. 계정과 토큰의 목록을 보는 명령도 없다.
 
 ## 실행 설정
 
@@ -141,8 +238,11 @@ Node.js 20 이상과 Chrome이 필요하다. 의존성은 `webtest` 폴더에만
 cd webtest
 npm ci
 npx playwright test qunit    # 화면 코드의 QUnit 테스트. 서버가 필요 없다
+export MINISIEM_USER=analyst MINISIEM_PASSWORD="$PW"
 npx playwright test          # Compose가 떠 있을 때. 실제 화면까지 확인한다
 ```
+
+전체 테스트에는 [계정과 수집 토큰](#계정과-수집-토큰)이 필요하다. 토큰은 `MINISIEM_INGEST_TOKEN`으로 넘긴다.
 
 전체 테스트는 실행할 때마다 합성 이벤트 약 270건과 Alert 약 70건을 그 API의 DB에 넣고 지우지 않는다. 이벤트의 `source`는 `e2e-`로, Alert의 규칙 이름은 `e2e `로 시작한다. 만든 규칙과 저장된 검색은 지운다. 규칙이 Alert를 만드는 것까지 확인하므로 worker도 떠 있어야 한다. 건수를 비교하므로 테스트하는 동안 다른 곳에서 이벤트를 넣지 않는다. 다른 주소의 API는 `MINISIEM_URL`로 지정한다.
 
@@ -153,16 +253,19 @@ npx playwright test          # Compose가 떠 있을 때. 실제 화면까지 �
 | `POST /api/v1/events` | `application/json` | 이벤트 1건, 본문 256KiB |
 | `POST /api/v1/events/bulk` | `application/json`(배열) 또는 `application/x-ndjson` | 10,000건, 본문 16MiB, 이벤트마다 256KiB |
 
+보내려면 [수집 토큰](#계정과-수집-토큰)이 필요하다. 아래는 `MINISIEM_INGEST_TOKEN`에 넣어 둔 토큰을 쓴다. `-H @-`로 넘기면 토큰이 프로세스 목록에 남지 않는다.
+
 ```sh
+token() { printf 'Authorization: Bearer %s' "$MINISIEM_INGEST_TOKEN"; }
 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 event='{"timestamp":"'$now'","source_type":"auth","source":"sshd","severity":3,"category":"authentication","action":"failure","message":"failed password","src_ip":"10.0.0.8"}'
 
-curl -H 'Content-Type: application/json' -H "Idempotency-Key: example-$now-1" \
+token | curl -H @- -H 'Content-Type: application/json' -H "Idempotency-Key: example-$now-1" \
   -d "$event" http://127.0.0.1:8080/api/v1/events
 # {"id":"...","duplicate":false}
 
-printf '%s\n' "$event" '{}' | curl -H 'Content-Type: application/x-ndjson' -H "Idempotency-Key: example-$now-2" \
-  --data-binary @- http://127.0.0.1:8080/api/v1/events/bulk
+token | curl -H @- -H 'Content-Type: application/x-ndjson' -H "Idempotency-Key: example-$now-2" \
+  --data-binary "$(printf '%s\n' "$event" '{}')" http://127.0.0.1:8080/api/v1/events/bulk
 # {"accepted":1,"rejected":1,"duplicates":0,"errors":[{"index":1,"errors":[...]}]}
 ```
 
@@ -181,12 +284,14 @@ printf '%s\n' "$event" '{}' | curl -H 'Content-Type: application/x-ndjson' -H "I
 | 상태 | `code` | 다시 보내기 |
 |---|---|---|
 | 400 | `invalid_event`, `all_events_rejected`, `empty_request`, `malformed_request`, `invalid_idempotency_key` | 요청을 고친다 |
+| 401 | `invalid_token` | 토큰을 고친 뒤 보낸다. 본문은 읽지 않았고 저장된 이벤트는 없다 |
 | 400, 408 | `incomplete_body`, `body_timeout` | 본문은 5초 안에 모두 보내야 한다 |
 | 413 | `body_too_large`, `too_many_events` | 나눠 보낸다 |
 | 405 | `method_not_allowed` | `POST`로 보낸다 |
 | 415 | `unsupported_media_type` | `Content-Type`을 고친다 |
 | 422 | `storage_rejected` | 소용없다. DB가 값을 거부했다 |
 | 429 | `too_many_requests` | `Retry-After` 뒤에 보낸다. 저장된 이벤트는 없다 |
+| 503 | `auth_store_failed` | `Retry-After` 뒤에 보낸다. 토큰을 확인하지 못했고 저장된 이벤트는 없다 |
 | 503 | `storage_timeout` | `Retry-After` 뒤에 같은 키와 같은 본문으로 보낸다 |
 | 503 | `storage_failed` | 일시적인 장애인지 이벤트가 원인인지 알 수 없다. 같은 키와 같은 본문으로 몇 번만 다시 보낸다 |
 
@@ -198,7 +303,7 @@ printf '%s\n' "$event" '{}' | curl -H 'Content-Type: application/x-ndjson' -H "I
 
 ### 샘플 이벤트 만들기
 
-`cmd/generator`는 합성 auth, network, endpoint 이벤트를 bulk API로 보낸다. 옵션이 없으면 최근 1시간에 걸친 1,000건을 로컬 API로 보낸다. Compose로 띄웠으면 Go 없이 `docker compose exec api generator`에 같은 옵션을 붙인다.
+`cmd/generator`는 합성 auth, network, endpoint 이벤트를 bulk API로 보낸다. 옵션이 없으면 최근 1시간에 걸친 1,000건을 로컬 API로 보낸다. Compose로 띄웠으면 Go 없이 `docker compose exec -T -e MINISIEM_INGEST_TOKEN api generator`에 같은 옵션을 붙인다. [수집 토큰](#계정과-수집-토큰)은 `MINISIEM_INGEST_TOKEN` 환경 변수로만 받고 인자로는 받지 않는다.
 
 ```sh
 go run ./cmd/generator
@@ -218,16 +323,16 @@ go run ./cmd/generator -count 100000 -batch 10000 -range 24h -rate 5000
 - 200건마다 8건은 같은 외부 IP가 70초 동안 이어서 낸 로그인 실패다. 마지막 묶음은 `end`에 끝난다. `category=authentication`, `action=failure`이고 메시지에 `failed password`가 있다.
 - 많은 양을 짧은 `range`에 넣으면 정상 이벤트도 탐지 규칙에 걸린다. 대량 적재는 `range`를 `24h` 이상으로 잡는다.
 - `seed`, `count`, `end`, `range`가 같으면 같은 이벤트를 만든다. 실제로 쓴 값은 실행할 때 출력한다. 요청 키는 실행마다 달라서 다시 실행하면 새 이벤트로 저장된다.
-- 408, 429, 503과 연결 오류는 같은 키와 본문으로 8번까지 다시 보낸다. 그래도 실패하거나 다시 보내도 소용없는 오류면 새 요청을 멈춘다.
+- 408, 429, 503과 연결 오류는 같은 키와 본문으로 8번까지 다시 보낸다. 그래도 실패하거나 다시 보내도 소용없는 오류면 새 요청을 멈춘다. 401과 403이면 한 번 알리고 토큰이 쓸 수 있게 될 때까지 같은 요청을 되풀이한다. 토큰을 바꾸려면 Ctrl+C로 끝내고 다시 실행한다.
 - Ctrl+C를 누르면 보낸 요청의 응답만 기다린 뒤 결과를 출력한다. 한 번 더 누르면 바로 끝난다.
 - 종료 코드는 `count`건이 모두 저장된 것을 확인했을 때만 0이다. 옵션이 잘못되면 2, 나머지는 1이다. `go run`은 0이 아니면 항상 1로 끝난다.
 
 ### 로그 파일 수집
 
-`cmd/collector`는 로그 파일 하나에 붙는 줄을 1초마다 읽어 bulk API로 보낸다. Ctrl+C를 누를 때까지 계속 돈다. Compose에는 들어 있지 않아 Go로 실행한다.
+`cmd/collector`는 로그 파일 하나에 붙는 줄을 1초마다 읽어 bulk API로 보낸다. Ctrl+C를 누를 때까지 계속 돈다. Compose에는 들어 있지 않아 Go로 실행한다. [수집 토큰](#계정과-수집-토큰)은 `MINISIEM_INGEST_TOKEN` 환경 변수로만 받는다.
 
 > [!WARNING]
-> 줄 전체가 그대로 저장되고 인증 없이 검색된다. 개인정보, 비밀번호, 토큰이 든 로그에는 쓰지 않는다. collector는 가리지 않는다.
+> 줄 전체가 그대로 저장되고 로그인한 모든 사용자가 검색할 수 있다. 개인정보, 비밀번호, 토큰이 든 로그에는 쓰지 않는다. collector는 가리지 않는다.
 
 ```sh
 go run ./cmd/collector -file app.log -state app.state.json -source-type application -source my-app
@@ -246,6 +351,7 @@ go run ./cmd/collector -file app.log -state app.state.json -source-type applicat
 - 빈 줄은 건너뛰고, 줄바꿈이 없는 마지막 줄은 줄바꿈이 올 때까지 기다린다. 256KiB를 넘는 줄과 API가 거부한 줄은 위치와 이유를 로그에 남기고 넘어간다. 로그에 줄의 내용은 남기지 않는다.
 - 텍스트 줄은 JSON으로 감싼 크기가 256KiB를 넘거나, 이 PC의 시계가 API보다 24시간 넘게 빠르면 거부된다. UTF-8이 아닌 글자는 텍스트 줄에서는 `U+FFFD`로 바꾸고, JSON 줄은 그대로 보내 거부된다. UTF-16 파일은 읽지 못한다.
 - 저장이 확인된 위치만 상태 파일에 남긴다. 보내다 꺼져도 다음에 같은 이벤트로 다시 보내므로 중복 저장되지 않는다. [재시도](#재시도)의 드문 예외는 같다. Windows에서는 정전으로 상태 파일이 이전 내용으로 돌아가면 중복될 수 있다. 상태 파일이 손상됐거나 다른 collector가 쓰고 있으면 시작하지 않는다.
+- 401과 403이면 위치를 넘기지 않고 `check the ingest token` 경고를 남기며 기다린다. 토큰을 고쳐 다시 실행하면 그 줄부터 이어서 보내고 빠지거나 중복되지 않는다.
 - 연결 오류, 408, 429, 5xx는 끝없이 다시 보낸다. 다시 보내도 소용없는 응답(404, 422 등)이면 위치를 남기고 종료 코드 1로 끝난다. 원인을 고치고 다시 실행하면 이어서 보낸다. 고칠 수 없으면 collector를 끝낸 뒤 상태 파일의 `offset`을 `end` 값으로 바꿔 그 묶음(최대 10,000줄)을 건너뛴다. 같은 묶음에서 5xx가 끝없이 이어질 때도 같다.
 
 파일이 바뀌면(이름을 바꾸고 새 파일을 만들거나, 복사한 뒤 자르는 `copytruncate`) 이전 파일의 남은 줄을 읽고 새 파일을 처음부터 읽는다. 꺼져 있던 동안 바뀌었으면 같은 폴더에서 이전 파일을 이름과 내용으로 찾는다. `app.log`이면 `app.log`로 시작하는 이름(`app.log.1`, `app.log.old`)과 `app` 뒤에 `.`, `-`, `_`와 숫자가 오는 이름(`app-20261225.log`), 확장자가 없는 `syslog`면 `syslog.1`, `syslog-20261225` 같은 이름이 대상이다. 읽지 못한 줄이 있을 수 있으면 `may be lost` 경고를 남긴다. `was not read` 경고에 나온 파일은 자동으로 읽지 않으므로 직접 확인한다.
@@ -383,7 +489,7 @@ go run ./cmd/collector -format ecs -file events.ndjson -state ecs.state.json -so
 `POST /api/v1/events/search`에 `Content-Type: application/json`으로 보낸다. 문법은 [검색 문법](docs/SEARCH_SYNTAX.md)에 있다. 아래 `from`과 `to`는 이벤트가 있는 기간으로 바꾼다. 그대로 보내면 0건일 수 있다.
 
 ```sh
-curl -H 'Content-Type: application/json' http://127.0.0.1:8080/api/v1/events/search -d '{
+curl -b .minisiem-cookie -H 'Content-Type: application/json' http://127.0.0.1:8080/api/v1/events/search -d '{
   "query": "source_type=auth severity>=3 \"failed password\"",
   "from": "2026-12-24T00:00:00Z", "to": "2026-12-24T01:00:00Z", "page_size": 2}'
 # {"items":[{"id":"...","timestamp":"2026-12-24T00:41:07.12Z",...}],"total":8,"took_ms":41,"next_cursor":"AeNp...",
@@ -423,7 +529,7 @@ curl -H 'Content-Type: application/json' http://127.0.0.1:8080/api/v1/events/sea
 
 ### 저장된 검색
 
-검색식과 기간에 이름을 붙여 PostgreSQL에 저장한다. 사용자 인증이 없으므로 이 서버를 쓰는 모두가 같은 목록을 보고 지울 수 있다. 수정은 없다. 지우고 다시 저장한다.
+검색식과 기간에 이름을 붙여 PostgreSQL에 저장한다. 로그인한 모두가 같은 목록을 보고 지울 수 있다. 수정은 없다. 지우고 다시 저장한다.
 
 | 경로 | 기능 |
 |---|---|
@@ -432,7 +538,7 @@ curl -H 'Content-Type: application/json' http://127.0.0.1:8080/api/v1/events/sea
 | `DELETE /api/v1/saved-searches/{id}` | 삭제. 204 |
 
 ```sh
-curl -H 'Content-Type: application/json' http://127.0.0.1:8080/api/v1/saved-searches -d '{
+curl -b .minisiem-cookie -H 'Content-Type: application/json' http://127.0.0.1:8080/api/v1/saved-searches -d '{
   "name": "IP별 로그인 실패", "query": "category=authentication action=failure | stats count by src_ip", "range": "24h"}'
 # {"id":"...","name":"IP별 로그인 실패","query":"...","range":"24h","created_at":"2026-12-24T01:00:00Z"}
 ```
@@ -480,14 +586,14 @@ curl -H 'Content-Type: application/json' http://127.0.0.1:8080/api/v1/saved-sear
 | `POST /api/v1/rules/{id}/run` | 지금 평가해 Alert와 실행 이력을 기록한다. 꺼진 규칙도 실행할 수 있다 |
 
 ```sh
-curl -H 'Content-Type: application/json' http://127.0.0.1:8080/api/v1/rules -d @- <<'EOF'
+curl -b .minisiem-cookie -H 'Content-Type: application/json' http://127.0.0.1:8080/api/v1/rules -d @- <<'EOF'
 {
   "name": "반복 로그인 실패", "description": "", "enabled": true, "query": "category=authentication action=failure",
   "window_seconds": 300, "threshold": 5, "group_by": "src_ip", "severity": 4, "cooldown_seconds": 600, "schedule_seconds": 15}
 EOF
 # {"id":"...",...,"created_at":"2026-12-24T01:00:00Z","updated_at":"2026-12-24T01:00:00Z","last_run":null}
 
-curl -X POST http://127.0.0.1:8080/api/v1/rules/<id>/preview
+curl -b .minisiem-cookie -X POST http://127.0.0.1:8080/api/v1/rules/<id>/preview
 # {"from":"2026-12-24T00:56:00Z","to":"2026-12-24T01:01:00Z","detections":[{"group_key":"src_ip=10.0.0.8","event_count":5,
 #  "first_seen":"...","last_seen":"...","evidence_event_ids":["..."]}],"truncated":false}
 ```
@@ -574,7 +680,7 @@ docker compose logs worker
 
 브라우저에서는 `http://127.0.0.1:8080/#/alerts`에서 찾고, 제목을 누르면 상세가 열린다. 조건과 열어 둔 Alert는 주소에 남는다. 목록은 스스로 갱신하지 않으므로 "조회"를 다시 누른다.
 
-- 상세에서 담당자를 적고 메모를 덧붙인다. 상태와 관계없이 할 수 있고 상태를 바꾸지 않는다. 사용자 인증이 없으므로 담당자는 누구나 자유롭게 적는 이름이고 본인인지 확인하지 않는다. 메모에는 시각만 남고 쓴 사람은 남지 않으며, 고치거나 지울 수 없다. 저장하지 않은 담당자는 상세를 닫으면 사라진다.
+- 상세에서 담당자를 적고 메모를 덧붙인다. 상태와 관계없이 할 수 있고 상태를 바꾸지 않는다. 담당자는 누구나 자유롭게 적는 이름이고 로그인한 계정과 연결되지 않는다. 메모에는 시각만 남고 쓴 사람은 남지 않으며, 고치거나 지울 수 없다. 저장하지 않은 담당자는 상세를 닫으면 사라진다.
 - 관련 이벤트 검색은 규칙의 검색식에 그룹을 더한 조건이다. Alert를 만든 뒤 규칙이 바뀌었거나 지워졌으면 탐지할 때의 검색식을 알 수 없어 그룹만으로 찾는다. 껐다 켠 것도 바뀐 것으로 본다.
 - 서로 다른 값을 세는 규칙의 Alert는 설명(`summary`)이 "서로 다른 src_ip 4개 (임계치 3개)."로 시작한다. 근거는 최근 이벤트 100개라 그 값이 모두 들어 있지 않을 수 있다. 전체는 관련 이벤트 검색에 `| stats count by <필드>`를 붙여 본다.
 - 그룹이 해시로 저장됐거나, 그룹이 없는데 규칙이 바뀌었으면 검색을 만들지 않는다. 근거 이벤트를 하나씩 연다.
@@ -590,17 +696,17 @@ docker compose logs worker
 | `POST /api/v1/alerts/{id}/notes` | 메모 덧붙이기. 201과 저장한 메모 |
 
 ```sh
-curl 'http://127.0.0.1:8080/api/v1/alerts?status=open&severity=4&from=2026-12-24T00:00:00Z&page_size=50'
+curl -b .minisiem-cookie 'http://127.0.0.1:8080/api/v1/alerts?status=open&severity=4&from=2026-12-24T00:00:00Z&page_size=50'
 # {"items":[{"id":"...","rule_id":"...","rule_name":"반복 로그인 실패","severity":4,"status":"open","group_key":"src_ip=10.0.0.8",
 #  "title":"반복 로그인 실패: src_ip=10.0.0.8","summary":"","first_seen":"...","last_seen":"...","event_count":5,
 #  "evidence_event_ids":["..."],"assignee":"","created_at":"2026-12-24T01:01:00.123456Z","updated_at":"..."}],"next_cursor":null}
 
-curl http://127.0.0.1:8080/api/v1/alerts/<id>
+curl -b .minisiem-cookie http://127.0.0.1:8080/api/v1/alerts/<id>
 # {"id":"...",...,"notes":[{"body":"...","created_at":"..."}],"evidence":{"events":[{"id":"...",...}],"missing_event_ids":[],"error":null}}
 
-curl -X PATCH -H 'Content-Type: application/json' -d '{"status":"investigating"}' http://127.0.0.1:8080/api/v1/alerts/<id>/status
-curl -X PATCH -H 'Content-Type: application/json' -d '{"assignee":"김하나"}' http://127.0.0.1:8080/api/v1/alerts/<id>/assignee
-curl -H 'Content-Type: application/json' -d '{"body":"정기 점검 중인 서버다."}' http://127.0.0.1:8080/api/v1/alerts/<id>/notes
+curl -b .minisiem-cookie -X PATCH -H 'Content-Type: application/json' -d '{"status":"investigating"}' http://127.0.0.1:8080/api/v1/alerts/<id>/status
+curl -b .minisiem-cookie -X PATCH -H 'Content-Type: application/json' -d '{"assignee":"김하나"}' http://127.0.0.1:8080/api/v1/alerts/<id>/assignee
+curl -b .minisiem-cookie -H 'Content-Type: application/json' -d '{"body":"정기 점검 중인 서버다."}' http://127.0.0.1:8080/api/v1/alerts/<id>/notes
 ```
 
 목록의 조건은 모두 선택이고 함께 쓰면 모두 맞는 것만 나온다. 모르는 이름, 빈 값, 두 번 쓴 이름은 400이다.
@@ -658,7 +764,7 @@ curl -H 'Content-Type: application/json' -d '{"body":"정기 점검 중인 서�
 `GET /api/v1/dashboard/summary`는 Overview 화면의 값을 한 번에 돌려준다. `from`과 `to`(RFC 3339, 최대 30일)는 필수이고 다른 조건은 400이다. 아래 날짜는 이벤트가 있는 기간으로 바꾼다. 그대로 보내면 0건일 수 있다.
 
 ```sh
-curl 'http://127.0.0.1:8080/api/v1/dashboard/summary?from=2026-12-24T00:00:00Z&to=2026-12-24T01:00:00Z'
+curl -b .minisiem-cookie 'http://127.0.0.1:8080/api/v1/dashboard/summary?from=2026-12-24T00:00:00Z&to=2026-12-24T01:00:00Z'
 # {"from":"2026-12-24T00:00:00Z","to":"2026-12-24T01:00:00Z",
 #  "events":{"total":120,"histogram":{"interval_seconds":60,"buckets":[{"start":"2026-12-24T00:00:00Z","count":2},...]},
 #   "severity":[{"value":3,"count":90},...],"source_type":[...],"src_ip":[{"value":null,"count":70},{"value":"10.0.0.8","count":5},...],

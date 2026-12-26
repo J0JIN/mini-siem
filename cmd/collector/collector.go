@@ -34,6 +34,7 @@ type collector struct {
 	format          string
 	client          *http.Client
 	url             string
+	token           string // 로그, 오류, 상태 파일에 넣지 않는다.
 	logger          *slog.Logger
 
 	state   state
@@ -265,7 +266,7 @@ func (c *collector) send(ctx context.Context, b batch) (bool, error) {
 	key, n := fmt.Sprintf("%s-%d", c.state.ID, c.state.Offset), len(b.offsets)
 	var last string
 	for attempt := 0; ; attempt++ {
-		rep, err := bulk.Post(c.client, c.url, key, b.body)
+		rep, err := bulk.Post(c.client, c.url, c.token, key, b.body)
 		wait := bulk.DefaultRetryAfter
 		if err == nil {
 			result := rep.Counts
@@ -277,8 +278,11 @@ func (c *collector) send(ctx context.Context, b batch) (bool, error) {
 				return true, nil
 			}
 			err = fmt.Errorf("HTTP %d %s", rep.Status, rep.Code)
+			if rep.Unauthorized() {
+				err = fmt.Errorf("%w: check the ingest token in %s", err, bulk.TokenEnv)
+			}
 			// 500, 502처럼 API나 중간 서버의 문제도 줄을 고쳐서 풀리는 것이 아니므로 기다린다.
-			if !rep.Retryable() && rep.Status < 500 && rep.Code != "incomplete_body" {
+			if !rep.Retryable() && !rep.Unauthorized() && rep.Status < 500 && rep.Code != "incomplete_body" {
 				return false, fmt.Errorf("%w(위치 %d~%d): %w", errRefused, c.state.Offset, b.end, err)
 			}
 			wait = rep.RetryAfter

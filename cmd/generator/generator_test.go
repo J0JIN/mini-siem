@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"minisiem/internal/api"
+	"minisiem/internal/auth"
+	"minisiem/internal/bulk"
 	"minisiem/internal/clickhousetest"
 	"minisiem/internal/detection"
 	"minisiem/internal/event"
@@ -136,6 +138,24 @@ func (f handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return rec.Result(), nil
 }
 
+const tokenValue = "TEST-TOKEN-VALUE"
+
+func TestMain(m *testing.M) {
+	os.Setenv(bulk.TokenEnv, tokenValue)
+	os.Exit(m.Run())
+}
+
+// testAuth는 tokenValue만 쓸 수 있고 언제나 로그인돼 있는 저장소다.
+type testAuth struct{ api.MetaStore }
+
+func (testAuth) SessionUser(context.Context, []byte) (string, error) { return "tester", nil }
+func (testAuth) CheckIngestToken(_ context.Context, digest []byte) error {
+	if !bytes.Equal(digest, auth.Digest(tokenValue)) {
+		return metastore.ErrNotFound
+	}
+	return nil
+}
+
 func newSender(count, batch, concurrency int, transport http.RoundTripper) sender {
 	return sender{
 		client: &http.Client{Transport: transport}, url: "http://test/api/v1/events/bulk",
@@ -166,6 +186,7 @@ func TestRetry(t *testing.T) {
 		"연결 오류 상한":        {[]step{{}}, stats{unconfirmed: 10, retries: maxRetries, elapsed: 5 * maxRetries * time.Second}, true},
 		"일부만 저장되고 실패":     {[]step{partial, busy}, stats{accepted: 4, rejected: 1, unconfirmed: 5, retries: maxRetries, elapsed: (5 + 2*(maxRetries-1)) * time.Second}, true},
 		"이미 저장된 것이 있는 실패": {[]step{{503, "5", `{"code":"storage_failed","details":{"stored":4,"duplicates":3,"rejected":1}}`}, busy}, stats{accepted: 7, rejected: 1, duplicates: 3, unconfirmed: 2, retries: maxRetries, elapsed: (5 + 2*(maxRetries-1)) * time.Second}, true},
+		"토큰을 고칠 때까지 기다림":  {append(slices.Repeat([]step{{401, "", `{"code":"invalid_token"}`}, {403, "", ""}}, maxRetries), step{200, "", ok}), stats{accepted: 10, retries: 2 * maxRetries, elapsed: 5 * 2 * maxRetries * time.Second}, false},
 		"모두 거부":           {[]step{{400, "", `{"code":"all_events_rejected","details":{"accepted":0,"rejected":10,"errors":[{"index":0}]}}`}}, stats{rejected: 10}, false},
 		"400":             {[]step{{400, "", `{"code":"malformed_request","details":{}}`}}, stats{unconfirmed: 10}, true},
 		"413":             {[]step{{413, "", `{"code":"body_too_large","details":{"max_bytes":1}}`}}, stats{unconfirmed: 10}, true},
@@ -334,7 +355,7 @@ func TestSearchSyntaxExamples(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := eventstore.New(conn)
-	server := httptest.NewServer(api.New(slog.New(slog.DiscardHandler), nil, nil, store, store, nil))
+	server := httptest.NewServer(api.New(slog.New(slog.DiscardHandler), nil, nil, store, store, testAuth{}))
 	defer server.Close()
 	s, err := parseFlags([]string{"-url", server.URL}, io.Discard, time.Now())
 	if err != nil {
@@ -354,7 +375,13 @@ func TestSearchSyntaxExamples(t *testing.T) {
 			query = strings.TrimSpace(query)
 			examples[block[1]]++
 			body, _ := json.Marshal(map[string]any{"query": query, "from": s.gen.end.Add(-2 * time.Hour), "to": s.gen.end.Add(time.Second)})
-			resp, err := http.Post(server.URL+"/api/v1/events/search", "application/json", bytes.NewReader(body))
+			req, err := http.NewRequest(http.MethodPost, server.URL+"/api/v1/events/search", bytes.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.AddCookie(&http.Cookie{Name: "minisiem_session", Value: "session"})
+			resp, err := http.DefaultClient.Do(req)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -386,7 +413,7 @@ func TestGeneratorDatabase(t *testing.T) {
 	if _, err := migrations.Migrate(ctx, conn); err != nil {
 		t.Fatal(err)
 	}
-	handler := api.New(slog.New(slog.DiscardHandler), nil, nil, eventstore.New(conn), nil, nil)
+	handler := api.New(slog.New(slog.DiscardHandler), nil, nil, eventstore.New(conn), nil, testAuth{})
 	// 첫 요청은 저장한 뒤 응답을 잃어버린다. 재시도가 중복으로 저장하면 안 된다.
 	var lose sync.Once
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

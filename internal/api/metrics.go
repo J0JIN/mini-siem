@@ -39,9 +39,10 @@ const (
 var (
 	ingestResults = []string{resultOK, resultCanceled, resultPanic, resultOther, "unsupported_media_type", "invalid_idempotency_key",
 		"too_many_requests", "body_too_large", "body_timeout", "incomplete_body", "invalid_event", "too_many_events", "empty_request",
-		"malformed_request", "all_events_rejected", "storage_failed", "storage_rejected", "storage_timeout"}
+		"malformed_request", "all_events_rejected", "storage_failed", "storage_rejected", "storage_timeout",
+		"invalid_token", "auth_store_failed"}
 	// 요청은 맞는데 저장하지 못한 결과다. 429는 다시 보내라는 응답이라 넣지 않는다.
-	ingestFailures = []string{"storage_failed", "storage_rejected", "storage_timeout", resultPanic}
+	ingestFailures = []string{"storage_failed", "storage_rejected", "storage_timeout", "auth_store_failed", resultPanic}
 
 	searchResults = []string{resultOK, resultCanceled, resultPanic, resultOther, "unsupported_media_type", "too_many_requests",
 		"body_too_large", "body_timeout", "incomplete_body", "invalid_request", "invalid_time", "invalid_time_range", "invalid_page_size",

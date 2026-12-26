@@ -14,6 +14,7 @@
 			<span>수집 <span id="ingest-status" class="state state-unknown">확인 중</span></span>
 			<a id="open-alerts" href="#/alerts?status=open">열린 Alert 확인 중</a>
 			<span>API <span id="health-status" role="status">상태 확인 중</span></span>
+			<span id="user" hidden><b id="user-name"></b> <button type="button" id="logout">로그아웃</button></span>
 		</div>
 	</header>
 	<nav id="app-nav" aria-label="화면">
@@ -24,6 +25,16 @@
 	</nav>
 	<div id="app-reports" tabindex="-1"></div>
 	<main id="app-root"></main>
+	<dialog id="login-dialog" aria-labelledby="login-title" closedby="none">
+		<form id="login-form">
+			<h2 id="login-title">MiniSIEM 로그인</h2>
+			<p id="login-note"></p>
+			<label>아이디 <input id="login-username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+			<label>비밀번호 <input id="login-password" name="password" type="password" autocomplete="current-password" required></label>
+			<div id="login-error" role="alert"></div>
+			<button type="submit" class="primary">로그인</button>
+		</form>
+	</dialog>
 	<script src="/assets/vendor/jquery-4.0.0.min.js"></script>
 	<script src="/assets/js/api.js"></script>
 	<script src="/assets/js/format.js"></script>
@@ -32,6 +43,7 @@
 	<script src="/assets/js/search.js"></script>
 	<script src="/assets/js/alerts.js"></script>
 	<script src="/assets/js/rules.js"></script>
+	<script src="/assets/js/login.js"></script>
 	<script src="/assets/js/app.js"></script>
 </body>
 </html>

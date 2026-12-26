@@ -196,7 +196,7 @@ textarea {
 button,
 select,
 textarea,
-input:is([type="datetime-local"], [type="text"], [type="number"]) {
+input:is([type="datetime-local"], [type="text"], [type="password"], [type="number"]) {
 	padding: 0.25rem 0.6rem;
 	border: 1px solid var(--control);
 	border-radius: 3px;
@@ -1031,6 +1031,38 @@ dialog::backdrop {
 	background: var(--surface);
 	color: var(--text);
 	overflow-wrap: anywhere;
+}
+
+#login-dialog {
+	width: min(22rem, calc(100vw - 2rem));
+	border: 1px solid var(--border);
+	background: var(--surface);
+	color: var(--text);
+	overflow-wrap: anywhere;
+}
+
+/* 세션이 끝난 동안 앞의 화면을 가린다. */
+#login-dialog::backdrop {
+	background: var(--bg, Canvas);
+}
+
+#login-form {
+	display: grid;
+	gap: 0.75rem;
+}
+
+#login-form h2,
+#login-note {
+	margin: 0;
+}
+
+#login-note:empty {
+	display: none;
+}
+
+#login-form label {
+	display: grid;
+	gap: 0.25rem;
 }
 
 button.danger {

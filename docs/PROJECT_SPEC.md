@@ -61,7 +61,7 @@ MiniSIEM은 보안 로그의 수집, 검색, 시각화, 규칙 기반 탐지를 
 ### 2.3 중요한 제약
 
 - MVP는 `localhost`에서 한 명이 사용하는 개발용 도구다.
-- 인증이 없으므로 외부 네트워크에 공개하지 않는다.
+- 로그인은 있지만 TLS와 역할별 권한(RBAC)이 없으므로 외부 네트워크에 공개하지 않는다.
 - 원본 로그에는 비밀번호, 토큰, 개인정보를 넣지 않는 것을 기본으로 한다.
 - 검색 DSL은 허용된 필드와 연산자만 SQL로 컴파일하며 raw SQL을 받지 않는다.
 
@@ -294,7 +294,7 @@ Alert는 PostgreSQL에 저장한다. 상태 변경은 별도 API와 트랜잭션
 
 ## 9. API 명세
 
-기본 prefix는 `/api/v1`이다.
+기본 prefix는 `/api/v1`이다. `/login`과 `/health`를 뺀 모든 경로는 로그인이 필요하고, 수집 경로(`POST /events`, `/events/bulk`)만 로그인 대신 수집 토큰을 받는다.
 
 ### 9.1 Events
 
@@ -326,6 +326,8 @@ Alert는 PostgreSQL에 저장한다. 상태 변경은 별도 API와 트랜잭션
 | `PATCH` | `/alerts/{id}/status` | 상태 변경 |
 | `GET` | `/dashboard/summary` | 핵심 수치, 시계열, 분포 |
 | `GET` | `/health` | 프로세스와 DB 상태 |
+| `POST` | `/login`, `/logout` | 로그인과 로그아웃 |
+| `GET` | `/me` | 지금 사용자 |
 
 오류는 `code`, `message`, `details`, `request_id`를 가진 공통 형식을 사용한다.
 

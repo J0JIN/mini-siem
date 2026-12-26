@@ -110,9 +110,15 @@ function thresholds() {
   return limits;
 }
 
+// setup이 돌려준 세션을 모든 시나리오가 함께 쓴다.
 export function setup() {
-  const res = http.get(`${url}/api/v1/health`);
+  let res = http.get(`${url}/api/v1/health`);
   if (res.status !== 200) throw new Error(`API가 준비되지 않았습니다: HTTP ${res.status} ${res.error}`);
+  res = http.post(`${url}/api/v1/login`, JSON.stringify({ username: __ENV.MINISIEM_USER, password: __ENV.MINISIEM_PASSWORD }), {
+    headers: { 'Content-Type': 'application/json' },
+  });
+  if (res.status !== 200) throw new Error(`로그인하지 못했습니다. MINISIEM_USER와 MINISIEM_PASSWORD를 확인하세요: HTTP ${res.status} ${res.error}`);
+  return { Cookie: `minisiem_session=${res.cookies.minisiem_session[0].value}` };
 }
 
 // period는 지금 끝나거나 적재한 기간 안의 과거에서 끝나는 구간이다. 대시보드가 양 끝을 분에 맞추므로 분 단위로 고른다.
@@ -151,11 +157,11 @@ function fail(reason, counter = failed) {
   sleep(1); // 서버가 멈췄을 때 실패만 쏟아내지 않는다.
 }
 
-export function search() {
+export function search(session) {
   const { kind, range } = turn(searches);
   const query = pick(Object.keys(queries[kind]));
   const res = http.post(`${url}/api/v1/events/search`, JSON.stringify({ query: queries[kind][query](), ...period(ranges[range]) }), {
-    headers: { 'Content-Type': 'application/json' },
+    headers: { ...session, 'Content-Type': 'application/json' },
     tags: { kind, range, name: 'search' },
   });
   const data = body(res);
@@ -164,10 +170,11 @@ export function search() {
   samples.add(1, { kind, range });
 }
 
-export function dashboard() {
+export function dashboard(session) {
   const range = turn(Object.keys(ranges));
   const { from, to } = period(ranges[range]);
   const data = body(http.get(`${url}/api/v1/dashboard/summary?from=${from}&to=${to}`, {
+    headers: session,
     tags: { kind: 'dashboard', range, name: 'dashboard' },
   }));
   if (!data) return;
@@ -205,7 +212,7 @@ function ingestCounters() {
 }
 
 // detection은 기본 규칙에 걸리는 로그인 실패를 보내고 Alert가 생길 때까지 기다린다.
-export function detection() {
+export function detection(session) {
   // 같은 IP는 10분 동안 새 Alert를 만들지 않으므로 매번 문서용 대역(RFC 3849)의 새 주소를 쓴다.
   const hex = () => int(0x1000, 0xffff).toString(16);
   const ip = `2001:db8::${hex()}:${hex()}`;
@@ -217,7 +224,9 @@ export function detection() {
       category: 'authentication', action: 'failure', message: 'failed password', src_ip: ip,
     })}\n`;
   }
-  const stored = body(http.post(`${url}/api/v1/events/bulk`, events, { headers: { 'Content-Type': 'application/x-ndjson' } }));
+  const stored = body(http.post(`${url}/api/v1/events/bulk`, events, {
+    headers: { 'Content-Type': 'application/x-ndjson', Authorization: `Bearer ${__ENV.MINISIEM_INGEST_TOKEN}` },
+  }));
   if (!stored) return;
   if (stored.accepted !== 8) {
     fail(`8건 중 ${stored.accepted}건만 저장됨`);
@@ -231,12 +240,12 @@ export function detection() {
       return;
     }
     sleep(0.5);
-    const list = body(http.get(`${url}/api/v1/alerts?page_size=200`, { tags: { name: 'alerts' } }));
+    const list = body(http.get(`${url}/api/v1/alerts?page_size=200`, { headers: session, tags: { name: 'alerts' } }));
     alert = list && list.items.find((item) => item.group_key === `src_ip=${ip}`);
   }
   detectionSeen.add(Date.now() - sent);
 
-  const detail = body(http.get(`${url}/api/v1/alerts/${alert.id}`, { tags: { name: 'alert' } }));
+  const detail = body(http.get(`${url}/api/v1/alerts/${alert.id}`, { headers: session, tags: { name: 'alert' } }));
   if (!detail) return;
   if (!detail.evidence.events.length) {
     fail('Alert의 근거 이벤트가 없음');

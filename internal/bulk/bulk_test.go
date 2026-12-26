@@ -22,6 +22,15 @@ func TestURL(t *testing.T) {
 	}
 }
 
+func TestToken(t *testing.T) {
+	for value, ok := range map[string]bool{"ABC234": true, " ABC234\r\n": true, "": false, " ": false, "secret value": false, "secret\nvalue": false, "비밀secret": false} {
+		t.Setenv(TokenEnv, value)
+		if token, err := Token(); (err == nil) != ok || ok && token != "ABC234" || err != nil && strings.Contains(err.Error(), "secret") {
+			t.Errorf("%q = %q, %v", value, token, err)
+		}
+	}
+}
+
 func TestRetryAfter(t *testing.T) {
 	for header, want := range map[string]time.Duration{
 		"": DefaultRetryAfter, "-1": DefaultRetryAfter, "내일": DefaultRetryAfter,
@@ -31,7 +40,7 @@ func TestRetryAfter(t *testing.T) {
 			w.Header().Set("Retry-After", header)
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}))
-		rep, err := Post(server.Client(), server.URL, "key", []byte("{}\n"))
+		rep, err := Post(server.Client(), server.URL, "token", "key", []byte("{}\n"))
 		server.Close()
 		if err != nil || rep.RetryAfter != want {
 			t.Errorf("%q: %s, %v", header, rep.RetryAfter, err)

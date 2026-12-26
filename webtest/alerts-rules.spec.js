@@ -23,7 +23,7 @@ test.afterEach(async ({ page, request }) => {
 async function send(request, count, fields) {
 	const timestamp = new Date(Date.now() - 20 * 1000).toISOString();
 	const lines = Array.from({ length: count }, (_, i) => JSON.stringify({ timestamp, source_type: "application", source, severity: 2, message: `e2e ${i} ${HTML}`, ...(typeof fields === "function" ? fields(i) : fields) }));
-	const res = await request.post("/api/v1/events/bulk", { headers: { "Content-Type": "application/x-ndjson" }, data: lines.join("\n") });
+	const res = await request.post("/api/v1/events/bulk", { headers: { "Content-Type": "application/x-ndjson", Authorization: "Bearer " + process.env.MINISIEM_INGEST_TOKEN }, data: lines.join("\n") });
 	expect(await res.json()).toMatchObject({ accepted: count, rejected: 0 });
 }
 

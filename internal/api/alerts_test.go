@@ -54,7 +54,7 @@ func okRules() stubRules {
 }
 
 func TestAlertRequests(t *testing.T) {
-	handler := New(slog.New(slog.DiscardHandler), nil, nil, nil, searchFunc(func(context.Context) error { return nil }), okRules())
+	handler := newHandler(slog.New(slog.DiscardHandler), nil, nil, nil, searchFunc(func(context.Context) error { return nil }), okRules())
 	filter := func(field string) string {
 		return `"code":"invalid_filter","message":"목록 조건이 올바르지 않습니다.","details":{"errors":[{"field":"` + field
 	}
@@ -140,7 +140,7 @@ func TestAlertRequests(t *testing.T) {
 }
 
 func TestAlertCursor(t *testing.T) {
-	handler := New(slog.New(slog.DiscardHandler), nil, nil, nil, nil, okRules())
+	handler := newHandler(slog.New(slog.DiscardHandler), nil, nil, nil, nil, okRules())
 	parse := func(query string) metastore.AlertFilter {
 		filter, _, problems := parseAlertFilter(query)
 		if len(problems) > 0 {
@@ -201,7 +201,7 @@ func TestEvidenceSpan(t *testing.T) {
 // PostgreSQL이 멈춰 있어도 정한 시간에 끝나고, 그동안 검색 자리를 차지하지 않는다.
 func TestAlertStoreHangs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		handler := New(slog.New(slog.DiscardHandler), nil, nil, nil, searchFunc(func(context.Context) error { return nil }),
+		handler := newHandler(slog.New(slog.DiscardHandler), nil, nil, nil, searchFunc(func(context.Context) error { return nil }),
 			stubRules{func(ctx context.Context, _ string) error { <-ctx.Done(); return ctx.Err() }, nil})
 		var wg sync.WaitGroup
 		for range maxResponding {
@@ -236,7 +236,7 @@ func TestAlertEvidenceLimits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
 		var logs bytes.Buffer
-		handler := New(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, nil, searchFunc(func(context.Context) error { <-release; return nil }), okRules())
+		handler := newHandler(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, nil, searchFunc(func(context.Context) error { <-release; return nil }), okRules())
 		read := func(code string) time.Duration {
 			start := time.Now()
 			rec := callAlerts(handler, "GET", "/"+testID, "")
@@ -302,7 +302,7 @@ func TestAlertEvidenceLimits(t *testing.T) {
 func TestAlertTimeBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
-		handler := New(slog.New(slog.DiscardHandler), nil, nil, nil, searchFunc(func(context.Context) error { <-release; return nil }),
+		handler := newHandler(slog.New(slog.DiscardHandler), nil, nil, nil, searchFunc(func(context.Context) error { <-release; return nil }),
 			stubRules{func(context.Context, string) error { time.Sleep(ruleStoreTimeout - time.Millisecond); return nil }, nil})
 		start := time.Now()
 		rec := callAlerts(handler, "GET", "/"+testID, "")
@@ -343,7 +343,7 @@ func TestAlertEvidenceErrors(t *testing.T) {
 		{[]event.Event{broken}, nil, "evidence_failed", "evidence encoding failed"},
 	} {
 		var logs bytes.Buffer
-		handler := New(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, nil, evidenceFunc{events: func(context.Context) ([]event.Event, error) {
+		handler := newHandler(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, nil, evidenceFunc{events: func(context.Context) ([]event.Event, error) {
 			if tt.err != nil {
 				return nil, fmt.Errorf("read events: %w", tt.err)
 			}
@@ -364,7 +364,7 @@ func TestAlertEvidenceErrors(t *testing.T) {
 	// 클라이언트가 끊은 것은 장애로 남기지 않는다.
 	var logs bytes.Buffer
 	ctx, cancel := context.WithCancel(t.Context())
-	handler := New(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, nil, evidenceFunc{events: func(ctx context.Context) ([]event.Event, error) {
+	handler := newHandler(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, nil, evidenceFunc{events: func(ctx context.Context) ([]event.Event, error) {
 		cancel()
 		return nil, ctx.Err()
 	}}, okRules())
@@ -648,7 +648,7 @@ func TestAlertPostgresDown(t *testing.T) {
 	}
 	defer pool.Close()
 	var logs bytes.Buffer
-	handler := New(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, nil, searchFunc(func(context.Context) error { return nil }), metastore.New(pool))
+	handler := newHandler(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, nil, searchFunc(func(context.Context) error { return nil }), metastore.New(pool))
 	for _, c := range alertCalls(testID) {
 		rec := callAlerts(handler, c.method, c.path, c.body)
 		if body := rec.Body.String(); rec.Code != 503 || !strings.Contains(body, `"code":"alert_store_failed"`) || strings.Contains(body, "secret") || strings.Contains(body, "127.0.0.1") {
