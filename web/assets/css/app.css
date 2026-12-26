@@ -472,13 +472,14 @@ th {
 	overflow-wrap: anywhere;
 }
 
-/* 색에 기대지 않는 표시는 옅은 밑줄이다. 가리키거나 focus가 오면 진해진다. */
+/* 색에 기대지 않는 표시는 옅은 밑줄이다. 가리키거나 focus가 오면 진해진다.
+   49%는 본문 글자색일 때 두 테마의 면과 바탕 모두에서 대비 3:1을 넘는 가장 작은 값이다. */
 :is(a, button).value,
 .figures a,
 .recent-alerts a {
 	color: inherit;
 	text-decoration: underline solid 1px;
-	text-decoration-color: color-mix(in srgb, currentColor 32%, transparent);
+	text-decoration-color: color-mix(in srgb, currentColor 49%, transparent);
 	text-underline-offset: 3px;
 }
 
