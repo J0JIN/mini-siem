@@ -104,6 +104,7 @@
 		left: left,
 		count: function () { return logins; },
 		ask: ask,
+		asking: function () { return asking; },
 
 		start: function (onEnter) {
 			enter = onEnter;

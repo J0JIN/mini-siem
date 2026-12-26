@@ -23,10 +23,13 @@ DB, API, worker를 띄운다. 처음에는 이미지를 받고 빌드하느라 �
 docker compose up -d --build --wait
 ```
 
-기본 계정과 기본 비밀번호는 없다. 로그인할 계정 `analyst`와, 이벤트를 넣을 때 쓰는 수집 토큰 `demo`를 만든다. 첫 줄은 비밀번호를 기다린다. 15자 이상을 입력하고 Enter를 누른다. 입력하는 글자는 보이지 않는다.
+기본 계정과 기본 비밀번호는 없다. 로그인할 계정 `analyst`와, 이벤트를 넣을 때 쓰는 수집 토큰 `demo`를 만든다. 아래 첫 명령만 먼저 실행하고, 비밀번호를 15자 이상 입력한 뒤 Enter를 누른다. 입력하는 글자는 보이지 않는다.
 
 ```sh
-read -rs PW
+IFS= read -rs PW
+```
+
+```sh
 printf '%s' "$PW" | docker compose exec -T api admin user create analyst
 export MINISIEM_INGEST_TOKEN=$(docker compose exec -T api admin token create demo)
 ```
@@ -61,7 +64,7 @@ curl -b .minisiem-cookie 'http://127.0.0.1:8080/api/v1/alerts?status=open'
 {"items":[{"id":"...","rule_name":"반복 로그인 실패","severity":4,"status":"open","group_key":"src_ip=...","event_count":8,...}],"next_cursor":null}
 ```
 
-이 문서의 다른 `curl` 예시도 이 쿠키를 쓴다. sh 문법이므로 Windows에서는 Git Bash에서 실행한다. 쿠키 파일을 가진 사람은 그 사용자로 접속할 수 있다. 다 쓰면 로그아웃하고 지운다([계정과 수집 토큰](#계정과-수집-토큰)).
+이 문서의 다른 `curl` 예시도 이 쿠키를 쓴다. sh 문법이므로 Windows에서는 Git Bash에서 실행한다. PowerShell에서 시작했으면 그 셸에서 비밀번호(`IFS= read -rs PW`)와 `MINISIEM_INGEST_TOKEN`을 다시 지정한다. 쿠키 파일을 가진 사람은 그 사용자로 접속할 수 있다. 다 쓰면 로그아웃하고 지운다([계정과 수집 토큰](#계정과-수집-토큰)).
 
 ### 여러 번 실행할 때
 
@@ -142,7 +145,7 @@ docker compose -p <이전 이름> up -d --build --wait --remove-orphans
 3. 직접 만든 수집 프로그램에는 `Authorization: Bearer <토큰>`을, 다른 API를 쓰는 스크립트에는 로그인을 더한다.
 4. 열어 둔 화면은 새로 고친다.
 
-이전 버전의 API로 되돌리면 새 스키마에서도 동작하지만 **인증이 없는 상태로 돌아간다.**
+이전 버전의 API로 되돌리면 새 스키마에서도 동작하지만 **인증이 없는 상태로 돌아간다.** 새 버전의 collector와 generator를 계속 쓰면 그때도 `MINISIEM_INGEST_TOKEN`이 지정돼 있어야 시작한다.
 
 ## 계정과 수집 토큰
 
@@ -156,8 +159,13 @@ docker compose -p <이전 이름> up -d --build --wait --remove-orphans
 | `admin token create <이름>` | 수집 토큰 만들기. 토큰은 이때 한 번만 보인다 |
 | `admin token disable <이름>` | 수집 토큰 끄기. 다시 켤 수 없다 |
 
+비밀번호를 인자로 넘기면 셸 기록에 남는다. 먼저 입력받고(다음 명령과 함께 붙여 넣지 않는다) 파이프로 넘긴다.
+
 ```sh
-read -rs PW    # 비밀번호를 인자로 넘기면 셸 기록에 남는다
+IFS= read -rs PW
+```
+
+```sh
 printf '%s' "$PW" | docker compose exec -T api admin user password analyst
 ```
 
@@ -182,7 +190,7 @@ printf '%s' "$PW" | docker compose exec -T api admin user password analyst
 | 401 | `invalid_credentials` | 아이디나 비밀번호가 틀렸다. 없는 계정과 끈 계정도 같다 |
 | 401 | `invalid_token` | 수집 토큰이 없거나 틀렸거나 꺼졌다 |
 | 403 | `cross_origin` | 다른 사이트의 페이지가 보낸 바꾸는 요청이다 |
-| 429 | `too_many_attempts` | 같은 주소에서 같은 아이디로 1분에 5번 틀렸다. `Retry-After` 뒤에 다시 한다 |
+| 429 | `too_many_attempts` | 같은 주소에서 같은 아이디로 1분에 5번 틀렸다. 확인 중인 시도도 세므로 여섯 번 이상 동시에 로그인하면 비밀번호가 맞아도 나올 수 있다. `Retry-After` 뒤에 다시 한다 |
 | 429 | `too_many_requests` | 로그인이 몰렸다. 비밀번호는 동시에 2개까지 확인한다 |
 | 503 | `auth_store_failed` | PostgreSQL이 2초 안에 답하지 않아 확인하지 못했다. 인증을 건너뛰지 않는다 |
 

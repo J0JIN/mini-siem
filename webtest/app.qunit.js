@@ -62,11 +62,15 @@ QUnit.module("login.js 세션이 끝났을 때", function () {
 		assert.true($("#login-dialog")[0].open);
 		assert.equal($("#login-username").val(), "kim");
 		assert.true($("#login-note").text().includes("보던 화면에서 이어집니다"));
+		await visit("#/overview"); // 묻는 동안 바뀐 주소로는 로그인한 뒤에 간다.
+		await visit("#/blank?a=2");
+		assert.deepEqual(calls, ["open", "1"]);
+		assert.equal(network.count(), 0);
 		$("#login-password").val("right");
 		$("#login-form").trigger("submit");
 		await network.take().reply(200, { username: "kim" });
 		assert.false($("#login-dialog")[0].open);
-		assert.deepEqual(calls, ["open", "1", "1"]);
+		assert.deepEqual(calls, ["open", "1", "2"]);
 		await network.take().reply(503, {}); // 상단의 요약
 		await late.reply(401, expired); // 다시 로그인하기 전에 보낸 요청이다.
 		assert.false($("#login-dialog")[0].open);

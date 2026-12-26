@@ -157,6 +157,7 @@
 	};
 
 	function route() {
+		if (MiniSIEM.login.asking()) return; // 화면이 여는 dialog가 로그인을 덮는다. 로그인하면 그때의 주소로 다시 부른다.
 		const [, name, query] = location.hash.match(/^#\/(\w+)(?:\?(.*))?$/s) || [];
 		const $links = $("#app-nav a");
 		const $link = $links.filter(function () { return this.hash === "#/" + name; });

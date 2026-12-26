@@ -560,8 +560,8 @@ jobs:
           }
           readme '### 종료와 초기화' 1 reset.sh
           # 기동, 계정과 토큰, 이벤트, curl 로그인을 한 셸에서 잇는다. 비밀번호는 사람이 입력하듯 표준 입력으로 준다.
-          for n in 2 3 4 5; do readme '## 빠른 시작' "$n" part.sh; cat part.sh >> start.sh; done
-          readme '## 빠른 시작' 6 alerts.sh
+          for n in 2 3 4 5 6; do readme '## 빠른 시작' "$n" part.sh; cat part.sh >> start.sh; done
+          readme '## 빠른 시작' 7 alerts.sh
           password=$(openssl rand -hex 16)
           echo "::add-mask::$password"
           unset MINISIEM_INGEST_TOKEN

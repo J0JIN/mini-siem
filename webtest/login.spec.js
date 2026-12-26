@@ -92,6 +92,34 @@ test("세션이 끝나도 보던 주소와 쓰던 메모에서 이어진다", as
 	await expect(page.locator("#alert-notes li")).toHaveCount(1);
 });
 
+test("로그인을 묻는 동안 주소가 바뀌면 로그인한 뒤에 그 주소로 가고 초안은 남는다", async ({ page, context, request }) => {
+	const [first, second] = [await raiseAlert(request), await raiseAlert(request)];
+	const go = (hash) => page.evaluate((next) => { location.hash = next; }, hash);
+	await page.goto("/#/alerts?id=" + first);
+	const note = page.getByLabel("새 메모");
+	await note.fill("쓰던 메모");
+	await go("#/rules?id=new"); // 열린 dialog가 없는 화면이다.
+	await page.getByLabel("이름").fill("쓰던 규칙");
+	await context.clearCookies();
+	await page.getByRole("button", { name: "저장" }).click();
+	await expect(dialog(page)).toBeVisible();
+
+	await go("#/alerts?id=" + second);
+	await page.keyboard.press("Escape");
+	await page.keyboard.press("Escape");
+	await expect(page).toHaveURL(new RegExp(`#/alerts\\?id=${second}$`));
+	await login(page); // 다른 dialog에 덮였으면 입력할 수 없다.
+	await expect(dialog(page)).toBeHidden();
+	await expect(page).toHaveURL(new RegExp(`#/alerts\\?id=${second}$`));
+	await expect(page.locator("#alert-state b")).toHaveText("열림");
+	await expect(note).toHaveValue("");
+
+	await go("#/alerts?id=" + first);
+	await expect(note).toHaveValue("쓰던 메모");
+	await go("#/rules?id=new");
+	await expect(page.getByLabel("이름")).toHaveValue("쓰던 규칙");
+});
+
 test("다른 사용자가 로그인하면 앞 사용자의 초안, 결과, 저장 중이던 요청이 남지 않는다", async ({ page, context, request }) => {
 	const id = await raiseAlert(request);
 	const path = "/#/alerts?id=" + id;

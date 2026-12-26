@@ -66,6 +66,11 @@ func TestAdmin(t *testing.T) {
 	if !matches("second secret-value") || matches(" first secret-value ") {
 		t.Error("비밀번호가 바뀌지 않았다")
 	}
+	// Windows PowerShell 5.1은 $OutputEncoding이 UTF-8이면 파이프의 맨 앞에 BOM을 붙인다.
+	ok("\uFEFFthird secret-value\r\n", "user", "password", "analyst")
+	if !matches("third secret-value") {
+		t.Error("BOM이 비밀번호에 들어갔다")
+	}
 	ok("", "user", "disable", "analyst")
 	if _, err := store.UserPassword(t.Context(), "analyst"); !errors.Is(err, metastore.ErrNotFound) {
 		t.Errorf("끈 계정 = %v", err)
@@ -88,7 +93,7 @@ func TestAdmin(t *testing.T) {
 		}
 	}
 	for name, args := range map[string][]string{
-		"짧은 비밀번호": {"secret-value", "user", "create", "b"}, "빈 비밀번호": {"", "user", "create", "b"}, "두 줄": {"secret-value\nsecret-value", "user", "create", "b"},
+		"짧은 비밀번호": {"secret-value", "user", "create", "b"}, "BOM을 빼면 14자": {"\uFEFFsecret-value-1", "user", "create", "b"}, "빈 비밀번호": {"", "user", "create", "b"}, "두 줄": {"secret-value\nsecret-value", "user", "create", "b"},
 		"있는 계정": {"a long secret-value", "user", "create", "analyst"}, "없는 계정": {"a long secret-value", "user", "password", "secret-value"},
 		"잘못된 이름": {"a long secret-value", "user", "create", "Secret-Value"}, "없는 계정 끄기": {"", "user", "disable", "secret-value"},
 		"있는 토큰": {"", "token", "create", "web"}, "없는 토큰": {"", "token", "disable", "secret-value"},

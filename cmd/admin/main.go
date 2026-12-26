@@ -100,7 +100,7 @@ func run(args []string, stdin *os.File, stdout, notes io.Writer, store *metastor
 	return nil
 }
 
-// readPassword는 표준 입력 전체를 비밀번호로 읽는다. 끝의 줄바꿈 하나는 뺀다.
+// readPassword는 표준 입력 전체를 비밀번호로 읽는다. 끝의 줄바꿈 하나와, Windows PowerShell 5.1이 UTF-8로 넘길 때 맨 앞에 붙이는 BOM 하나는 뺀다.
 func readPassword(stdin *os.File) (auth.Password, error) {
 	// 터미널에서 바로 치면 비밀번호가 화면에 남는다.
 	if info, err := stdin.Stat(); err != nil || info.Mode()&os.ModeCharDevice != 0 {
@@ -110,5 +110,6 @@ func readPassword(stdin *os.File) (auth.Password, error) {
 	if err != nil {
 		return auth.Password{}, errors.New("표준 입력을 읽지 못했습니다")
 	}
-	return auth.NewPassword(strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r"))
+	password := strings.TrimPrefix(string(data), "\uFEFF")
+	return auth.NewPassword(strings.TrimSuffix(strings.TrimSuffix(password, "\n"), "\r"))
 }
