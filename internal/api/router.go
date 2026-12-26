@@ -14,7 +14,7 @@ import (
 	"minisiem/web"
 )
 
-// MetaStore는 규칙, Alert, 저장된 검색, 계정을 함께 두는 저장소다.
+// MetaStore는 규칙, Alert, 저장된 검색, 계정, 감사 로그를 함께 두는 저장소다.
 type MetaStore interface {
 	RuleStore
 	AlertStore

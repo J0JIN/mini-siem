@@ -1,4 +1,4 @@
-// Package metastore는 탐지 규칙, 실행 이력, Alert, 저장된 검색, 계정, 세션, 수집 토큰을 PostgreSQL에 저장한다.
+// Package metastore는 탐지 규칙, 실행 이력, Alert, 저장된 검색, 계정, 세션, 수집 토큰, 감사 로그를 PostgreSQL에 저장한다.
 //
 // 메서드의 오류에는 접속 정보, SQL, 입력값을 담지 않는다. 입력이 잘못되면 event.ValidationError를 반환한다.
 package metastore
@@ -33,6 +33,10 @@ var (
 	ErrNoteLimit = errors.New("too many alert notes")
 	// ErrExists는 같은 이름의 계정이나 토큰이 있다는 뜻이다.
 	ErrExists = errors.New("name already exists")
+
+	errLease = errors.New("lease must be positive")
+	// errAuditFull은 로그인 실패를 상한까지 적었다는 뜻이다. LoginFailed의 밖으로 나가지 않는다.
+	errAuditFull = errors.New("failed login audit limit reached")
 )
 
 // Store는 동시에 사용해도 된다.
@@ -55,7 +59,7 @@ func safeError(ctx context.Context, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
-	for _, known := range []error{ErrNotFound, ErrLeaseLost, ErrTransition, ErrNameTaken, ErrSearchLimit, ErrNoteLimit, ErrExists} {
+	for _, known := range []error{ErrNotFound, ErrLeaseLost, ErrTransition, ErrNameTaken, ErrSearchLimit, ErrNoteLimit, ErrExists, errLease, errAuditFull} {
 		if errors.Is(err, known) {
 			return known
 		}

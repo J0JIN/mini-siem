@@ -76,14 +76,16 @@ func (s stubRules) GetRuleNow(ctx context.Context, _ string) (metastore.Rule, ti
 	rule, err := s.rule(ctx, "get")
 	return rule, time.Now(), err
 }
-func (s stubRules) CreateRule(ctx context.Context, _ metastore.RuleSpec) (metastore.Rule, error) {
+func (s stubRules) CreateRule(ctx context.Context, _ metastore.Actor, _ metastore.RuleSpec) (metastore.Rule, error) {
 	return s.rule(ctx, "create")
 }
-func (s stubRules) UpdateRule(ctx context.Context, _ string, _ metastore.RuleSpec) (metastore.Rule, error) {
+func (s stubRules) UpdateRule(ctx context.Context, _ metastore.Actor, _ string, _ metastore.RuleSpec) (metastore.Rule, error) {
 	return s.rule(ctx, "update")
 }
-func (s stubRules) DeleteRule(ctx context.Context, _ string) error { return s.call(ctx, "delete") }
-func (s stubRules) ClaimRuleByID(ctx context.Context, _ string, _ time.Duration) (metastore.Claim, error) {
+func (s stubRules) DeleteRule(ctx context.Context, _ metastore.Actor, _ string) error {
+	return s.call(ctx, "delete")
+}
+func (s stubRules) ClaimRuleByID(ctx context.Context, _ metastore.Actor, _ string, _ time.Duration) (metastore.Claim, error) {
 	rule, err := s.rule(ctx, "claim")
 	return metastore.Claim{Rule: rule, StartedAt: time.Now()}, err
 }
@@ -101,13 +103,13 @@ func (s stubRules) ListAlerts(ctx context.Context, _ metastore.AlertFilter) ([]m
 func (s stubRules) GetAlert(ctx context.Context, _ string) (metastore.Alert, error) {
 	return s.alert(ctx, "get alert")
 }
-func (s stubRules) SetAlertStatus(ctx context.Context, _, _ string) (metastore.Alert, error) {
+func (s stubRules) SetAlertStatus(ctx context.Context, _ metastore.Actor, _, _ string) (metastore.Alert, error) {
 	return s.alert(ctx, "set status")
 }
-func (s stubRules) SetAlertAssignee(ctx context.Context, _, _ string) (metastore.Alert, error) {
+func (s stubRules) SetAlertAssignee(ctx context.Context, _ metastore.Actor, _, _ string) (metastore.Alert, error) {
 	return s.alert(ctx, "set assignee")
 }
-func (s stubRules) AddAlertNote(ctx context.Context, _, body string) (metastore.AlertNote, error) {
+func (s stubRules) AddAlertNote(ctx context.Context, _ metastore.Actor, _, body string) (metastore.AlertNote, error) {
 	if body == "" {
 		return metastore.AlertNote{}, event.ValidationError{{Field: "body", Message: "must be 1 to 4096 bytes"}}
 	}
@@ -144,6 +146,9 @@ func (s stubRules) SessionUser(ctx context.Context, _ []byte) (string, error) {
 }
 func (s stubRules) DeleteSession(ctx context.Context, _ []byte) error {
 	return s.call(ctx, "delete session")
+}
+func (s stubRules) LoginFailed(ctx context.Context, _ string) error {
+	return s.call(ctx, "login failed")
 }
 func (s stubRules) CheckIngestToken(ctx context.Context, _ []byte) error { return s.call(ctx, "token") }
 
@@ -806,9 +811,9 @@ type cancelingRules struct {
 	cancel context.CancelFunc
 }
 
-func (s cancelingRules) ClaimRuleByID(ctx context.Context, id string, lease time.Duration) (metastore.Claim, error) {
+func (s cancelingRules) ClaimRuleByID(ctx context.Context, by metastore.Actor, id string, lease time.Duration) (metastore.Claim, error) {
 	s.cancel()
-	return s.Store.ClaimRuleByID(ctx, id, lease)
+	return s.Store.ClaimRuleByID(ctx, by, id, lease)
 }
 
 // 규칙을 맡는 중에 요청이 취소돼도 끝까지 맡아 취소로 기록한다. 중간에 멈추면 lease만 남을 수 있다.

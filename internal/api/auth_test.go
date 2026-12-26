@@ -196,6 +196,39 @@ func TestLoginLimits(t *testing.T) {
 			}
 		})
 	})
+	// 맞는 비밀번호로 세션을 만들지 못할 때와 같은 응답이어야 기록 없이 비밀번호를 알아볼 수 없다. 비밀번호는 확인했으므로 센다.
+	t.Run("실패를 적지 못함", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			handler := setup(func(_ context.Context, name string) error {
+				if name == "login failed" || name == "create session" {
+					return errors.New("connect")
+				}
+				return nil
+			})
+			expect(t, "맞음", do(handler, loginRequestFrom(here, "a", right)), 503, "auth_store_failed", "")
+			for range maxLoginFailures {
+				expect(t, "틀림", do(handler, loginRequestFrom(here, "a", wrong)), 503, "auth_store_failed", "")
+			}
+			expect(t, "막힘", do(handler, loginRequestFrom(here, "a", wrong)), 429, "too_many_attempts", "60")
+		})
+	})
+	t.Run("응답을 기다리지 않고 끊음", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		recorded := errors.New("적지 않음")
+		handler := setup(func(ctx context.Context, name string) error {
+			switch name {
+			case "user password":
+				cancel()
+			case "login failed":
+				recorded = ctx.Err()
+			}
+			return nil
+		})
+		do(handler, loginRequestFrom(here, "a", wrong).WithContext(ctx))
+		if recorded != nil {
+			t.Error(recorded)
+		}
+	})
 	// 자리가 찼으면 조금 기다리고 거절한다. 거절은 실패로 세지 않는다.
 	t.Run("자리", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
@@ -242,10 +275,10 @@ func TestLoginDatabase(t *testing.T) {
 		}
 	}
 	const secret, password = "secret-value-typed", "example password 1"
-	must(errors.Join(store.CreateUser(ctx, "a", examplePassword), store.CreateUser(ctx, "b", examplePassword), store.CreateUser(ctx, "off", examplePassword),
-		store.DisableUser(ctx, "off")))
+	must(errors.Join(store.CreateUser(ctx, metastore.AdminCommand, "a", examplePassword), store.CreateUser(ctx, metastore.AdminCommand, "b", examplePassword), store.CreateUser(ctx, metastore.AdminCommand, "off", examplePassword),
+		store.DisableUser(ctx, metastore.AdminCommand, "off")))
 	token := auth.NewSecret()
-	must(store.CreateIngestToken(ctx, "web", auth.Digest(token)))
+	must(store.CreateIngestToken(ctx, metastore.AdminCommand, "web", auth.Digest(token)))
 
 	login := func(username string, cookies ...*http.Cookie) *http.Cookie {
 		t.Helper()
@@ -294,10 +327,10 @@ func TestLoginDatabase(t *testing.T) {
 	expect("다른 브라우저", a2, "a")
 	a3 := login("a", a2)
 	expect("다시 로그인하기 전의 쿠키", a2, "")
-	must(store.SetPassword(ctx, "a", examplePassword))
+	must(store.SetPassword(ctx, metastore.AdminCommand, "a", examplePassword))
 	expect("비밀번호를 바꾼 뒤", a3, "")
 	expect("다른 계정", b, "b")
-	must(store.DisableUser(ctx, "b"))
+	must(store.DisableUser(ctx, metastore.AdminCommand, "b"))
 	expect("끈 계정", b, "")
 	expect("만든 적 없는 값", &http.Cookie{Name: sessionCookie, Value: "x"}, "")
 	a4 := login("a")
@@ -333,14 +366,14 @@ func TestLoginDatabase(t *testing.T) {
 			t.Errorf("틀린 토큰 = %d %s", rec.Code, rec.Body)
 		}
 	}
-	must(store.DisableIngestToken(ctx, "web"))
+	must(store.DisableIngestToken(ctx, metastore.AdminCommand, "web"))
 	if rec := ingest("events", token); rec.Code != 401 {
 		t.Errorf("끈 토큰 = %d", rec.Code)
 	}
 
 	metrics := do(handler, httptest.NewRequest("GET", "/metrics", nil)).Body.String()
 	var stored string
-	if err := pool.QueryRow(ctx, "SELECT (SELECT string_agg(u::text, ' ') FROM users u) || (SELECT string_agg(s::text, ' ') FROM sessions s) || (SELECT string_agg(i::text, ' ') FROM ingest_tokens i)").Scan(&stored); err != nil {
+	if err := pool.QueryRow(ctx, "SELECT (SELECT string_agg(u::text, ' ') FROM users u) || (SELECT string_agg(s::text, ' ') FROM sessions s) || (SELECT string_agg(i::text, ' ') FROM ingest_tokens i) || (SELECT string_agg(a::text, ' ') FROM audit_log a)").Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
 	for name, value := range map[string]string{"비밀번호": password, "입력": secret, "세션": a4.Value, "토큰": token, "해시": fmt.Sprintf("%x", auth.Digest(token)), "없는 아이디": "nobody"} {
@@ -360,7 +393,7 @@ func TestLoginTiming(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.CreateUser(t.Context(), "a", password); err != nil {
+	if err := store.CreateUser(t.Context(), metastore.AdminCommand, "a", password); err != nil {
 		t.Fatal(err)
 	}
 	fastest := func(username string) time.Duration {
