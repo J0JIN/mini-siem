@@ -2,7 +2,6 @@
 	color-scheme: light dark;
 	--bg: #f3f4f6;
 	--surface: #ffffff;
-	--sunken: #f7f8fa;
 	--hover: #eef0f7;
 	--selected: #e4e8fa;
 	--text: #1a1f26;
@@ -30,7 +29,6 @@
 	:root {
 		--bg: #13161a;
 		--surface: #1a1e23;
-		--sunken: #161a1e;
 		--hover: #232a36;
 		--selected: #2a3150;
 		--text: #e3e6ea;
@@ -477,7 +475,6 @@ th {
 /* 색에 기대지 않는 표시는 옅은 밑줄이다. 가리키거나 focus가 오면 진해진다.
    49%는 본문 글자색일 때 두 테마의 면과 바탕 모두에서 대비 3:1을 넘는 가장 작은 값이다. */
 :is(a, button).value,
-.figures a > span,
 .recent-alerts a {
 	color: inherit;
 	text-decoration: underline solid 1px;
@@ -486,10 +483,20 @@ th {
 }
 
 :is(a, button).value:is(:hover, :focus-visible),
-.figures a:is(:hover, :focus-visible) > span,
 .recent-alerts a:is(:hover, :focus-visible) {
 	background: none;
 	text-decoration-color: currentColor;
+}
+
+/* 수치는 이름에만 긋는다. 이름의 색이 옅어도 밑줄은 본문 글자색을 기준으로 한다. */
+.figures a > span {
+	text-decoration: underline solid 1px;
+	text-decoration-color: color-mix(in srgb, var(--text) 49%, transparent);
+	text-underline-offset: 3px;
+}
+
+.figures a:is(:hover, :focus-visible) > span {
+	text-decoration-color: var(--text);
 }
 
 /* ---- 시간별 막대 ---- */
@@ -727,6 +734,10 @@ th {
 	border-top: 1px solid var(--border);
 }
 
+.overview-top > section {
+	padding-bottom: 8px;
+}
+
 .overview-top > section + section {
 	border-left: 1px solid var(--border);
 }
@@ -750,7 +761,7 @@ th {
 
 .overview-top li:has(> .share)::before {
 	content: "";
-	background: var(--sunken);
+	background: var(--border);
 }
 
 .share {
@@ -1505,6 +1516,10 @@ button.danger {
 
 	.recent-alerts .number {
 		order: 2;
+	}
+
+	.recent-alerts .alert-status {
+		justify-self: end;
 	}
 
 	.recent-alerts .alert-assignee {
