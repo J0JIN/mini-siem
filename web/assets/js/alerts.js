@@ -344,9 +344,9 @@
 		drawSending();
 		if (reading) reading.abort();
 		const { signal } = reading = new AbortController();
-		$("#alert-title").text("Alert 상세");
-		if ($failed) $failed.detach(); // empty는 버튼의 동작까지 지운다.
 		keep(function () {
+			$("#alert-title").text("Alert 상세"); // 제목이 여러 줄이었으면 머리의 높이도 바뀐다.
+			if ($failed) $failed.detach(); // empty는 버튼의 동작까지 지운다.
 			$state.empty().append(notice ? $("<p>").addClass("notice").text(notice) : null, $failed, $("<p>").attr("role", "status").text("Alert를 불러오는 중…"));
 			$body.prop("inert", same);
 			if (!same) $body.empty();
@@ -357,9 +357,9 @@
 		else $("#alert-close").trigger("focus");
 		api.request("GET", "/alerts/" + encodeURIComponent(id), { signal: signal }).then(function (alert) {
 			if (signal.aborted) return;
-			$("#alert-title").text(format.clip(alert.title));
-			if ($failed) $failed.detach();
 			keep(function () {
+				$("#alert-title").text(format.clip(alert.title));
+				if ($failed) $failed.detach();
 				drawState(alert, notice);
 				$state.append($failed);
 				drawWork(alert);
@@ -610,10 +610,12 @@
 		}, function (error) {
 			if (signal.aborted) return;
 			if (error.status === 404) return show(null);
-			$related.empty().append(format.errorBox({ ...error, title: "규칙을 읽지 못함" }, function () {
-				$("#alert-close").trigger("focus");
-				readRule(alert, $rule, $related);
-			}));
+			keepWork(function () {
+				$related.empty().append(format.errorBox({ ...error, title: "규칙을 읽지 못함" }, function () {
+					$("#alert-close").trigger("focus");
+					readRule(alert, $rule, $related);
+				}));
+			});
 		});
 	}
 

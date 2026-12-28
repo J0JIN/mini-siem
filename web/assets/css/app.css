@@ -1058,9 +1058,11 @@ th {
 	white-space: nowrap;
 }
 
+/* 다시 읽는 동안 남겨 둔 앞의 값은 흐리게 한다. #alert-body는 같은 Alert를 다시 읽을 때만 inert다. */
 #search-results[aria-busy],
 #alerts-results[aria-busy],
-#rules-list[aria-busy] {
+#rules-list[aria-busy],
+#alert-body[inert] {
 	opacity: 0.5;
 }
 
