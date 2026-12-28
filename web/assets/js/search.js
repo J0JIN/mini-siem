@@ -93,7 +93,7 @@
 		<div id="search-results"></div>
 		<dialog id="event-drawer" class="side" aria-labelledby="event-title">
 			<div class="drawer">
-				<header><h2 id="event-title">이벤트 상세</h2><button type="button" id="event-close">닫기</button></header>
+				<header><h2 id="event-title">이벤트 상세</h2><span id="event-position" role="status"></span><button type="button" id="event-prev" aria-label="앞 이벤트"></button><button type="button" id="event-next" aria-label="다음 이벤트"></button><button type="button" id="event-close">닫기</button></header>
 				<div id="event-body"></div>
 			</div>
 		</dialog>
@@ -117,6 +117,8 @@
 	let doomed;      // 삭제할지 묻고 있는 저장된 검색
 	let refocus;     // 다시 그리면서 사라질 요소에 focus가 있었다.
 	let facetsOpen;  // 사용자가 분포를 접거나 편 것. 누르기 전에는 null이고 폭에 따라 정한다.
+	let opened;      // 상세에 연 이벤트. 닫혀 있으면 null이다.
+	let wide;        // 상세를 결과 옆에 두는 폭인지 알려 주는 MediaQueryList
 
 	function loadPrefs() {
 		let saved = null;
@@ -147,7 +149,9 @@
 		$savedError = $("#saved-error");
 		$savedDialog = $("#saved-delete-dialog");
 		prefs = loadPrefs();
-		search = current = exporting = facetsOpen = null;
+		search = current = exporting = facetsOpen = opened = null;
+		wide = matchMedia("(min-width: 1280px)");
+		wide.addEventListener("change", reopen);
 		refocus = false;
 		// click은 open이 바뀌기 전에 온다.
 		$results.on("click", "#search-facets > summary", function () { facetsOpen = !this.parentNode.open; });
@@ -169,6 +173,7 @@
 			prefs.columns = $("#search-columns input:checked").map(function () { return this.value; }).get();
 			savePrefs();
 			if (current) $("#search-table").replaceWith(table(current.data));
+			if (opened) mark(); // 새로 그린 줄에 연 줄의 표시를 다시 붙인다.
 		});
 		for (const size of PAGE_SIZES) $("#search-size").append($("<option>").val(size).text(format.count(size) + "건"));
 		$("#search-size").val(prefs.size).on("change", function () {
@@ -193,11 +198,21 @@
 		$("#saved-delete-confirm").on("click", removeSaved);
 
 		$("#event-close").on("click", closeDrawer);
-		$drawer.on("click", function (event) { if (event.target === this) closeDrawer(); }) // 바깥을 누름
-			.on("close", function () { if (!this.open) reading.abort(); }); // 이 이벤트는 늦게 온다. 그사이 다시 열었을 수 있다.
+		$("#event-prev, #event-next").on("click", function () {
+			const items = current.data.items;
+			openEvent(items[items.indexOf(opened) + (this.id === "event-prev" ? -1 : 1)], this);
+		});
+		$drawer.on("click", function (event) { if (event.target === this && this.matches(":modal")) closeDrawer(); }) // 모달의 바깥을 누름
+			.on("cancel", function (event) { event.preventDefault(); closeDrawer(); }) // 모달의 Esc
+			.on("close", function () { if (!this.open) closeDrawer(); }); // 이 이벤트는 늦게 온다. 그사이 다시 열었을 수 있다.
+		// 모달이 아니면 Esc가 저절로 듣지 않는다. 상세와 표 안에서만 듣는다. 마우스로 연 뒤에는 focus가 표에 남는다.
+		$drawer.add($results).on("keydown", function (event) {
+			if (event.key === "Escape" && $drawer[0].open && !$drawer[0].matches(":modal") && event.target.closest("#event-drawer, #search-table")) closeDrawer();
+		});
 	}
 
 	function close() {
+		wide.removeEventListener("change", reopen);
 		searching.abort();
 		if (exporting) exporting.abort();
 		if (listing) listing.abort();
@@ -212,7 +227,59 @@
 	function closeDrawer() {
 		// close 이벤트를 기다리지 않는다. 화면을 떠나면 그 전에 DOM이 없어진다.
 		if (reading) reading.abort();
-		if ($drawer[0].open) $drawer[0].close();
+		const dialog = $drawer[0], $time = openedRow().find(".time");
+		const near = dialog.contains(document.activeElement) || $(document.activeElement).closest("#search-table").length;
+		keepPlace(function () { if (dialog.open) dialog.close(); });
+		opened = null;
+		$results.find("[aria-current]").removeAttr("aria-current");
+		$("#event-body").empty(); // 다른 사용자가 이어 쓸 수 있다. 닫힌 상세에 앞의 이벤트를 남기지 않는다.
+		if (near) $time.trigger("focus"); // ∧∨로 옮겼으면 처음 누른 줄이 아니라 보던 줄이다.
+	}
+
+	function openedRow() {
+		const items = current ? current.data.items : [];
+		return $results.find("tr.event").filter(function (i) { return items[i] === opened; });
+	}
+
+	// 옆 상세가 열리거나 닫히면 표의 열이 바뀌어 두 줄이던 줄이 한 줄이 되고 아래 줄이 움직인다.
+	// 보던 줄이 화면의 같은 자리에 있게 그만큼 스크롤한다. 스크롤할 수 있는 범위 안에서만 맞는다.
+	function keepPlace(change) {
+		const row = openedRow()[0], top = row && row.getBoundingClientRect().top;
+		change();
+		if (row) scrollBy({ top: row.getBoundingClientRect().top - top, behavior: "instant" });
+	}
+
+	function show() {
+		if (wide.matches) $drawer[0].show(); else $drawer[0].showModal();
+	}
+
+	// 폭이 경계를 넘으면 같은 내용을 다른 방식으로 다시 연다. 다시 읽지 않는다.
+	// 늦게 오는 close 이벤트는 다시 열린 것을 보고 아무것도 하지 않는다.
+	function reopen() {
+		const dialog = $drawer[0];
+		if (!dialog.open) return;
+		// 나중에 연 모달이 맨 위에 놓인다. 로그인 창이나 확인 창이 떠 있을 때 다시 열면 상세가 그 창을 덮어,
+		// 로그인하지 않은 사람에게 앞의 이벤트가 보이고 그 창을 쓸 수 없다. 그때는 닫는다.
+		if (document.querySelector("dialog:modal:not(#event-drawer)")) return closeDrawer();
+		// 폭에 따라 안내 줄이 생기거나 없어져 같은 scrollTop이 같은 자리가 아니다. 본문의 첫 목록이 있던 자리를 지킨다.
+		const list = $("#event-body > dl")[0];
+		const place = function () { return list ? list.getBoundingClientRect().top - dialog.getBoundingClientRect().top : -dialog.scrollTop; };
+		const active = document.activeElement, top = place(), start = dialog.scrollTop === 0;
+		keepPlace(function () { dialog.close(); show(); });
+		// 모달 밖에는 focus가 남을 수 없다. 표에 있던 focus는 닫기로 옮긴다.
+		const to = dialog.contains(active) || wide.matches ? active : $("#event-close")[0];
+		if (to === document.body) document.activeElement.blur(); else to.focus({ preventScroll: true });
+		dialog.scrollTop = start ? 0 : dialog.scrollTop + place() - top; // 맨 위에 있었으면 새로 생긴 안내 줄이 가리지 않게 맨 위에 둔다.
+	}
+
+	// 연 줄의 표시와 상세 머리의 위치, 앞뒤 버튼을 맞춘다.
+	function mark() {
+		const items = current.data.items, at = items.indexOf(opened);
+		$results.find("[aria-current]").removeAttr("aria-current");
+		openedRow().find(".time").attr("aria-current", "true");
+		$("#event-position").text((at + 1) + " / " + items.length);
+		$("#event-prev").prop("disabled", at === 0);
+		$("#event-next").prop("disabled", at === items.length - 1);
 	}
 
 	function showCustom() { $(".search-custom").toggle($("#search-range").val() === "custom"); }
@@ -277,6 +344,8 @@
 	// ---- 검색 ----
 
 	function run(page) {
+		// 다른 조건의 결과 옆에 앞의 이벤트가 남지 않게 닫는다. 상세 안에 있던 focus는 표로 갔다가 결과가 오면 상태 글로 간다.
+		closeDrawer();
 		if (searching) searching.abort();
 		const { signal } = searching = new AbortController();
 		current = null;
@@ -532,7 +601,8 @@
 			head = [$("<th>").addClass("number").text(stats.title)];
 			rows = [$("<tr>").append($("<td>").addClass("number").text(format.count(items[0][stats.name])))];
 		} else {
-			head = ["timestamp (" + format.utcOffset(search.to) + ")", ...prefs.columns].map(function (name) { return $("<th>").text(name); });
+			head = [$("<th>").text("timestamp (" + format.utcOffset(search.to) + ")"),
+				...prefs.columns.map(function (name) { return $("<th>").addClass("col-" + name).text(name); })]; // 옆 상세가 열리면 CSS가 열을 숨긴다.
 			rows = items.map(eventRow);
 		}
 		// 화면보다 긴 영역은 focus가 와도 브라우저가 스크롤하지 않는다. 윗변이 고정된 머리글 뒤에 있으면 꺼낸다. 마우스로 누른 것은 옮기지 않는다.
@@ -560,7 +630,7 @@
 			// 값을 복사하려고 끌어서 고른 것이면 열지 않는다.
 			if (click.target !== $button[0] && !getSelection().isCollapsed) return;
 			$button.trigger("focus"); // 상세를 닫으면 브라우저가 focus를 여기로 돌려준다.
-			openEvent(event);
+			openEvent(event, click.detail > 0 ? $button[0] : null);
 		});
 	}
 
@@ -721,12 +791,23 @@
 
 	// ---- 상세 ----
 
-	function openEvent(event) {
+	// from은 마우스로 누른 시각 버튼이거나 ∧∨ 버튼이다. 키보드로 열었거나 다시 시도이면 없다.
+	function openEvent(event, from) {
 		if (reading) reading.abort();
 		const { signal } = reading = new AbortController();
 		const $body = $("#event-body").empty().append($("<p>").attr("role", "status").text("이벤트를 불러오는 중…"));
-		if (!$drawer[0].open) $drawer[0].showModal();
-		$("#event-close").trigger("focus"); // 다시 시도 버튼은 위에서 사라졌다.
+		const dialog = $drawer[0];
+		opened = event;
+		keepPlace(function () {
+			if (!dialog.open) show();
+			mark();
+		});
+		dialog.scrollTop = 0; // 다른 이벤트는 맨 위에서 시작한다.
+		// 옆 상세에서 마우스로 누르면 focus를 줄에 둔다. 줄을 차례로 눌러 보는 흐름을 끊지 않는다.
+		// ∧∨는 눌러서 disabled가 되지 않았으면 그 버튼에 둔다. 나머지는 닫기로 옮긴다. 다시 시도 버튼은 위에서 사라졌다.
+		if (from && !from.disabled && (dialog.contains(from) || !dialog.matches(":modal"))) from.focus({ preventScroll: true });
+		else $("#event-close").trigger("focus");
+		if (from && dialog.contains(from)) openedRow()[0].scrollIntoView({ block: "nearest" });
 		api.eventText(event.id, event.timestamp, signal).then(function (text) {
 			if (!signal.aborted) $body.empty().append(eventDetail(text));
 		}, function (error) {
@@ -769,6 +850,8 @@
 
 		return [
 			$("<p>").addClass("note").text("값을 누르면 지금 검색에 조건으로 더합니다."),
+			$("<p>").attr("id", "search-narrow-note").addClass("note").text("상세를 연 동안에는 표에 시각, 심각도, message 열만 보입니다. 분포와 다른 열은 닫으면 돌아옵니다."),
+			$("<p>").attr("id", "search-wide-note").addClass("note").text("상세를 연 동안에는 분포를 숨깁니다. 닫으면 돌아옵니다."),
 			$("<dl>").append(fields.flat()),
 			$("<h3>").text("attributes"),
 			attributes.length ? $attributes : $("<p>").text("없음"),
