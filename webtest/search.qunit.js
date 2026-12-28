@@ -1135,6 +1135,28 @@ QUnit.module("search.js", function (hooks) {
 			await later();
 		});
 
+		// 나중에 연 모달이 맨 위에 놓인다. 다시 열면 상세가 로그인 창을 덮어 로그인하지 않은 사람에게 앞의 이벤트가 보인다.
+		QUnit.test("다른 모달이 떠 있을 때 폭이 경계를 넘으면 다시 열지 않고 닫는다", async function (assert) {
+			for (const [id, matches] of [["login-dialog", false], ["saved-delete-dialog", false], ["login-dialog", true]]) {
+				wide.matches = !matches;
+				await three();
+				await open(1).reply(200, detail(2));
+				assert.true($("#event-body").text().includes("detail2"), "앞 이벤트의 값이 본문에 있다");
+				const other = document.getElementById(id);
+				other.showModal();
+				const inside = document.activeElement;
+				assert.true(other.contains(inside));
+				cross(matches);
+				assert.false(drawer().open, id + ": 상세를 닫는다");
+				assert.equal($("#event-body").children().length, 0, id + ": 본문을 비운다");
+				assert.deepEqual(marked(), []);
+				assert.equal(document.activeElement, inside, id + ": focus는 그 창 안에 그대로다");
+				await later();
+				assert.false(drawer().open);
+				other.close();
+			}
+		});
+
 		QUnit.test("읽는 중에 폭이 경계를 넘어도 요청이 이어진다", async function (assert) {
 			await three();
 			const request = open(1);

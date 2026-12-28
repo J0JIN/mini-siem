@@ -1327,37 +1327,36 @@ dialog::backdrop {
 
 /* ---- Search: 결과 옆의 상세 ----
    1280px부터 상세는 모달이 아니고(show()) 결과의 옆 칸에 놓인다. 검색 폼과 결과 줄은 두 칸에 걸친다.
-   문서는 전체가 스크롤하고 상세는 머리글 아래에 붙어 안에서만 따로 스크롤한다. */
-@media (min-width: 1280px) {
-	#app-root:has(> #event-drawer[open]:not(:modal)) {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr) 400px;
-		column-gap: 12px;
-		align-content: start;
-	}
+   문서는 전체가 스크롤하고 상세는 머리글 아래에 붙어 안에서만 따로 스크롤한다.
+   폭의 조건은 search.js가 본다. 여기에 걸면 폭이 줄 때 상세를 다시 열기 전에 모양이 먼저 바뀌어 안의 스크롤 위치를 잃는다. */
+#app-root:has(> #event-drawer[open]:not(:modal)) {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 400px;
+	column-gap: 12px;
+	align-content: start;
+}
 
-	#app-root:has(> #event-drawer[open]:not(:modal)) > :not(#search-results, #event-drawer) {
-		grid-column: 1 / -1;
-	}
+#app-root:has(> #event-drawer[open]:not(:modal)) > :not(#search-results, #event-drawer) {
+	grid-column: 1 / -1;
+}
 
-	#app-root:has(> #event-drawer[open]:not(:modal)) > * {
-		min-width: 0;
-	}
+#app-root:has(> #event-drawer[open]:not(:modal)) > * {
+	min-width: 0;
+}
 
-	#app-root > #event-drawer[open]:not(:modal) {
-		grid-column: 2;
-		position: sticky;
-		inset: auto;
-		top: calc(var(--header, 120px) + 8px);
-		align-self: start;
-		width: auto;
-		height: auto;
-		max-height: calc(100dvh - var(--header, 120px) - 16px);
-		margin: 0;
-		overflow-y: auto;
-		border: 1px solid var(--border);
-		border-radius: 4px;
-	}
+#app-root > #event-drawer[open]:not(:modal) {
+	grid-column: 2;
+	position: sticky;
+	inset: auto;
+	top: calc(var(--header, 120px) + 8px);
+	align-self: start;
+	width: auto;
+	height: auto;
+	max-height: calc(100dvh - var(--header, 120px) - 32px); /* 문서 맨 아래에서 아래 여백만큼 밀려 올라가도 머리글에 가리지 않는다. */
+	margin: 0;
+	overflow-y: auto;
+	border: 1px solid var(--border);
+	border-radius: 4px;
 }
 
 @media (min-width: 1600px) {
@@ -1366,17 +1365,29 @@ dialog::backdrop {
 	}
 }
 
-/* 자리가 모자란 폭에서는 상세가 열린 동안 분포를 숨기고 표에 시각, 심각도, message만 남긴다. 닫으면 돌아온다. */
-#search-narrow-note {
+/* 자리가 모자란 폭에서는 상세가 열린 동안 분포를 숨긴다. 1600px보다 좁으면 표에도 시각, 심각도, message만 남긴다. 닫으면 돌아온다. */
+#search-narrow-note,
+#search-wide-note {
 	display: none;
 }
 
-@media (min-width: 1280px) and (max-width: 1599px) {
+@media (min-width: 1280px) and (max-width: 1919px) {
 	#app-root:has(> #event-drawer[open]:not(:modal)) .search-columns-layout {
 		grid-template-columns: minmax(0, 1fr);
 	}
 
-	#app-root:has(> #event-drawer[open]:not(:modal)) #search-facets,
+	#app-root:has(> #event-drawer[open]:not(:modal)) #search-facets {
+		display: none;
+	}
+}
+
+@media (min-width: 1600px) and (max-width: 1919px) {
+	#event-drawer[open]:not(:modal) #search-wide-note {
+		display: block;
+	}
+}
+
+@media (min-width: 1280px) and (max-width: 1599px) {
 	#app-root:has(> #event-drawer[open]:not(:modal)) #search-table table:has(tr.event) :is(th, td):not(:first-child, .col-severity, .col-message, .cell-severity, .cell-message) {
 		display: none;
 	}
@@ -1386,8 +1397,8 @@ dialog::backdrop {
 	}
 }
 
-/* 상세에 연 줄 */
-#search-table tr:has(> td > [aria-current]) {
+/* 상세에 연 줄. 마우스가 올라와도 이 바탕이 이긴다. */
+#search-table tr.event:has(> td > [aria-current]) {
 	background: var(--selected);
 }
 
@@ -1710,9 +1721,14 @@ button.danger {
 	#app-nav a::before,
 	.state::before,
 	.alert-status::before,
-	.severity::before {
+	.severity::before,
+	:is(#event-prev, #event-next)::before {
 		forced-color-adjust: none;
 		background: CanvasText;
+	}
+
+	:is(#event-prev, #event-next):disabled::before {
+		background: GrayText;
 	}
 
 	.histogram-bars > .selected > div {

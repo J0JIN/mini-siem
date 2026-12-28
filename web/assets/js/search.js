@@ -119,7 +119,6 @@
 	let facetsOpen;  // 사용자가 분포를 접거나 편 것. 누르기 전에는 null이고 폭에 따라 정한다.
 	let opened;      // 상세에 연 이벤트. 닫혀 있으면 null이다.
 	let wide;        // 상세를 결과 옆에 두는 폭인지 알려 주는 MediaQueryList
-	let scrolled;    // 상세 안에서 스크롤한 위치
 
 	function loadPrefs() {
 		let saved = null;
@@ -207,7 +206,6 @@
 			.on("cancel", function (event) { event.preventDefault(); closeDrawer(); }) // 모달의 Esc
 			.on("close", function () { if (!this.open) closeDrawer(); }); // 이 이벤트는 늦게 온다. 그사이 다시 열었을 수 있다.
 		// 모달이 아니면 Esc가 저절로 듣지 않는다. 상세와 표 안에서만 듣는다. 마우스로 연 뒤에는 focus가 표에 남는다.
-		$drawer.on("scroll", function () { scrolled = this.scrollTop; });
 		$drawer.add($results).on("keydown", function (event) {
 			if (event.key === "Escape" && $drawer[0].open && !$drawer[0].matches(":modal") && event.target.closest("#event-drawer, #search-table")) closeDrawer();
 		});
@@ -260,8 +258,7 @@
 	function reopen() {
 		const dialog = $drawer[0];
 		if (!dialog.open) return;
-		// 폭이 줄면 이 함수가 불리기 전에 CSS가 먼저 바뀌어 상세 안의 스크롤이 0이 된다. 그 전에 적어 둔 값을 쓴다.
-		const active = document.activeElement, top = scrolled;
+		const active = document.activeElement, top = dialog.scrollTop;
 		keepPlace(function () { dialog.close(); show(); });
 		// 모달 밖에는 focus가 남을 수 없다. 표에 있던 focus는 닫기로 옮긴다.
 		const to = dialog.contains(active) || wide.matches ? active : $("#event-close")[0];
@@ -799,7 +796,7 @@
 			if (!dialog.open) show();
 			mark();
 		});
-		scrolled = dialog.scrollTop = 0; // 다른 이벤트는 맨 위에서 시작한다.
+		dialog.scrollTop = 0; // 다른 이벤트는 맨 위에서 시작한다.
 		// 옆 상세에서 마우스로 누르면 focus를 줄에 둔다. 줄을 차례로 눌러 보는 흐름을 끊지 않는다.
 		// ∧∨는 눌러서 disabled가 되지 않았으면 그 버튼에 둔다. 나머지는 닫기로 옮긴다. 다시 시도 버튼은 위에서 사라졌다.
 		if (from && !from.disabled && (dialog.contains(from) || !dialog.matches(":modal"))) from.focus({ preventScroll: true });
@@ -848,6 +845,7 @@
 		return [
 			$("<p>").addClass("note").text("값을 누르면 지금 검색에 조건으로 더합니다."),
 			$("<p>").attr("id", "search-narrow-note").addClass("note").text("상세를 연 동안에는 표에 시각, 심각도, message 열만 보입니다. 분포와 다른 열은 닫으면 돌아옵니다."),
+			$("<p>").attr("id", "search-wide-note").addClass("note").text("상세를 연 동안에는 분포를 숨깁니다. 닫으면 돌아옵니다."),
 			$("<dl>").append(fields.flat()),
 			$("<h3>").text("attributes"),
 			attributes.length ? $attributes : $("<p>").text("없음"),

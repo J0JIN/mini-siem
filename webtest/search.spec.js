@@ -512,11 +512,12 @@ test.describe("옆 상세", () => {
 		await expect(drawer(page).locator("pre")).toBeVisible();
 	};
 
-	// 스크롤할 수 있는 범위 안에서만 맞는다. 맨 위에서 위로 당겨진 것과 맨 아래에서 밀린 것은 맞출 수 없다.
+	// 스크롤할 수 있는 범위 안에서만 맞는다. 맨 위나 맨 아래에 닿았으면 맞출 수 없으니, 닿지 않은 것부터 확인한다.
 	async function expectSamePlace(page, locator, y) {
-		const { top, bottom } = await page.evaluate(() => ({ top: scrollY === 0, bottom: scrollY + innerHeight >= document.documentElement.scrollHeight - 1 }));
+		const edge = await page.evaluate(() => scrollY === 0 || scrollY + innerHeight >= document.documentElement.scrollHeight - 1);
+		expect(edge, "스크롤이 맨 위나 맨 아래에 닿아 있으면 이 검사에 뜻이 없다").toBe(false);
 		const now = (await locator.boundingBox()).y;
-		if (!bottom && !(top && now < y)) expect(Math.abs(now - y), `y가 ${y}에서 ${now}로 움직였다`).toBeLessThan(2);
+		expect(Math.abs(now - y), `y가 ${y}에서 ${now}로 움직였다`).toBeLessThan(2);
 	}
 
 	test("1280px에서는 결과 옆에 열고 표에 세 열만 남긴다", async ({ page }) => {
@@ -544,19 +545,30 @@ test.describe("옆 상세", () => {
 		await expect(page.locator("#search-table [aria-current]")).toHaveCount(0);
 	});
 
-	test("1600px에서는 열과 분포가 그대로이고, 1279px에서는 모달이다", async ({ page }) => {
+	test("1600px에서는 분포만 숨기고, 1920px에서는 그대로이고, 1279px에서는 모달이다", async ({ page }) => {
 		await page.setViewportSize({ width: 1600, height: 900 });
 		await openSearch(page, `source=${source}`);
 		const all = await columns(page);
 		await open(page, 2);
 		expect(await isModal(page)).toBe(false);
 		expect(await columns(page)).toEqual(all);
+		await expect(page.locator("#search-facets")).toBeHidden();
+		await expect(page.locator("#search-narrow-note")).toBeHidden();
+		await expect(page.locator("#search-wide-note")).toBeVisible();
+		expect((await drawer(page).boundingBox()).width).toBe(440);
+		expect((await rows(page).first().locator(".cell-message").boundingBox()).width).toBeGreaterThanOrEqual(160);
+		await expectNoSideScroll(page);
+
+		await page.setViewportSize({ width: 1920, height: 1080 });
+		expect(await columns(page)).toEqual(all);
 		await expect(page.locator("#search-facets")).toBeVisible();
 		await expect(page.locator("#search-narrow-note")).toBeHidden();
+		await expect(page.locator("#search-wide-note")).toBeHidden();
 		expect((await drawer(page).boundingBox()).width).toBe(440);
 		await expectNoSideScroll(page);
 		await page.keyboard.press("Escape"); // 마우스로 열어 focus가 표에 있다.
 		await expect(drawer(page)).toBeHidden();
+		await expect(page.locator("#search-facets")).toBeVisible();
 
 		await page.setViewportSize({ width: 1279, height: 800 });
 		await open(page, 2);
@@ -594,15 +606,16 @@ test.describe("옆 상세", () => {
 		});
 	}
 
-	test("열거나 닫거나 줄을 바꿔도 누른 줄이 화면의 같은 자리에 있다", async ({ page }) => {
-		// 위의 세 줄을 IPv6로 바꿔 두 줄로 만든다. 열이 줄면 한 줄이 되어 아래 줄이 올라온다.
+	for (const width of [1280, 1600]) {
+	test(`${width}px: 열거나 닫거나 줄을 바꿔도 누른 줄이 화면의 같은 자리에 있다`, async ({ page }) => {
+		// 위의 세 줄을 IPv6로 바꿔 두 줄로 만든다. 1280px에서는 열이 줄면 한 줄이 되어 아래 줄이 올라온다.
 		await page.route("**/api/v1/events/search", async (route) => {
 			const response = await route.fetch();
 			const body = await response.json();
 			for (const item of body.items.slice(0, 3)) item.src_ip = IPV6;
 			await route.fulfill({ response, json: body });
 		});
-		await page.setViewportSize({ width: 1280, height: 600 });
+		await page.setViewportSize({ width, height: 600 });
 		await openSearch(page, `source=${source}`);
 		const height = async (i) => (await rows(page).nth(i).boundingBox()).height;
 		const tall = await height(0);
@@ -612,7 +625,7 @@ test.describe("옆 상세", () => {
 		const row = rows(page).nth(10);
 		let y = (await row.boundingBox()).y;
 		await open(page, 10);
-		expect(await height(0)).toBeLessThan(tall - 10);
+		if (width === 1280) expect(await height(0)).toBeLessThan(tall - 10);
 		await expectSamePlace(page, row, y);
 
 		const other = rows(page).nth(14);
@@ -626,6 +639,7 @@ test.describe("옆 상세", () => {
 		expect(await height(0)).toBeCloseTo(tall, 0);
 		await expectSamePlace(page, other, y);
 	});
+	}
 
 	test("폭이 1280px을 넘나들어도 같은 이벤트, 스크롤, focus가 남고 다시 읽지 않는다", async ({ page }) => {
 		let reads = 0;
@@ -661,6 +675,21 @@ test.describe("옆 상세", () => {
 		await page.setViewportSize({ width: 1279, height: 600 });
 		await expect(drawer(page).getByRole("button", { name: "닫기" })).toBeFocused();
 		expect(reads).toBe(1);
+
+		// 다른 이벤트로 옮기면 맨 위에서 시작한다. 낮은 창에서는 짧은 이벤트의 상세도 스크롤된다.
+		await page.setViewportSize({ width: 1280, height: 300 });
+		await expect.poll(() => isModal(page)).toBe(false);
+		for (const [name, position] of [["다음 이벤트", "2 / 100"], ["앞 이벤트", "1 / 100"]]) {
+			expect(await drawer(page).evaluate((el) => {
+				el.scrollTop = 60;
+				return el.scrollTop;
+			})).toBe(60);
+			await drawer(page).getByRole("button", { name }).click();
+			await expect(page.locator("#event-position")).toHaveText(position);
+			await expect(drawer(page).locator("pre")).toBeAttached();
+			expect(await drawer(page).evaluate((el) => el.scrollHeight > el.clientHeight + 60), "스크롤할 수 있어야 이 검사에 뜻이 있다").toBe(true);
+			expect(await drawer(page).evaluate((el) => el.scrollTop)).toBe(0);
+		}
 	});
 
 	test("읽는 중에 폭이 경계를 넘어도 본문이 채워진다", async ({ page }) => {
@@ -701,6 +730,63 @@ test.describe("옆 상세", () => {
 		expect(await page.evaluate(() => getComputedStyle(document.documentElement).scrollPaddingTop)).toBe(tall + 8 + "px");
 		expect(Math.abs((await drawer(page).boundingBox()).y - tall - 8)).toBeLessThan(1);
 		expect((await drawer(page).getByRole("button", { name: "닫기" }).boundingBox()).y).toBeGreaterThan(await header());
+	});
+
+	// 나중에 연 모달이 맨 위에 놓인다. 상세를 모달로 다시 열면 로그인 창을 덮어 로그인하지 않은 사람에게 앞의 이벤트가 보인다.
+	test("로그인 창이 떠 있을 때 폭이 1280px을 넘으면 상세를 다시 열지 않고 닫는다", async ({ page, context }) => {
+		const login = page.getByRole("dialog", { name: "MiniSIEM 로그인" });
+		for (const [from, to] of [[1280, 1279], [1279, 1280]]) {
+			await page.setViewportSize({ width: from, height: 800 });
+			await openSearch(page, `source=${source}`);
+			await open(page, 0);
+			// 만료를 상세가 아닌 요청이 알린다. 상세에는 앞 이벤트의 값이 그대로 있다.
+			await context.clearCookies();
+			await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+			await expect(login).toBeVisible();
+			await expect(drawer(page).locator("pre")).toContainText(`"big": ${BIG}`);
+
+			await page.setViewportSize({ width: to, height: 800 });
+			await expect(drawer(page)).toBeHidden();
+			await expect(drawer(page).locator("#event-body > *")).toHaveCount(0);
+			expect(await drawer(page).evaluate((el, text) => el.innerHTML.includes(text), BIG)).toBe(false);
+			expect(await page.evaluate(() => {
+				const box = document.querySelector("#login-password").getBoundingClientRect();
+				return [!!document.activeElement.closest("#login-dialog"), !!document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2).closest("#login-dialog")];
+			}), "focus와 맨 위가 로그인 창이다").toEqual([true, true]);
+
+			await login.getByLabel("비밀번호").fill(process.env.MINISIEM_PASSWORD);
+			await login.getByLabel("비밀번호").press("Enter");
+			await expect(login).toBeHidden();
+			await expect(status(page)).toHaveText(/^이벤트 121건/);
+			await expect(drawer(page)).toBeHidden();
+		}
+	});
+
+	test("삭제 확인 창이 떠 있을 때 폭이 1280px 아래로 줄면 상세를 닫는다", async ({ page, request }) => {
+		const title = "e2e side " + randomUUID();
+		const panel = page.locator("#search-saved");
+		const confirm = page.locator("#saved-delete-dialog");
+		try {
+			await page.setViewportSize({ width: 1280, height: 800 });
+			await openSearch(page, `source=${source}`);
+			await panel.locator("summary").click();
+			await panel.getByLabel("이름").fill(title);
+			await page.keyboard.press("Enter");
+			await expect(page.locator("#saved-status")).toHaveText(`'${title}' 검색을 저장했습니다.`);
+			await open(page, 0);
+			await panel.getByRole("button", { name: `'${title}' 삭제` }).click();
+			await expect(confirm).toBeVisible();
+
+			await page.setViewportSize({ width: 1279, height: 800 });
+			await expect(drawer(page)).toBeHidden();
+			await expect(drawer(page).locator("#event-body > *")).toHaveCount(0);
+			expect(await page.evaluate(() => !!document.activeElement.closest("#saved-delete-dialog"))).toBe(true);
+			await confirm.getByRole("button", { name: "삭제" }).click();
+			await expect(page.locator("#saved-status")).toHaveText(`'${title}' 검색을 삭제했습니다.`);
+		} finally {
+			const { items } = await (await request.get("/api/v1/saved-searches")).json();
+			for (const item of items.filter((item) => item.name === title)) await request.delete("/api/v1/saved-searches/" + item.id);
+		}
 	});
 
 	test("세션이 끝나면 로그인 창이 옆 상세를 덮고, 다른 사용자에게 앞의 이벤트가 남지 않는다", async ({ page, context }) => {
