@@ -1554,6 +1554,46 @@ QUnit.module("alerts.js", function (hooks) {
 			seen.disconnect();
 		});
 
+		const EXPIRED = { code: "unauthenticated", message: "로그인이 필요합니다.", details: null, request_id: "r" };
+		async function signIn(items) {
+			$("#login-password").val("right");
+			$("#login-form").trigger("submit");
+			await take("POST /api/v1/login").reply(200, { username: $("#login-username").val() });
+			while (network.count()) {
+				const request = network.take(), name = request.name.split("?")[0];
+				if (name === "GET /api/v1/alerts") await request.reply(200, { items: items || [alert(1), alert(2)], next_cursor: null });
+				else if (name === "GET /api/v1/alerts/a1") await request.reply(200, detail());
+				else if (name === "GET /api/v1/rules/" + RULE) await request.reply(200, rule());
+				else await request.reply(503, {});
+			}
+		}
+
+		QUnit.test("상태 변경이 401로 끝나고 다시 로그인하면 focus가 사라지지 않고 실패 안내의 버튼으로 간다", async function (assert) {
+			await openDetail();
+			button("조사 중으로 변경").trigger("focus").trigger("click");
+			await take("PATCH /api/v1/alerts/a1/status").reply(401, EXPIRED);
+			assert.true($("#login-dialog")[0].open);
+			assert.true($("#login-dialog")[0].contains(document.activeElement), "로그인하는 동안에는 가져오지 않는다");
+			const closed = new Promise(function (resolve) { $("#login-dialog").one("close", function () { setTimeout(resolve); }); }); // close 이벤트는 닫힌 뒤에 온다.
+			await signIn();
+			await closed;
+			assert.true(drawer().contains(document.activeElement), document.activeElement.outerHTML.slice(0, 80));
+			assert.notStrictEqual(document.activeElement, document.body);
+		});
+
+		QUnit.test("로그인을 받는 동안 주소의 조건이 바뀌어 있으면 상세를 닫을 때 id만 뺀다", async function (assert) {
+			await openDetail();
+			MiniSIEM.api.request("GET", "/x").catch(function () {});
+			await take("GET /api/v1/x").reply(401, EXPIRED);
+			await visit("#/alerts?status=open&id=a1");
+			resize(false);
+			assert.false(drawer().open);
+			assert.equal(location.hash, "#/alerts?status=open", "지금 주소의 조건은 둔다");
+			await signIn();
+			assert.false(drawer().open);
+			assert.equal($("#alerts-status-filter").val(), "open");
+		});
+
 		QUnit.test("같은 Alert를 다시 읽는 동안에는 제목을 두고, 다른 Alert를 열 때는 비운다", async function (assert) {
 			await openDetail();
 			await send("note", "메모").reply(0);

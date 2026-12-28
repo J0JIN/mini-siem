@@ -137,7 +137,11 @@
 		filter = detailId = current = from = null;
 		asked = false;
 		side = format.side($drawer[0], { list: $list, near: "#alert-drawer, #alerts-list", close: dismiss, closer: $("#alert-close")[0], keep: keepRow,
-			anchor: function () { return $("#alert-assignee-form:not([hidden])")[0]; } }); // 폭에 따라 본문의 줄 수가 달라져도 쓰던 담당자와 메모가 제자리에 있다.
+			// 폭에 따라 본문의 줄 수가 달라져도 보고 있던 담당자와 메모가 제자리에 있다. 본문을 읽던 중이면 그대로 둔다.
+			anchor: function () {
+				const form = $("#alert-assignee-form:not([hidden])")[0];
+				return form && form.getBoundingClientRect().top < $drawer[0].getBoundingClientRect().bottom ? form : null;
+			} });
 		rulesRead = false;
 		leaving = new AbortController();
 
@@ -192,9 +196,11 @@
 	function dismiss() {
 		if (!document.querySelector("dialog:modal:not(#alert-drawer)")) return leaveDetail();
 		// 그사이 뒤로 가기로 다른 주소에 가 있으면 그 주소는 건드리지 않는다.
-		const here = location.hash.startsWith("#/alerts?") && (new URLSearchParams(location.hash.slice(9)).get("id") || "").toLowerCase() === detailId;
+		const params = new URLSearchParams(location.hash.startsWith("#/alerts?") ? location.hash.slice(9) : "");
+		const here = (params.get("id") || "").toLowerCase() === detailId;
+		params.delete("id"); // 조건은 지금 주소의 것을 둔다.
 		closeDetail();
-		if (here) history.replaceState(null, "", format.link("alerts", filter.key));
+		if (here) history.replaceState(null, "", format.link("alerts", params));
 	}
 
 	function clearInvalid() { $(".alerts-custom input").removeAttr("aria-invalid aria-describedby"); }
@@ -416,7 +422,8 @@
 	// 기다리는 동안 입력을 시작했거나 상세 밖(필터, 목록, 메뉴)으로 갔으면 focus를 가져오지 않는다. 옆 상세에서는 밖을 쓸 수 있다.
 	function focusUnlessTyping($el) {
 		const active = document.activeElement;
-		if (active === document.body || $drawer[0].contains(active) && !$(active).is("#alert-assignee, #alert-note")) $el.trigger("focus");
+		// 방금 닫힌 로그인 창의 입력란이 잠시 focus를 가진 채 남는다. 보이지 않는 요소의 focus는 없는 것과 같다. 두면 body로 사라진다.
+		if (active === document.body || !active.checkVisibility() || $drawer[0].contains(active) && !$(active).is("#alert-assignee, #alert-note")) $el.trigger("focus");
 	}
 
 	// 본문은 담당자와 메모의 위에 있다. 그 높이가 바뀌어도 보던 담당자와 메모가 제자리에 있게 한다.

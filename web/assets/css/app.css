@@ -1520,16 +1520,26 @@ dialog::backdrop {
 	background: var(--surface);
 }
 
-/* focus가 온 요소가 머리와 안내(3줄까지)에 가리지 않게 한다.
-   상세 전체에 scroll-padding을 주면 붙은 머리 안의 닫기와 ∧∨에 focus가 갈 때 본문이 위로 끌려 올라간다. 본문의 요소에만 여백을 준다. */
-#alert-drawer :is(a, button, input, textarea, summary, [tabindex]):not(header *) {
-	scroll-margin-top: calc(var(--alert-head, 45px) + 3lh + 0.5rem);
+/* focus가 온 요소가 머리와 안내(3줄까지)에 가리지 않게 상세의 스크롤 영역에 여백을 둔다.
+   붙어 있는 것(머리 안의 버튼, 안내)에 focus가 갈 때는 본문이 끌려 올라가지 않게 같은 크기로 되돌린다.
+   본문의 요소마다 scroll-margin을 주면 상세 밖의 문서까지 그만큼 스크롤한다. */
+#alert-drawer {
+	--alert-pad: calc(var(--alert-head, 45px) + 4rem);
+	scroll-padding-top: var(--alert-pad);
+}
+
+#alert-drawer :is(header *, #alert-notice) {
+	scroll-margin-top: calc(-1 * var(--alert-pad));
 }
 
 /* 낮은 창에서는 본문이 좁아져 붙이지 않는다. */
 @media (max-height: 559px) {
 	#alert-state > p:not(:empty, :has(~ p)) {
 		position: static;
+	}
+
+	#alert-notice {
+		scroll-margin-top: 0;
 	}
 }
 

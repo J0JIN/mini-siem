@@ -489,17 +489,19 @@ test("1280px부터 상세는 목록 옆에 열리고, 앞뒤 버튼과 뒤로 �
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await expect.poll(async () => (await box(drawer(page))).width).toBe(440);
 	await note.fill("쓰던 메모");
-	await drawer(page).evaluate((el) => { el.scrollTop = el.scrollHeight; });
+	// 맨 아래까지 내리면 모달에서 보이는 높이가 늘어 스크롤이 끝에 걸린다. 양쪽 폭에서 여유가 있는 자리에서 잰다.
+	await page.locator("#alert-assignee-form").evaluate((el) => el.scrollIntoView({ block: "start" }));
+	expect(await drawer(page).evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
 	const at = await inside();
 	await page.setViewportSize({ width: 1279, height: 800 });
 	await expect.poll(modal).toBe(true);
 	await expect(drawer(page)).toBeVisible();
 	await expect(position).toHaveText("1 / 3");
 	await expect(note).toBeFocused();
-	await expect(note).toBeInViewport({ ratio: 1 });
+	expect(Math.abs(await inside() - at), "모달에서 메모 입력란의 자리").toBeLessThanOrEqual(2);
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await expect.poll(modal).toBe(false);
-	expect(Math.abs(await inside() - at), "메모 입력란의 자리").toBeLessThanOrEqual(2);
+	expect(Math.abs(await inside() - at), "옆 상세로 돌아온 뒤 메모 입력란의 자리").toBeLessThanOrEqual(2);
 	await expect(note).toHaveValue("쓰던 메모");
 	await note.fill("");
 
@@ -533,11 +535,12 @@ test("1280px부터 상세는 목록 옆에 열리고, 앞뒤 버튼과 뒤로 �
 for (const [name, viewport, stuck] of [["옆 상세", { width: 1280, height: 600 }, true], ["모달", { width: 375, height: 600 }, true], ["낮은 창", { width: 375, height: 559 }, false]]) {
 	test(`${name}: 메모까지 내려가 있어도 상세 위쪽의 안내가 머리 아래에 보이고 focus를 가리지 않는다`, async ({ page, request }) => {
 		await page.setViewportSize(viewport);
-		await send(request, 6, { username: "kim" });
+		for (const username of ["kim", "lee", "park"]) await send(request, 6, { username });
 		const id = await create(request, { name: "e2e " + source.slice(4, 12) });
 		await request.post(`/api/v1/rules/${id}/run`);
-		const { items: [alert] } = await (await request.get("/api/v1/alerts?rule_id=" + id)).json();
+		const { items: [, alert] } = await (await request.get("/api/v1/alerts?rule_id=" + id)).json(); // 가운데 줄이라 ∧∨를 둘 다 쓸 수 있다.
 		await page.goto(`/#/alerts?rule_id=${id}&id=${alert.id}`);
+		await expect(page.locator("#alert-position")).toHaveText("2 / 3");
 		const note = drawer(page).getByLabel("새 메모"), notice = page.locator("#alert-notice"), header = drawer(page).locator("header");
 		const box = (locator) => locator.boundingBox();
 		await expect(page.locator("#alert-state b")).toHaveText("열림");
@@ -564,7 +567,9 @@ for (const [name, viewport, stuck] of [["옆 상세", { width: 1280, height: 600
 		const scrolled = await drawer(page).evaluate((el) => el.scrollTop);
 		expect(scrolled).toBeGreaterThan(0);
 		for (const button of ["#alert-close", "#alert-next", "#alert-prev"]) {
+			await expect(page.locator(button)).toBeEnabled();
 			await page.locator(button).evaluate((el) => el.focus());
+			await expect(page.locator(button)).toBeFocused();
 			expect(await drawer(page).evaluate((el) => el.scrollTop), button).toBe(scrolled);
 		}
 		await expect(note).toBeInViewport({ ratio: 1 });
@@ -606,6 +611,51 @@ for (const [name, viewport, stuck] of [["옆 상세", { width: 1280, height: 600
 		await expectNoSideScroll(page);
 	});
 }
+
+test("긴 목록의 아래쪽 줄을 옆 상세로 연 뒤 상세 안에서 Tab하거나 상태를 바꿔도 목록이 움직이지 않는다", async ({ page, request }) => {
+	for (let i = 0; i < 14; i++) await send(request, 5, { username: "user-" + i });
+	const id = await create(request, { name: "e2e " + source.slice(4, 12) });
+	await request.post(`/api/v1/rules/${id}/run`);
+	await page.setViewportSize({ width: 1280, height: 600 });
+	await page.goto("/#/alerts?rule_id=" + id);
+	const rows = page.locator("#alerts-list li");
+	await expect(rows).toHaveCount(14);
+	await rows.last().getByRole("link").click();
+	await expect(page.locator("#alert-state b")).toHaveText("열림");
+	await expect(page.locator("#alert-related a")).toBeVisible();
+	const scrollY = () => page.evaluate(() => Math.round(scrollY));
+	const start = await scrollY();
+	expect(start, "문서를 내린 자리").toBeGreaterThan(100);
+
+	// 상세의 조작을 Tab으로 돈다. 문서는 그대로이고 상세 안만 스크롤한다.
+	await drawer(page).getByRole("button", { name: "닫기", exact: true }).focus();
+	const seen = new Set();
+	for (let i = 0; i < 12; i++) {
+		await page.keyboard.press("Tab");
+		const where = await page.evaluate(() => document.querySelector("#alert-drawer").contains(document.activeElement) ? document.activeElement.id || document.activeElement.textContent : "");
+		if (!where) break;
+		seen.add(where);
+		expect(await scrollY(), where).toBe(start);
+	}
+	expect(seen.size).toBeGreaterThanOrEqual(6);
+	expect(await drawer(page).evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+
+	// 본문을 내린 채 상태를 바꾸면 안내로 focus가 가도 문서와 본문이 그대로다.
+	const button = drawer(page).getByRole("button", { name: "조사 중으로 변경" });
+	let release;
+	await page.route("**/status", async (route) => { await new Promise((resolve) => { release = resolve; }); await route.continue(); }, { times: 1 });
+	await button.focus();
+	await page.keyboard.press("Enter");
+	await drawer(page).evaluate((el) => { el.scrollTop = 200; });
+	await expect.poll(() => typeof release).toBe("function");
+	release();
+	await expect(page.locator("#alert-notice")).toHaveText("상태를 바꿨습니다.");
+	await expect(page.locator("#alert-notice")).toBeFocused();
+	await expect(page.locator("#alert-notice")).toBeInViewport();
+	expect(await scrollY()).toBe(start);
+	expect(await drawer(page).evaluate((el) => el.scrollTop)).toBe(200);
+	await expect(rows.last().getByRole("link")).toHaveAttribute("aria-current", "true");
+});
 
 test("같은 Alert를 다시 읽어도 보던 메모 입력란이 화면 밖으로 나가지 않는다", async ({ page, request }) => {
 	// 본문이 담당자와 메모의 위에 있다. 다시 읽을 때 본문을 먼저 비우면 상세가 짧아져 맨 위로 튄다.
