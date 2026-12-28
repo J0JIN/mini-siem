@@ -97,6 +97,7 @@
 	let stored;    // 상세에 보이는 저장된 담당자. 아직 읽지 않았으면 undefined다.
 	let restored;  // 이 Alert를 열면서 고치던 담당자를 되살렸다. 처음 그릴 때 알린다.
 	let side;      // 목록 옆에 두는 상세(format.side)
+	let head;      // 상세 머리의 높이를 재는 ResizeObserver. 제목의 줄 수에 따라 달라지고, 안내가 그 아래에 붙는다.
 	let asked;     // 조회를 눌렀다. 조건이 같아도 목록을 다시 읽는다.
 	let from;      // 마우스로 누른 줄의 링크이거나 ∧∨. { el, id }. 상세를 연 뒤 focus를 거기에 둔다.
 	let stay;      // 다시 읽기가 실패하기 전에 담당자와 메모를 보고 있었다. 다시 시도해 본문이 돌아올 때 그 자리를 지킨다.
@@ -156,6 +157,9 @@
 			mark(detailId);
 		});
 		// 주소를 바로 바꾸고 상세는 주소를 따라 닫는다. 늦게 오는 close 이벤트에서 바꾸면 그사이 누른 다른 링크를 되돌린다.
+		const header = $drawer.find("header")[0];
+		head = new ResizeObserver(function () { $drawer[0].style.setProperty("--alert-head", header.offsetHeight + "px"); });
+		head.observe(header);
 		$("#alert-close").on("click", leaveDetail);
 		// 줄과 ∧∨는 주소를 바꾸고 상세는 주소를 따른다. 뒤로 가기가 앞에 보던 Alert로 돌아간다.
 		$list.on("click", "a", function (event) { if (event.detail) from = { el: this, id: this.closest("li").dataset.id }; }); // 키보드로 누르면 detail이 0이다.
@@ -174,6 +178,7 @@
 
 	function close() {
 		side.stop();
+		head.disconnect();
 		leaving.abort();
 		listing.abort();
 		closeDetail();
