@@ -644,9 +644,9 @@ test.describe("옆 상세", () => {
 	test("폭이 1280px을 넘나들어도 같은 이벤트, 스크롤, focus가 남고 다시 읽지 않는다", async ({ page }) => {
 		let reads = 0;
 		page.on("request", (request) => { if (/\/api\/v1\/events\/[0-9a-f-]{36}/.test(request.url())) reads++; });
-		await page.setViewportSize({ width: 1280, height: 600 });
+		await page.setViewportSize({ width: 1280, height: 400 });
 		await openSearch(page, `source=${source}`);
-		await time(page, 0).focus(); // 값이 많은 이벤트라 상세가 화면보다 길다.
+		await time(page, 0).focus(); // 창이 낮아 상세가 옆에서도 모달에서도 80px 넘게 스크롤된다.
 		await page.keyboard.press("Enter");
 		await expect(drawer(page).locator("pre")).toContainText(`"big": ${BIG}`);
 		const value = drawer(page).locator("dl button.value").nth(3);
@@ -658,7 +658,7 @@ test.describe("옆 상세", () => {
 		expect(scrolled).toBe(80);
 
 		for (const [width, modal] of [[1279, true], [1280, false], [1279, true]]) {
-			await page.setViewportSize({ width, height: 600 });
+			await page.setViewportSize({ width, height: 400 });
 			await expect.poll(() => isModal(page)).toBe(modal);
 			await expect(drawer(page).locator("pre")).toContainText(`"big": ${BIG}`);
 			await expect(value).toBeFocused();
@@ -669,10 +669,10 @@ test.describe("옆 상세", () => {
 		expect(reads).toBe(1);
 
 		// 표에 있던 focus는 모달이 될 때 닫기로 옮긴다. 모달 밖에 남을 수 없다.
-		await page.setViewportSize({ width: 1280, height: 600 });
+		await page.setViewportSize({ width: 1280, height: 400 });
 		await expect.poll(() => isModal(page)).toBe(false);
 		await time(page, 1).focus();
-		await page.setViewportSize({ width: 1279, height: 600 });
+		await page.setViewportSize({ width: 1279, height: 400 });
 		await expect(drawer(page).getByRole("button", { name: "닫기" })).toBeFocused();
 		expect(reads).toBe(1);
 
