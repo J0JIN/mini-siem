@@ -415,6 +415,106 @@ for (const [device, viewport] of Object.entries({ desktop: { width: 1280, height
 	});
 }
 
+test("1280px부터 상세는 목록 옆에 열리고, 앞뒤 버튼과 뒤로 가기로 Alert를 옮기며, 조회하면 닫힌다", async ({ page, request }) => {
+	for (const username of ["kim", "lee", "park"]) await send(request, 5, { username });
+	const id = await create(request, { name: "e2e " + source.slice(4, 12) });
+	await request.post(`/api/v1/rules/${id}/run`);
+	const rows = page.locator("#alerts-list li"), links = page.locator("#alerts-list a");
+	const box = (locator) => locator.boundingBox();
+	const modal = () => drawer(page).evaluate((el) => el.matches(":modal"));
+	const position = page.locator("#alert-position"), next = page.getByRole("button", { name: "다음 Alert" }), prev = page.getByRole("button", { name: "앞 Alert" });
+	const opened = () => page.evaluate(() => new URLSearchParams(location.hash.split("?")[1]).get("id"));
+
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await page.goto("/#/alerts?rule_id=" + id);
+	await expect(rows).toHaveCount(3);
+	const ids = await rows.evaluateAll((all) => all.map((li) => li.dataset.id));
+
+	// 마우스로 누르면 옆에 열리고 focus는 줄에 남는다. 목록은 제목이 윗줄인 배치가 된다.
+	const top = (await box(rows.nth(0))).y;
+	await links.nth(0).click();
+	await expect(drawer(page)).toBeVisible();
+	expect(await modal()).toBe(false);
+	await expect(position).toHaveText("1 / 3");
+	await expect(links.nth(0)).toHaveAttribute("aria-current", "true");
+	await expect(links.nth(0)).toBeFocused();
+	await expect(prev).toBeDisabled();
+	expect(Math.abs((await box(rows.nth(0))).y - top), "누른 줄의 자리").toBeLessThanOrEqual(1);
+	const side = await box(drawer(page)), list = await box(page.locator("#alerts-list"));
+	expect(side.width).toBe(440);
+	expect(side.x).toBeGreaterThanOrEqual(list.x + list.width);
+	const title = await box(links.nth(0)), time = await box(rows.nth(0).locator(".recent-time"));
+	expect(title.y + title.height, "제목이 시각보다 윗줄").toBeLessThanOrEqual(time.y + 1);
+	const input = await box(drawer(page).getByLabel("담당자", { exact: true })), save = await box(drawer(page).getByRole("button", { name: "담당자 저장" }));
+	expect(Math.abs(input.y + input.height / 2 - (save.y + save.height / 2)), "담당자 입력란과 버튼이 한 줄").toBeLessThan(4);
+	await expectNoSideScroll(page);
+
+	// 옆 상세가 열려 있어도 다른 줄을 누를 수 있다. ∧∨는 주소를 바꾸고 뒤로 가기가 앞에 보던 Alert로 돌아간다.
+	await links.nth(1).click();
+	await expect(position).toHaveText("2 / 3");
+	expect(await opened()).toBe(ids[1]);
+	await next.click();
+	await expect(position).toHaveText("3 / 3");
+	await expect(next).toBeDisabled();
+	await expect(links.nth(2)).toHaveAttribute("aria-current", "true");
+	expect(await opened()).toBe(ids[2]);
+	await prev.click();
+	await expect(position).toHaveText("2 / 3");
+	await expect(prev).toBeFocused();
+	await page.goBack();
+	await expect(position).toHaveText("3 / 3");
+	await expect(page.locator("#alert-state b")).toBeVisible();
+
+	// 키보드: Enter로 열면 focus가 상세로 가고, Esc는 보던 줄로 돌려준다.
+	await links.nth(0).focus();
+	await page.keyboard.press("Enter");
+	await expect(position).toHaveText("1 / 3");
+	await expect(drawer(page).getByRole("button", { name: "닫기", exact: true })).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(drawer(page)).toBeHidden();
+	await expect(links.nth(0)).toBeFocused();
+	await expect(page.locator("#alerts-list [aria-current]")).toHaveCount(0);
+
+	// 1600px부터는 480px이고 목록은 한 줄 배치다. 1279px은 모달이다.
+	await links.nth(0).click();
+	await page.setViewportSize({ width: 1600, height: 900 });
+	expect((await box(drawer(page))).width).toBe(480);
+	expect(Math.abs((await box(links.nth(0))).y - (await box(rows.nth(0).locator(".recent-time"))).y), "제목과 시각이 같은 줄").toBeLessThan(4);
+	await expectNoSideScroll(page);
+	await page.setViewportSize({ width: 1279, height: 800 });
+	await expect(drawer(page)).toBeVisible();
+	expect(await modal()).toBe(true);
+	await expect(position).toHaveText("1 / 3");
+	await page.setViewportSize({ width: 1280, height: 800 });
+	expect(await modal()).toBe(false);
+
+	// 상태를 바꿔 조건에서 벗어난 줄은 조회할 때까지 남는다. 조회하면 상세가 닫힌다. 같은 조건이어도 다시 읽는다.
+	await page.locator("#alerts-status-filter").selectOption("open");
+	await page.getByRole("button", { name: "조회" }).click();
+	await expect(drawer(page)).toBeHidden();
+	await expect(rows).toHaveCount(3);
+	await links.nth(0).click();
+	await drawer(page).getByRole("button", { name: "조사 중으로 변경" }).click();
+	await expect(page.locator("#alert-state b")).toHaveText("조사 중");
+	await expect(rows).toHaveCount(3);
+	await expect(rows.nth(0).locator(".alert-status")).toHaveText("조사 중");
+	await expect(position).toHaveText("1 / 3");
+	const listed = page.waitForResponse((res) => /\/api\/v1\/alerts\?.*status=open/.test(res.url()));
+	await page.getByRole("button", { name: "조회" }).click();
+	await listed;
+	await expect(drawer(page)).toBeHidden();
+	await expect(rows).toHaveCount(2);
+	await expectNoSideScroll(page);
+
+	// 지금 목록에 없는 Alert를 주소로 열면 위치와 앞뒤 버튼이 없다.
+	await page.goto(`/#/alerts?rule_id=${id}&status=open&id=${ids[0]}`);
+	await expect(page.locator("#alert-state b")).toHaveText("조사 중");
+	await expect(rows).toHaveCount(2);
+	await expect(position).toBeHidden();
+	await expect(next).toBeHidden();
+	await expect(prev).toBeHidden();
+});
+
 test("같은 Alert를 다시 읽어도 보던 메모 입력란이 화면 밖으로 나가지 않는다", async ({ page, request }) => {
 	// 본문이 담당자와 메모의 위에 있다. 다시 읽을 때 본문을 먼저 비우면 상세가 짧아져 맨 위로 튄다.
 	await page.setViewportSize({ width: 1280, height: 800 });
@@ -514,7 +614,13 @@ for (const [device, viewport] of Object.entries({ desktop: { width: 1280, height
 		expect(await page.locator("#alert-notes p").evaluateAll((all) => all.map((el) => el.innerText))).toEqual([body, "다른 사람", "쓰던 메모"]);
 		await expectNoSideScroll(page);
 
-		if (device === "desktop") await page.mouse.click(100, 400); // 바깥을 누르면 닫힌다.
+		if (device === "desktop") {
+			await page.mouse.click(100, 400); // 옆 상세는 메뉴나 목록의 빈 곳을 눌러도 닫히지 않는다.
+			await page.locator("#alerts-status").click();
+			await expect(drawer(page)).toBeVisible();
+			await page.setViewportSize({ width: 1279, height: 800 }); // 1280px부터는 목록 옆이라 바깥이 없다.
+			await page.mouse.click(100, 400); // 바깥을 누르면 닫힌다.
+		}
 		else await drawer(page).getByRole("button", { name: "닫기", exact: true }).click();
 		await expect(drawer(page)).toBeHidden();
 		await expect(page.locator("#alerts-list li")).toContainText("담당자 " + assignee);

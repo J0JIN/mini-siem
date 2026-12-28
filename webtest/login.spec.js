@@ -144,6 +144,57 @@ test("세션이 끝난 뒤 같은 사용자면 담당자 입력과 줄의 표시
 	expect(asked, "새 사용자에게는 쓴 글이 없다").toEqual([]);
 });
 
+test("로그인 창이 떠 있는 동안 폭이 1280px을 넘나들면 옆 상세를 닫고 그 위에 다시 열지 않으며, 쓰던 글은 남는다", async ({ page, context, request }) => {
+	const id = await raiseAlert(request);
+	const drawer = page.locator("#alert-drawer");
+	const note = page.getByLabel("새 메모"), input = page.getByLabel("담당자", { exact: true });
+	const marks = page.locator(`#alerts-list li[data-id="${id}"] .alert-draft`).filter({ visible: true });
+	const modals = () => page.evaluate(() => Array.from(document.querySelectorAll("dialog:modal")).map((el) => el.id));
+	const expire = async () => {
+		await context.clearCookies();
+		await page.evaluate(() => { MiniSIEM.api.request("GET", "/me").catch(() => {}); });
+		await expect(dialog(page)).toBeVisible();
+	};
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await page.goto("/#/alerts?id=" + id);
+	await note.fill("쓰던 메모");
+	await input.fill("고치던 이름");
+
+	// 폭이 그대로면 상세를 닫지 않는다. 같은 사용자가 로그인하면 보던 Alert에서 이어진다.
+	await expire();
+	expect(await modals()).toEqual(["login-dialog"]);
+	expect(await drawer.evaluate((el) => el.open)).toBe(true);
+	await login(page);
+	await expect(dialog(page)).toBeHidden();
+	await expect(page.locator("#alert-state b")).toHaveText("열림");
+	await expect(note).toHaveValue("쓰던 메모");
+	await expect(input).toHaveValue("고치던 이름");
+
+	// 로그인 창이 떠 있을 때 폭이 줄면 모달로 다시 열지 않고 닫는다. 주소에서도 빠진다.
+	await expire();
+	const entries = await page.evaluate(() => history.length);
+	await page.setViewportSize({ width: 1100, height: 800 });
+	expect(await drawer.evaluate((el) => el.open)).toBe(false);
+	expect(await modals()).toEqual(["login-dialog"]);
+	await expect(page).not.toHaveURL(/id=/);
+	expect(await page.evaluate(() => history.length)).toBe(entries);
+	await expect(dialog(page).getByLabel("비밀번호")).toBeFocused();
+	// 그동안 뒤로 가기로 id가 든 주소가 와도 로그인 창 위에 열지 않는다.
+	await page.evaluate((hash) => { location.hash = hash; }, "#/alerts?id=" + id);
+	await page.evaluate(() => { location.hash = "#/alerts"; });
+	await page.setViewportSize({ width: 1280, height: 800 });
+	expect(await drawer.evaluate((el) => el.open)).toBe(false);
+	expect(await modals()).toEqual(["login-dialog"]);
+
+	await login(page);
+	await expect(dialog(page)).toBeHidden();
+	await expect(drawer).toBeHidden();
+	await expect(marks).toHaveText(["저장하지 않은 메모 있음", "저장하지 않은 담당자 입력 있음"]);
+	await page.locator(`#alerts-list li[data-id="${id}"] a`).click();
+	await expect(note).toHaveValue("쓰던 메모");
+	await expect(input).toHaveValue("고치던 이름");
+});
+
 test("로그인을 묻는 동안 주소가 바뀌면 로그인한 뒤에 그 주소로 가고 초안은 남는다", async ({ page, context, request }) => {
 	const [first, second] = [await raiseAlert(request), await raiseAlert(request)];
 	const go = (hash) => page.evaluate((next) => { location.hash = next; }, hash);

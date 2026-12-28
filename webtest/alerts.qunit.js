@@ -1401,7 +1401,7 @@ QUnit.module("alerts.js", function (hooks) {
 			const entries = history.length;
 			resize(false);
 			assert.false(drawer().open, "로그인 창 위에 열지 않는다");
-			assert.equal(location.hash, "#/alerts", "주소에서도 뺀다");
+			assert.equal(location.hash, "#/alerts?", "주소에서도 뺀다");
 			assert.equal(history.length, entries, "history를 쌓지 않는다");
 			assert.deepEqual(drafted(1), [UNSAVED_NOTE, UNSAVED_NAME], "쓰던 글은 남는다");
 			assert.true(asksBeforeLeaving());
@@ -1436,7 +1436,7 @@ QUnit.module("alerts.js", function (hooks) {
 			type("note", "쓰던 메모");
 			const saving = send("assignee", "이두리");
 			await moved(function () { $("#alerts-form").trigger("submit"); });
-			assert.equal(location.hash, "#/alerts");
+			assert.equal(location.hash, "#/alerts?");
 			assert.false(drawer().open);
 			await take("GET /api/v1/alerts").reply(503, DOWN);
 			assert.false(drawer().open);
