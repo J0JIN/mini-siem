@@ -468,8 +468,8 @@ body { margin: 0; font: 13px/1.4 "Segoe UI", system-ui, "Apple SD Gothic Neo", "
 <body>
 <div class="mock-bar" aria-label="시안 조작 (제품 아님)">
 	<b>MiniSIEM Alerts 시안</b>
-	<div role="group" data-key="view"><span>상태</span><button data-v="list">목록</button><button data-v="detail">상세</button><button data-v="many">근거 100건</button><button data-v="loading">상세 불러오는 중</button><button data-v="empty">0건</button><button data-v="error">목록 실패</button><button data-v="busy">목록 불러오는 중</button><button data-v="conflict">겹친 수정</button><button data-v="saving">저장 중</button><button data-v="failed">저장 결과 모름</button></div>
-	<div role="group" data-key="order"><span>상세 안의 순서(P4)</span><button data-v="p4">제안: 사실·근거 먼저</button><button data-v="now">지금: 담당자·메모 먼저</button></div>
+	<div role="group" data-key="view"><span>상태</span><button data-v="list">목록</button><button data-v="detail">상세</button><button data-v="many">근거 100건</button><button data-v="loading">상세 불러오는 중</button><button data-v="empty">0건</button><button data-v="error">목록 실패</button><button data-v="busy">목록 불러오는 중</button><button data-v="conflict">겹친 수정</button><button data-v="saving">저장 중</button><button data-v="failed">저장 결과 모름</button><button data-v="stale">쓰던 담당자와 바뀐 담당자</button></div>
+	<div role="group" data-key="order"><span>상세 안의 순서(P4)</span><button data-v="p4">확정: 사실·근거 먼저</button><button data-v="now">바꾸기 전: 담당자·메모 먼저</button></div>
 	<div role="group" data-key="theme"><span>테마</span><button data-v="light">밝게</button><button data-v="dark">어둡게</button></div>
 	<div role="group" data-key="width"><span>폭</span><button data-v="fit">창에 맞춤</button><button data-v="1280">1280</button><button data-v="1920">1920</button><button data-v="375">375</button></div>
 	<p id="mock-note"></p>
@@ -494,6 +494,7 @@ const ALERTS = [
 	["23:44:44", 4, "반복 로그인 실패: src_ip=198.51.100.24", "open", 21, "", "반복 로그인 실패", "src_ip=198.51.100.24"],
 ];
 const drafts = new Map([[5, "192.0.2.130은 스캐너 대역인지 확인 중. 방화벽 정책 FW-114와"]]);
+const typed = new Map([[2, "analyst03"]]); // 저장하지 않은 담당자 입력
 
 const n = (v) => v.toLocaleString("ko-KR");
 const ic = (id) => `<span class="ic ic-${id}" aria-hidden="true"></span>`;
@@ -501,7 +502,7 @@ const sev = (s) => `<span class="sev sev-${s}">${s} ${SEV[s]}</span>`;
 const st = (s) => `<span class="status status-${s}">${ic(s)}${ST[s][0]}</span>`;
 const day = (t) => (t > "02" ? "2026-12-26 " : "2026-12-27 ") + t;
 function row(a, i, open) {
-	return `<li data-i="${i}" class="${open && i === picked ? "current" : ""}"><span class="t">${day(a[0])}</span>${sev(a[1])}<a class="u" href="#" aria-haspopup="dialog" ${open && i === picked ? 'aria-current="true"' : ""}>${a[2]}</a>${st(a[3])}<span class="num">이벤트 ${n(a[4])}건</span><span class="sub">${a[5] ? `<span class="alert-assignee">담당자 ${a[5]}</span>` : ""}${drafts.get(i) ? `<span class="alert-draft proposal">저장하지 않은 메모 있음</span>` : ""}</span></li>`;
+	return `<li data-i="${i}" class="${open && i === picked ? "current" : ""}"><span class="t">${day(a[0])}</span>${sev(a[1])}<a class="u" href="#" aria-haspopup="dialog" ${open && i === picked ? 'aria-current="true"' : ""}>${a[2]}</a>${st(a[3])}<span class="num">이벤트 ${n(a[4])}건</span><span class="sub">${a[5] ? `<span class="alert-assignee">담당자 ${STATE.view === "stale" && i === 1 ? "analyst02" : a[5]}</span>` : ""}${drafts.get(i) || (STATE.view === "failed" && i === 1) ? `<span class="alert-draft proposal">저장하지 않은 메모 있음</span>` : ""}${typed.has(i) || (STATE.view === "stale" && i === 1) ? `<span class="alert-draft proposal">저장하지 않은 담당자 입력 있음</span>` : ""}</span></li>`;
 }
 function errorBox(title, message, more) { return `<div class="error-box"><strong>${title}</strong><p>${message}</p>${more || ""}<small>요청 ID 5f1c2d3e4a5b6c7d8e9f0a1b2c3d4e5f</small></div>`; }
 function drawer(v) {
@@ -511,17 +512,17 @@ function drawer(v) {
 	const state = `<div id="alert-state" class="part">${loading ? `<p role="status">Alert를 불러오는 중…</p>` : `<p id="alert-notice" class="notice" role="status">${notice}</p>
 		<div class="status-line"><span>상태 <b>${st(status)}</b></span>${NEXT[status].map((s) => `<button type="button" ${saving ? "disabled" : ""}>${ST[s][0]}으로 변경</button>`).join("")}</div>`}</div>`;
 	const work = loading ? "" : `<div class="part">
-		<form id="alert-assignee-form" onsubmit="return false"><label for="alert-assignee">담당자</label> <b id="alert-assigned">${a[5] || "(없음)"}</b>
-			<div class="actions"><input id="alert-assignee" type="text" value="${a[5]}"><button type="submit" ${saving ? "disabled" : ""}>담당자 저장</button></div>
+		<form id="alert-assignee-form" onsubmit="return false"><label for="alert-assignee">담당자</label> <b id="alert-assigned">${v === "stale" ? "analyst02" : a[5] || "(없음)"}</b>
+			<div class="actions"><input id="alert-assignee" type="text" value="${v === "stale" ? "soc-day-team" : typed.get(picked) || a[5]}"><button type="submit" ${saving ? "disabled" : ""}>담당자 저장</button></div>
 			<small id="alert-assignee-hint">200바이트까지. 비우고 저장하면 담당자가 없어집니다. 누구나 적을 수 있고 로그인한 사람과 같은지 확인하지 않습니다.</small></form>
-		<p id="alert-assignee-status" class="notice" role="status">${saving ? "담당자를 저장하는 중…" : ""}</p>
+		<p id="alert-assignee-status" class="notice" role="status">${saving ? "담당자를 저장하는 중…" : v === "stale" ? `<span class="proposal">저장하지 않은 담당자 입력을 되살렸습니다. 그사이 다른 곳에서 담당자가 바뀌었습니다. 지금 저장된 담당자는 analyst02입니다.</span>` : typed.has(picked) ? `<span class="proposal">저장하지 않은 담당자 입력을 되살렸습니다.</span>` : ""}</p>
 		<h3>메모</h3>
 		<ul id="alert-notes" tabindex="0" aria-label="메모, 오래된 순">${picked === 1 ? `<li><small>2026-12-27 01:39:02.118</small><p>방화벽 로그와 대조함. 같은 IP가 12-26에도 bastion-03에 시도.</p></li><li><small>2026-12-27 01:40:31.007</small><p>차단 요청 전달(티켓 SEC-2041).</p></li>` : ""}</ul>
-		<form id="alert-note-form" onsubmit="return false"><textarea id="alert-note" rows="3" aria-label="새 메모">${drafts.get(picked) || ""}</textarea>
+		<form id="alert-note-form" onsubmit="return false"><textarea id="alert-note" rows="3" aria-label="새 메모">${v === "failed" ? "차단 확인됨. 23:50 이후 시도 없음." : drafts.get(picked) || ""}</textarea>
 			<small id="alert-note-hint">4,096바이트까지. 저장한 메모는 고치거나 지울 수 없습니다.</small>
 			<div class="actions"><button type="submit" ${saving ? "disabled" : ""}>메모 저장</button></div></form>
 		<p id="alert-note-status" class="notice" role="status">${saving ? "메모를 저장하는 중…" : ""}</p>
-		<div id="alert-note-error" role="alert">${v === "failed" ? errorBox("메모가 저장됐는지 알 수 없음: " + a[2], "응답을 받지 못했습니다.", `<p>바로 다시 저장하면 같은 메모가 두 번 남을 수 있습니다. Alert를 다시 읽어 메모가 있는지 먼저 확인하세요.</p><button type="button">Alert 다시 읽기</button>`) : ""}</div></div>`;
+		<div id="alert-note-error" role="alert">${v === "failed" ? (errorBox("메모가 저장됐는지 알 수 없음: " + a[2], "응답을 받지 못했습니다.", `<p>바로 다시 저장하면 같은 메모가 두 번 남을 수 있습니다. Alert를 다시 읽어 메모가 있는지 먼저 확인하세요.</p><button type="button">Alert 다시 읽기</button>`)) : ""}</div></div>`;
 	const ev = [["01:38:02.673", 3, "auth · bastion-03 · user0555 · 203.0.113.77 · failure", "failed password for user0555 from 203.0.113.77 port 62224 ssh2"], ["01:37:57.447", 3, "auth · bastion-03 · admin · 203.0.113.77 · failure", "failed password for invalid user admin from 203.0.113.77 port 62231 ssh2"], ["01:37:51.297", 3, "auth · bastion-03 · root · 203.0.113.77 · failure", "failed password for root from 203.0.113.77 port 62240 ssh2"]];
 	const all = Array.from({ length: v === "many" ? 100 : 3 }, (_, i) => { const e = ev[i % 3], sec = 3600 + 38 * 60 + 2 - i * 3; return ["0" + Math.floor(sec / 3600) + ":" + String(Math.floor(sec / 60) % 60).padStart(2, "0") + ":" + String(sec % 60).padStart(2, "0") + e[0].slice(8), e[1], e[2], e[3]]; });
 	const item = ([t, s, f, m]) => `<li><span class="head"><a class="mono" href="#">2026-12-27 ${t}</a>${sev(s)}</span><span>${f}</span><span class="evidence-message">${m}</span></li>`;
@@ -540,7 +541,7 @@ function drawer(v) {
 }
 function view() {
 	const v = STATE.view, w = frame.clientWidth;
-	const open = ["detail", "many", "loading", "conflict", "saving", "failed"].includes(v);
+	const open = ["detail", "many", "loading", "conflict", "saving", "failed", "stale"].includes(v);
 	const docked = open && w >= 1280;
 	const status = v === "empty" ? "Alert 0건 · 2026-12-27 01:41:29 기준 (UTC+09:00)" : v === "error" ? "목록을 읽지 못했습니다." : v === "busy" ? "불러오는 중…" : "앞 10건 표시 · 더 있음 · 2026-12-27 01:41:29 기준 (UTC+09:00)";
 	const custom = v === "empty";
@@ -570,7 +571,7 @@ function view() {
 }
 const NOTES = { list: "목록. 저장하지 않은 메모가 있는 Alert에는 표시가 붙는다.", detail: "상세를 연 모습. 1280px 이상이면 목록 옆에, 그보다 좁으면 지금처럼 덮는다. 줄을 누르면 그 Alert로 바뀌고 쓰던 메모는 Alert마다 남는다(메모를 쓰고 다른 줄을 눌렀다 돌아와 보라).",
 	many: "근거가 100건인 Alert. 앞의 5건만 바로 보이고 나머지는 접혀 있다.", loading: "상세를 불러오는 중.", empty: "조건에 맞는 Alert가 없음. 만든 시각을 직접 지정한 모습.", error: "목록을 읽지 못함.", busy: "목록을 불러오는 중. 앞의 목록을 흐리게 남긴다.",
-	conflict: "겹친 수정. 다른 곳에서 먼저 상태가 바뀌어 다시 읽었다.", saving: "저장 중. 상태, 담당자, 메모의 버튼이 잠긴다.", failed: "메모가 저장됐는지 알 수 없음." };
+	conflict: "겹친 수정. 다른 곳에서 먼저 상태가 바뀌어 다시 읽었다.", saving: "저장 중. 상태, 담당자, 메모의 버튼이 잠긴다.", failed: "메모가 저장됐는지 알 수 없음. 그 메모는 저장하지 않은 것으로 남아 줄에 표시가 있다.", stale: "담당자를 고치다 다른 Alert에 다녀온 사이 다른 곳에서 담당자가 바뀌었다. 이름표 옆의 이름이 저장된 담당자이고 입력란이 쓰던 값이다. 저장된 이름은 글에도 들어 있다." };
 const STATE = { view: "list", theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light", width: "fit", order: "p4" };
 let picked = 1;
 const frame = document.getElementById("frame");
@@ -588,7 +589,8 @@ function draw() {
 	history.replaceState(null, "", "#" + [STATE.view, STATE.theme, STATE.width, STATE.order].join("/"));
 }
 document.querySelector(".mock-bar").addEventListener("click", (ev) => { const b = ev.target.closest("button"); if (!b) return; STATE[b.parentNode.dataset.key] = b.dataset.v; draw(); });
-frame.addEventListener("input", (ev) => { if (ev.target.id === "alert-note") ev.target.value ? drafts.set(picked, ev.target.value) : drafts.delete(picked); });
+frame.addEventListener("input", (ev) => { if (ev.target.id === "alert-note") ev.target.value ? drafts.set(picked, ev.target.value) : drafts.delete(picked);
+	if (ev.target.id === "alert-assignee") ev.target.value !== ALERTS[picked][5] ? typed.set(picked, ev.target.value) : typed.delete(picked); });
 frame.addEventListener("click", (ev) => {
 	const step = ev.target.closest("[data-step]"), li = ev.target.closest("#alerts-list li");
 	if (ev.target.closest("a")) ev.preventDefault();
