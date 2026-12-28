@@ -258,6 +258,9 @@
 	function reopen() {
 		const dialog = $drawer[0];
 		if (!dialog.open) return;
+		// 나중에 연 모달이 맨 위에 놓인다. 로그인 창이나 확인 창이 떠 있을 때 다시 열면 상세가 그 창을 덮어,
+		// 로그인하지 않은 사람에게 앞의 이벤트가 보이고 그 창을 쓸 수 없다. 그때는 닫는다.
+		if (document.querySelector("dialog:modal:not(#event-drawer)")) return closeDrawer();
 		const active = document.activeElement, top = dialog.scrollTop;
 		keepPlace(function () { dialog.close(); show(); });
 		// 모달 밖에는 focus가 남을 수 없다. 표에 있던 focus는 닫기로 옮긴다.
