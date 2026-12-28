@@ -25,7 +25,7 @@
 |---|---|---|---|
 | `--bg` | `#f3f4f6` | 문서의 바탕 | — |
 | `--surface` | `#ffffff` | 머리글, 탐색, 패널, 입력란 | — |
-| `--sunken` ★ | `#f7f8fa` | 표의 머리글, 원본 JSON, 비율 막대의 빈 자리 | — |
+| `--sunken` ★ | `#f7f8fa` | 표의 머리글, 원본 JSON | — |
 | `--hover` | `#eef0f7` | 가리킨 줄과 버튼 | — |
 | `--selected` ★ | `#e4e8fa` | 지금 화면의 탐색, 고른 줄 | — |
 | `--text` | `#1a1f26` | 본문, 숫자 | 16.6 / 15.1 |
@@ -177,13 +177,13 @@
 | 숫자 칸 | 오른쪽 맞춤 |
 | Alert 제목, 상위 값 | **자르지 않는다.** 모든 폭에서 `overflow-wrap: anywhere`로 줄바꿈한다. 제목 끝의 `src_ip=…`, `host=…`가 분석가가 먼저 찾는 값이다. |
 | 그 밖의 긴 값 | Search의 표는 한 줄로 자르고 `…`. 전체 값은 상세에 있다(P3, 사용자 확인 전). |
-| 최근 Alert의 칸, 721~1599px | `9.3rem 4.6rem minmax(0,1fr) 5.2rem 5.5rem` (시각, 심각도, 제목, 상태, 건수). 제목이 길면 그 칸 안에서 줄바꿈한다. |
-| 최근 Alert의 칸, 1600px 이상 | 제목이 윗줄 전체(`grid-column: 1 / -1; order: -1`). 아랫줄은 `4.6rem 5.4rem minmax(0,1fr) auto`로 심각도, 상태, 시각, 건수. 위아래 안쪽 6px |
-| 최근 Alert의 칸, 720px 이하 | 지금처럼 제목 / 심각도·상태 / 시각·건수의 세 줄 |
+| 최근 Alert의 칸, 1101~1599px | `9.3rem 4.6rem minmax(0,1fr) 5.2rem 7rem` (시각, 심각도, 제목, 상태, 건수). 제목이 길면 그 칸 안에서 줄바꿈한다. |
+| 최근 Alert의 칸, 721~1100px과 1600px 이상 | 제목이 윗줄 전체(`grid-column: 1 / -1; order: -1`). 아랫줄은 `4.6rem 5.4rem minmax(0,1fr) auto`로 심각도, 상태, 시각, 건수. 위아래 안쪽 6px |
+| 최근 Alert의 칸, 720px 이하 | 제목 / 심각도·상태(오른쪽 끝) / 시각·건수의 세 줄 |
 | 줄의 정렬 | `align-items: baseline`. 높이는 `min-height`가 아니라 위아래 안쪽 여백 `(28px - 13px × 1.45) / 2`(약 4.6px)로 만든다. 5px로 써도 된다. 그러면 줄이 1px쯤 높아진다. 줄바꿈한 제목의 첫 줄에 다른 칸이 맞는다. |
 
 - Alert의 제목은 `--text`에 옅은 밑줄이다. 강조색을 쓰지 않는다. 한 화면에 링크가 수십 개라 색을 쓰면 표 전체가 강조색이 된다.
-- Alerts 화면의 목록은 Overview의 최근 Alert와 같은 모양(`.recent-alerts`)을 쓴다. Alerts는 한 열이라 1600px 이상에서도 한 줄 배치다. 두 줄 배치는 Overview의 두 열에만 건다(`#overview-alerts .recent-alerts`).
+- Alerts 화면의 목록은 Overview의 최근 Alert와 같은 모양(`.recent-alerts`)을 쓴다. 721~1100px의 두 줄 배치는 함께 쓰고, 1600px 이상의 두 줄 배치는 Overview의 두 열에만 건다(`#overview-alerts .recent-alerts`).
 
 ### 누를 수 있는 값
 
@@ -195,7 +195,7 @@ text-underline-offset: 3px;
 text-decoration-color: currentColor;
 ```
 
-점선 밑줄을 대신한다. 큰 수치는 이름에만 긋고 숫자에는 긋지 않는다.
+점선 밑줄을 대신한다. 수치는 크기와 관계없이 이름에만 긋고 숫자에는 긋지 않는다.
 
 ## 7. 버튼과 입력란
 
@@ -282,7 +282,7 @@ text-decoration-color: currentColor;
 | 색 | `--bar`. 가리키거나 고른 막대는 `--text` |
 | 선 | 밑선 1px `--control`, 맨 위에 최대값의 선 1px `--border` |
 | 글 | 위에 "구간 30분 · 최대 n건 · 막대를 누르거나 Enter로 검색", 아래 양 끝에 시각. 12px `--muted` |
-| 비율 막대 | 높이 3px, 빈 자리 `--sunken`, 채운 자리 `--bar`, 최소 2px. 빈 자리를 그리려면 `.share`를 감싸는 요소가 하나 있어야 한다(표시용 JS, `overview.js:237`). |
+| 비율 막대 | 높이 3px, 빈 자리 `--border`(100%의 자리를 보여 줘야 비교가 된다), 채운 자리 `--bar`, 최소 2px. 빈 자리는 CSS로 같은 칸에 그린다(`li:has(> .share)::after`). JS와 DOM은 바꾸지 않는다. |
 
 - 막대는 양을 보이는 것이다. 심각도의 색을 쓰지 않는다.
 - 차트는 누르면 조사로 이어져야 한다. 막대는 그 구간의 검색, 상위 값은 그 값의 검색으로 간다(지금과 같다).
@@ -308,7 +308,7 @@ text-decoration-color: currentColor;
 
 ## 13. 공통 틀과 Overview의 완료 조건
 
-1. 문구, id, DOM의 순서는 그대로다. `app.css`와 표시용 작은 JS만 바뀐다. 허용하는 JS는 Alert 상태의 class, API 상태의 class, 비율 막대의 빈 자리다.
+1. 문구, id, DOM의 순서는 그대로다. `app.css`와 표시용 작은 JS만 바뀐다. 허용하는 JS는 Alert 상태의 class와 API 상태의 class다.
 2. 1280px과 375px에서 문서의 가로 스크롤이 0이다.
 3. 1280×800에서 열린 Alert 수치와 최근 Alert 목록(10건)이 스크롤 없이 보인다.
    - 720px 이하에서 숨긴 것이 없다. 로그아웃과 API 상태가 보인다.
