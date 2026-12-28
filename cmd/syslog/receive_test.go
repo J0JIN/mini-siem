@@ -51,7 +51,9 @@ func TestOpen(t *testing.T) {
 		}
 	}
 	// UDP 포트를 다른 프로그램이 쓰고 있으면 TCP도 놓는다.
-	used, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	// 127.0.0.2를 쓴다. 127.0.0.1에서는 함께 도는 다른 테스트의 나가는 연결이 같은 번호의 TCP 포트를 쓰고 있을 수 있다.
+	// 그러면 open이 UDP가 아니라 TCP에서 실패해 보려던 것을 보지 못하고, 아래의 Listen도 실패한다.
+	used, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 2)})
 	if err != nil {
 		t.Fatal(err)
 	}

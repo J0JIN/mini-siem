@@ -605,8 +605,12 @@ func TestMetricsDatabase(t *testing.T) {
 	if err := tx.Rollback(env.ctx); err != nil {
 		t.Fatal(err)
 	}
-	if scrape(t, handler)["minisiem_rule_stats_up"] != 1 {
-		t.Error("풀린 뒤에도 읽지 못한다")
+	// 잠긴 동안 시작한 읽기가 잠깐 남아 있을 수 있고, 바로 수집하면 거기에 합류해 0을 받는다. 다음 수집에서는 돌아와야 한다.
+	for deadline := time.Now().Add(5 * time.Second); scrape(t, handler)["minisiem_rule_stats_up"] != 1; time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Error("풀린 뒤에도 읽지 못한다")
+			break
+		}
 	}
 	var out string
 	for _, path := range []string{"/metrics", "/api/v1/health"} {
