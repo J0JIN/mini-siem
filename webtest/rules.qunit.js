@@ -480,6 +480,26 @@ QUnit.module("rules.js", function (hooks) {
 		$("#rule-revert").trigger("click");
 	});
 
+	QUnit.test("폼은 세 묶음이고 입력란의 순서는 그대로이며, 저장하는 중에는 묶음의 입력란이 모두 잠긴다", async function (assert) {
+		await openRule();
+		const ids = function (selector) { return $(selector).map(function () { return this.id.slice(5); }).get(); };
+		assert.deepEqual($("#rule-form .rule-group").map(function () { return $(this).children("legend").text() + ": " + ids($(this).find("input, select, textarea")).join(" "); }).get(), [
+			"기본: name severity description", "탐지 조건: query group_by distinct_field threshold window_seconds", "실행: schedule_seconds cooldown_seconds"]);
+		const fields = ids("#rule-form :is(input, select, textarea)");
+		assert.deepEqual(fields, ["name", "severity", "description", "query", "group_by", "distinct_field", "threshold", "window_seconds", "schedule_seconds", "cooldown_seconds"]);
+		const locked = function () { return ids("#rule-form :is(input, select, textarea):disabled"); };
+		assert.deepEqual(locked(), []);
+		type("threshold", "7");
+		submit();
+		assert.deepEqual(locked(), fields);
+		assert.true($("#rule-form [type=submit], #rule-revert, #rule-delete").is(function () { return this.matches(":disabled"); }));
+		assert.equal($("#rule-form :is(button):not(:disabled)").length, 0, "저장, 수정 취소, 삭제");
+		await take(GET).reply(200, rule());
+		await take(PUT).reply(503, DOWN);
+		assert.deepEqual(locked(), [], "묶음만 따로 잠긴 채 남지 않는다");
+		assert.equal($("#rule-form fieldset:disabled").length, 0);
+	});
+
 	QUnit.test("저장하는 중에 떠났다가 돌아오면 잠겨 있고, 결과를 폼에 알린다", async function (assert) {
 		await openRule();
 		type("threshold", "7");

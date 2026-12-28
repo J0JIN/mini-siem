@@ -822,6 +822,95 @@ test("켜기와 저장이 겹쳐도 성공으로 알린 것은 모두 남는다"
 	expect(await stored()).toMatchObject({ enabled: true, threshold: 9 });
 });
 
+test("1280px부터 시험은 폼 옆에 남고, 긴 결과를 Tab으로 돌아도 문서가 움직이지 않으며, 긴 검색식이 폼을 밀어내지 않는다", async ({ page, request }) => {
+	await send(request, 30, (i) => ({ username: "user-" + i, host: "many-groups" })); // 같은 source를 쓰는 다른 검사의 이벤트와 섞이지 않게 한다.
+	const query = `source=${source} host=many-groups`;
+	const id = await create(request, { threshold: 1, query });
+	const box = (selector) => page.locator(selector).evaluate((el) => el.getBoundingClientRect().toJSON());
+	const scrollY = () => page.evaluate(() => Math.round(scrollY));
+	for (const height of [600, 800]) {
+		await page.setViewportSize({ width: 1280, height });
+		await page.goto("/#/rules?id=" + id);
+		await page.reload(); // 앞에서 고친 검색식을 되살리지 않는다.
+		await expect(page.getByLabel("검색식")).toHaveValue(query);
+		const form = await box("#rule-form"), check = await box("#rule-check");
+		expect(check.left, "폼 옆").toBeGreaterThan(form.right);
+		expect(Math.abs(check.top - form.top)).toBeLessThanOrEqual(1);
+		expect(check.bottom, "붙기 전에도 화면 안").toBeLessThanOrEqual(height);
+
+		// 결과가 길면 패널 안에서 스크롤한다. focus가 옮겨 가도 문서는 그대로이고 focus는 패널 안에서 보인다.
+		await page.getByRole("button", { name: "미리보기" }).click();
+		await expect(page.locator("#rule-check-status")).toContainText("임계치를 넘은 그룹 30개");
+		expect(await scrollY()).toBe(0);
+		expect((await box("#rule-check")).bottom).toBeLessThanOrEqual(height);
+		for (let i = 0; i < 30; i++) {
+			await page.keyboard.press("Tab");
+			const seen = await page.evaluate(() => {
+				const check = document.querySelector("#rule-check").getBoundingClientRect(), at = document.activeElement.getBoundingClientRect();
+				return document.activeElement.closest(".detections") && at.top >= check.top && at.bottom <= check.bottom && at.bottom <= innerHeight;
+			});
+			expect(seen, "결과의 " + (i + 1) + "번째 링크").toBe(true);
+			expect(await scrollY()).toBe(0);
+		}
+		expect(await page.locator("#rule-check").evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+
+		// 폼을 끝까지 내려도 시험은 머리글 아래에 남는다.
+		await page.getByLabel("검색식").fill(query + " " + "message=aaaa ".repeat(200));
+		await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+		expect(await scrollY()).toBeGreaterThan(0);
+		const stuck = await box("#rule-check"), header = await box(".app-header");
+		expect(stuck.top).toBeGreaterThanOrEqual(header.bottom);
+		expect(stuck.bottom).toBeLessThanOrEqual(height);
+		await expectNoSideScroll(page);
+	}
+
+	// 끊을 곳이 없는 긴 검색식도 묶음을 넓히지 않는다.
+	await page.getByLabel("검색식").fill("username=" + "x".repeat(2000));
+	for (const width of [1280, 1279, 375]) {
+		await page.setViewportSize({ width, height: 800 });
+		await expectNoSideScroll(page);
+		const form = await box("#rule-form");
+		for (const group of await page.locator(".rule-group").all()) expect((await group.boundingBox()).width).toBeLessThanOrEqual(form.width);
+	}
+	// 1279px 이하에서는 폼 아래다.
+	await page.setViewportSize({ width: 1279, height: 800 });
+	expect((await box("#rule-check")).top).toBeGreaterThan((await box("#rule-form")).bottom);
+	expect(await page.locator("#rule-check").evaluate((el) => getComputedStyle(el).position)).toBe("static");
+});
+
+test("스위치는 진행 중에도 focus를 잃지 않고, forced-colors에서도 켜짐과 꺼짐의 모양이 다르다", async ({ page, request }) => {
+	const id = await create(request);
+	await page.goto("/#/rules");
+	const toggle = page.locator(`#rules-list li[data-id="${id}"]`).getByRole("switch");
+	const shape = () => toggle.evaluate((el) => { const style = getComputedStyle(el, "::before"); return style.backgroundImage + " " + style.backgroundColor; });
+	await expect(toggle).toHaveText("꺼짐");
+	expect((await toggle.boundingBox()).height).toBeGreaterThanOrEqual(24);
+	const off = await shape();
+	let release;
+	await page.route("**/api/v1/rules/" + id, async (route) => {
+		if (route.request().method() === "PUT" && !release) await new Promise((resolve) => { release = resolve; }); // 첫 PUT만 붙든다.
+		await route.continue();
+	});
+	await toggle.focus();
+	await page.keyboard.press("Enter");
+	await expect(toggle).toHaveText("켜는 중…");
+	await expect(toggle).toHaveAttribute("aria-disabled", "true");
+	await expect(toggle).toBeFocused();
+	expect(await toggle.evaluate((el) => getComputedStyle(el, "::before").opacity)).toBe("0.45");
+	await expect.poll(() => typeof release).toBe("function");
+	release();
+	await expect(toggle).toHaveText("켜짐");
+	await expect(toggle).toBeFocused();
+	expect(await shape()).not.toBe(off);
+
+	await page.emulateMedia({ forcedColors: "active" });
+	const on = await shape();
+	await toggle.click();
+	await expect(toggle).toHaveText("꺼짐");
+	expect(await shape(), "forced-colors").not.toBe(on);
+	await expectNoSideScroll(page);
+});
+
 test("좁은 화면에서 끊을 곳이 없는 긴 값의 오류도 옆으로 넘치지 않는다", async ({ page, request }) => {
 	await page.setViewportSize({ width: 375, height: 812 });
 	const id = await create(request);
