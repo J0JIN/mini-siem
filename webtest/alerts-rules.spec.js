@@ -396,8 +396,7 @@ for (const [device, viewport] of Object.entries({ desktop: { width: 1280, height
 		await expect(page.locator("#alerts-list li")).toHaveCount(2);
 		await expect(page.locator("#alerts-list .alert-draft").filter({ visible: true })).toHaveCount(0);
 
-		// 일부러 비운 담당자만 있어도 표시하고 묻는다. 다녀와도 비어 있다.
-		await row("kim").getByRole("link").click();
+		// 일부러 비운 담당자만 있어도 표시하고 묻는다. 다녀와도 비어 있다. 새로 읽어도 주소의 상세는 열려 있다.
 		await expect(input).toHaveValue("다른 곳의 담당 " + HTML);
 		await expect(note).toHaveValue("");
 		await input.fill("");

@@ -100,7 +100,11 @@
 	const drafts = new Map(); // Alert마다 저장하지 않은 메모. 상세를 닫거나 화면을 옮겨도 남고, 새로고침하면 사라진다.
 	// Alert마다 고치던 담당자. { value: 입력란의 값, saved: 그때 저장돼 있던 담당자 }. 일부러 비운 것도 고친 것이다.
 	// 담당자 저장에는 409가 없어 나중 것이 남는다. 그사이 저장된 값이 바뀌었으면 알리기만 한다.
+	// 저장된 값을 모르는 동안(저장하는 중이거나 저장의 결과를 모를 때)에는 입력란이 앞의 값과 같아도 지우지 않는다.
+	// 지우는 것은 저장된 값을 알았을 때뿐이다: 저장 성공, 확실한 거부, 다시 읽음.
 	const edits = new Map();
+	const unsure = new Map(); // 결과를 모르는 담당자 저장이 보낸 값. 다시 읽을 때까지 둔다.
+	const RESTORED = "저장하지 않은 담당자 입력을 되살렸습니다.";
 	const UNSAVED = { note: "저장하지 않은 메모 있음", assignee: "저장하지 않은 담당자 입력 있음" };
 	const KEPT = { note: drafts, assignee: edits };
 	const sending = new Set(); // 저장하는 중인 것. 닫았다 다시 열어도 같은 것을 두 번 보내지 않게 한다.
@@ -135,12 +139,14 @@
 		$(".alerts-custom input").on("input", clearInvalid);
 		for (const kind of Object.keys(WORK)) $("#alert-" + kind + "-form").on("submit", function (event) { event.preventDefault(); save(kind); });
 		$("#alert-note").on("input", function () {
+			if (!detailId) return; // 글자를 조합하는 중에 닫혔다.
 			if (this.value) drafts.set(detailId, this.value);
 			else drafts.delete(detailId);
 			mark(detailId);
 		});
 		$("#alert-assignee").on("input", function () {
-			if (this.value === shownAs(stored)) edits.delete(detailId); // 되돌렸다.
+			if (!detailId) return;
+			if (same(this.value, stored) && !unknown(detailId)) edits.delete(detailId); // 되돌렸다.
 			else edits.set(detailId, { value: this.value, saved: stored });
 			mark(detailId);
 		});
@@ -514,17 +520,25 @@
 		});
 	}
 
+	// 서버는 앞뒤 공백을 빼고 저장한다. 공백만 다르면 같은 값이다.
+	function same(value, name) { return value.trim() === shownAs(name).trim(); }
+	function unknown(id) { return sending.has("assignee" + id) || unsure.has(id); }
+
 	function drawAssignee(name) {
 		rowOf(detailId).find(".alert-assignee").text(assigneeText(name));
 		$("#alert-assigned").text(name || "(없음)");
-		const edit = edits.get(detailId);
+		const edit = edits.get(detailId), sent = unsure.get(detailId), $told = $("#alert-assignee-status");
+		if (!sending.has("assignee" + detailId)) unsure.delete(detailId);
+		// 되살렸다는 글에 적은 이름이 굵은 글과 달라지면 지운다.
+		if (!restored && stored !== name && $told.text().startsWith(RESTORED)) $told.empty();
 		stored = name;
 		if (!edit) $("#alert-assignee").val(name);
-		else if (edit.value === shownAs(name)) edits.delete(detailId); // 저장됐거나 다른 곳에서 같은 값으로 바뀌었다.
+		else if (same(edit.value, name) && !unknown(detailId)) edits.delete(detailId); // 저장됐거나 다른 곳에서 같은 값으로 바뀌었다.
 		else {
+			if (sent !== undefined && same(sent, name)) edit.saved = name; // 결과를 모르던 내 저장이 들어갔다. 다른 곳에서 바꾼 것이 아니다.
 			// 고치던 값은 남긴다. 저장된 값은 위의 굵은 글이다. 되살렸으면 알리고, 그사이 저장된 값이 바뀌었으면 그 이름을 글로 적는다.
 			if (restored && !sending.has("assignee" + detailId)) {
-				$("#alert-assignee-status").text("저장하지 않은 담당자 입력을 되살렸습니다." + (edit.saved === undefined || edit.saved === name ? "" :
+				$told.text(RESTORED + (edit.saved === undefined || edit.saved === name ? "" :
 					name ? " 그사이 다른 곳에서 담당자가 바뀌었습니다. 지금 저장된 담당자는 " + name + "입니다." : " 그사이 다른 곳에서 담당자가 없어졌습니다. 지금은 담당자가 없습니다."));
 			}
 			edit.saved = name;
@@ -562,11 +576,21 @@
 		sending.delete(kind + alert.id);
 		drawSending();
 		const here = detailId === alert.id; // 닫았다가 다시 열었어도 그 자리에 알린다.
-		if (failed) return showFailure(kind, alert, failed, here);
+		if (failed) {
+			const edit = kind === "assignee" && edits.get(alert.id);
+			if (edit && failed.unsure) unsure.set(alert.id, value);
+			else if (edit && !unsure.has(alert.id) && edit.saved !== undefined && same(edit.value, edit.saved)) edits.delete(alert.id); // 거부됐고 입력란은 앞의 값이다.
+			mark(alert.id);
+			return showFailure(kind, alert, failed, here);
+		}
 		if (kind === "note" && drafts.get(alert.id) === value) drafts.delete(alert.id); // 기다리는 동안 다음 메모를 입력했을 수 있다.
 		if (kind === "assignee") {
 			rowOf(alert.id).find(".alert-assignee").text(assigneeText(saved.assignee));
-			if ((edits.get(alert.id) || {}).value === value) edits.delete(alert.id); // 기다리는 동안 다시 고쳤으면 남긴다.
+			const edit = edits.get(alert.id);
+			unsure.delete(alert.id);
+			if (edit && same(edit.value, saved.assignee)) edits.delete(alert.id);
+			else if (edit) edit.saved = saved.assignee; // 기다리는 동안 다시 고쳤으면 남긴다. 방금 저장한 값은 다른 곳에서 바꾼 것이 아니다.
+			if (here) restored = false; // 다시 읽는 중이어도 저장했다는 글을 되살렸다는 글로 덮지 않는다.
 		}
 		mark(alert.id);
 		if (!here) return;

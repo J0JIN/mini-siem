@@ -1818,6 +1818,7 @@ button.danger {
 	#app-nav a::before,
 	.state::before,
 	.alert-status::before,
+	.alert-draft::before,
 	.severity::before,
 	:is(#event-prev, #event-next)::before {
 		forced-color-adjust: none;
