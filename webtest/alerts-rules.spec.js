@@ -831,8 +831,10 @@ test("1280px부터 시험은 폼 옆에 남고, 긴 결과를 Tab으로 돌아�
 	for (const height of [600, 800]) {
 		await page.setViewportSize({ width: 1280, height });
 		await page.goto("/#/rules?id=" + id);
+		await page.evaluate(() => scrollTo(0, 0)); // 브라우저가 다시 읽기 전의 스크롤 자리를 되살린다. 앞 차례에서 끝까지 내린 자리가 남지 않게 한다.
 		await page.reload(); // 앞에서 고친 검색식을 되살리지 않는다.
 		await expect(page.getByLabel("검색식")).toHaveValue(query);
+		expect(await scrollY(), "시작하는 자리").toBe(0);
 		const form = await box("#rule-form"), check = await box("#rule-check");
 		expect(check.left, "폼 옆").toBeGreaterThan(form.right);
 		expect(Math.abs(check.top - form.top)).toBeLessThanOrEqual(1);
