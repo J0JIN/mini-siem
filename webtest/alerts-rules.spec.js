@@ -823,7 +823,7 @@ test("켜기와 저장이 겹쳐도 성공으로 알린 것은 모두 남는다"
 });
 
 test("1280px부터 시험은 폼 옆에 남고, 긴 결과를 Tab으로 돌아도 문서가 움직이지 않으며, 긴 검색식이 폼을 밀어내지 않는다", async ({ page, request }) => {
-	await send(request, 30, (i) => ({ username: "user-" + i, host: "many-groups" })); // 같은 source를 쓰는 다른 검사의 이벤트와 섞이지 않게 한다.
+	await send(request, 30, (i) => ({ username: "user-" + i, host: "many-groups", process_name: "proc-" + i })); // 같은 source를 쓰는 다른 검사의 이벤트와 섞이지 않게 한다.
 	const query = `source=${source} host=many-groups`;
 	const id = await create(request, { threshold: 1, query });
 	const box = (selector) => page.locator(selector).evaluate((el) => el.getBoundingClientRect().toJSON());
@@ -872,7 +872,20 @@ test("1280px부터 시험은 폼 옆에 남고, 긴 결과를 Tab으로 돌아�
 		const form = await box("#rule-form");
 		for (const group of await page.locator(".rule-group").all()) expect((await group.boundingBox()).width).toBeLessThanOrEqual(form.width);
 	}
+	// 건수 글이 길어도(서로 다른 값을 셀 때) 그룹 이름의 칸이 남는다.
+	const counted = await create(request, { name: name + " distinct", threshold: 1, query, distinct_field: "process_name" });
+	for (const width of [1280, 375]) {
+		await page.setViewportSize({ width, height: 800 });
+		await page.goto("/#/rules?id=" + counted);
+		await page.getByRole("button", { name: "미리보기" }).click();
+		const row = page.locator(".detections li").first();
+		await expect(row.locator(".number")).toContainText("서로 다른 process_name 1개 · 이벤트 1건");
+		const list = await box(".detections"), group = await row.locator("a, span").first().boundingBox();
+		expect(group.width, "그룹 이름의 칸").toBeGreaterThanOrEqual(list.width / 2 - 13); // 간격 12px
+		await expectNoSideScroll(page);
+	}
 	// 1279px 이하에서는 폼 아래다.
+	await page.goto("/#/rules?id=" + id);
 	await page.setViewportSize({ width: 1279, height: 800 });
 	expect((await box("#rule-check")).top).toBeGreaterThan((await box("#rule-form")).bottom);
 	expect(await page.locator("#rule-check").evaluate((el) => getComputedStyle(el).position)).toBe("static");

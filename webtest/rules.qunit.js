@@ -498,6 +498,7 @@ QUnit.module("rules.js", function (hooks) {
 		await take(PUT).reply(503, DOWN);
 		assert.deepEqual(locked(), [], "묶음만 따로 잠긴 채 남지 않는다");
 		assert.equal($("#rule-form fieldset:disabled").length, 0);
+		$("#rule-revert").trigger("click"); // 고친 것을 남기지 않는다.
 	});
 
 	QUnit.test("저장하는 중에 떠났다가 돌아오면 잠겨 있고, 결과를 폼에 알린다", async function (assert) {
