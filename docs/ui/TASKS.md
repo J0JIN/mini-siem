@@ -31,10 +31,10 @@
 | UI-GLOBAL-004 | 공통 틀에 디자인 기준 적용 | 개발 | 색·글자·간격 변수, 머리글, 탐색, 공통 요소 | 001 확인, 002 | 공통 틀 시나리오, QA-001(강제 색상에서 현재 메뉴 표시)과 QA-002(고정 머리글이 focus를 가림) 수정, `qunit.html`을 `index.html`과 맞춤 | DONE |
 | UI-OVERVIEW-001 | 중요한 수치와 Alert가 먼저 보이게 함 | 개발 | Overview | UI-GLOBAL-004 | Overview 시나리오 | DONE |
 | UI-OVERVIEW-002 | "최근 15분"의 수와 그 링크로 연 Search의 건수가 구간 시작 1초 안의 이벤트만큼 다름(QA C-10, Low) | 개발 | Overview의 링크 구간. 디자인 변경 전부터 있던 동작 | - | 회귀 테스트 | BACKLOG |
-| UI-SEARCH-001 | 목록을 보며 연달아 조사 | 디자인 → 개발 | Search와 이벤트 상세 | UI-OVERVIEW-001 | Search 시나리오 | IN_PROGRESS |
+| UI-SEARCH-001 | 목록을 보며 연달아 조사 | 디자인 → 개발 | Search와 이벤트 상세 | UI-OVERVIEW-001 | Search 시나리오 | DONE |
 | UI-SEARCH-002 | 폭이 좁거나 열이 많으면 message 열이 표 안의 가로 스크롤 뒤로 밀림(QA C-11, Low). 옆 상세를 연 채 action, username, host가 길면 1600px에서 160px, 1700px에서 60px, 1920px에서 36px이 표 안에서 넘침(PR #48의 측정). 보통 값에서는 넘치지 않음 | 디자인 | Search의 기본 열과 좁은 화면의 표 | UI-SEARCH-001 | 결정 뒤 정함 | BACKLOG |
 | UI-SEARCH-003 | 상세를 연 채 폭이 1279→1280px, 1599↔1600px을 넘으면 연 줄 위의 긴 IPv6 줄만큼 연 줄이 움직임. 화면 안에는 남음(QA C-12, Low) | 개발 | Search의 자리 맞추기 | UI-SEARCH-001 | 회귀 테스트 | BACKLOG |
-| UI-ALERTS-001 | Alert 분류와 처리 동선 단축 | 디자인 → 개발 | Alerts와 상세 | UI-SEARCH-001 | Alerts 시나리오 | READY |
+| UI-ALERTS-001 | Alert 분류와 처리 동선 단축 | 디자인 → 개발 | Alerts와 상세 | UI-SEARCH-001 | Alerts 시나리오 | IN_PROGRESS |
 | UI-RULES-001 | 규칙 상태와 편집 폼 가독성 | 디자인 → 개발 | Rules | UI-GLOBAL-004 | Rules 시나리오 | READY |
 | UI-GLOBAL-005 | 로그인 화면에 같은 기준 적용 | 디자인 → 개발 | 로그인 | UI-GLOBAL-004 | 로그인 시나리오 | READY |
 | UI-ALERTS-002 | 규칙을 껐다 켜기만 해도 기존 Alert의 관련 검색이 검색식을 잃음(QA C-9, Low) | 개발 | Alert 상세의 관련 검색. 디자인 변경 전부터 있던 동작 | - | 회귀 테스트 | BACKLOG |
