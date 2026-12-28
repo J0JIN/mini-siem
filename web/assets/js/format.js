@@ -295,7 +295,42 @@
 		return addCondition(query, key);
 	}
 
+	// 목록 옆에 두는 상세(dialog). 1280px 이상이면 모달이 아니게 열고, 좁으면 모달로 연다.
+	// options: list(목록. 그 안과 상세 안에서 Esc를 듣는다), near(Esc를 듣는 곳의 선택자), close(닫는 함수), closer(닫기 버튼),
+	// keep(바꾸는 동안 보던 줄의 자리를 지키는 함수), anchor(상세 안에서 자리의 기준이 되는 요소를 돌려주는 함수).
+	// 돌려주는 show는 폭에 맞게 열고, stop은 화면을 떠날 때 부른다.
+	function side(dialog, options) {
+		const wide = matchMedia("(min-width: 1280px)");
+		function show() {
+			if (wide.matches) dialog.show(); else dialog.showModal();
+		}
+		// 폭이 경계를 넘으면 같은 내용을 다른 방식으로 다시 연다. 다시 읽지 않는다.
+		// 늦게 오는 close 이벤트는 다시 열린 것을 보고 아무것도 하지 않는다.
+		function reopen() {
+			if (!dialog.open) return;
+			// 나중에 연 모달이 맨 위에 놓인다. 로그인 창이나 확인 창이 떠 있을 때 다시 열면 상세가 그 창을 덮어,
+			// 로그인하지 않은 사람에게 앞의 내용이 보이고 그 창을 쓸 수 없다. 그때는 닫는다.
+			if (Array.from(document.querySelectorAll("dialog:modal")).some(function (other) { return other !== dialog; })) return options.close();
+			// 폭에 따라 안내 줄이 생기거나 없어져 같은 scrollTop이 같은 자리가 아니다. 기준 요소가 있던 자리를 지킨다.
+			const anchor = options.anchor();
+			const place = function () { return anchor ? anchor.getBoundingClientRect().top - dialog.getBoundingClientRect().top : -dialog.scrollTop; };
+			const active = document.activeElement, top = place(), start = dialog.scrollTop === 0;
+			options.keep(function () { dialog.close(); show(); });
+			// 모달 밖에는 focus가 남을 수 없다. 목록에 있던 focus는 닫기로 옮긴다.
+			const to = dialog.contains(active) || wide.matches ? active : options.closer;
+			if (to === document.body) document.activeElement.blur(); else to.focus({ preventScroll: true });
+			dialog.scrollTop = start ? 0 : dialog.scrollTop + place() - top; // 맨 위에 있었으면 새로 생긴 안내 줄이 가리지 않게 맨 위에 둔다.
+		}
+		wide.addEventListener("change", reopen);
+		// 모달이 아니면 Esc가 저절로 듣지 않는다. 상세와 목록 안에서만 듣는다. 마우스로 연 뒤에는 focus가 목록에 남는다.
+		$(dialog).add(options.list).on("keydown", function (event) {
+			if (event.key === "Escape" && dialog.open && !dialog.matches(":modal") && event.target.closest(options.near)) options.close();
+		});
+		return { show: show, stop: function () { wide.removeEventListener("change", reopen); } };
+	}
+
 	MiniSIEM.format = {
+		side,
 		time, utcOffset, range, readAt, count, clip, duration, interval, severity, alertStatus, alertState, valueText, errorBox, link, histogram,
 		prettyJSON, jsonMembers, jsonItems, csvRow, condition, splitQuery, addCondition, markQuery, hashedGroup, groupQuery,
 	};
