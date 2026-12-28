@@ -2,6 +2,7 @@
 	color-scheme: light dark;
 	--bg: #f3f4f6;
 	--surface: #ffffff;
+	--sunken: #f7f8fa;
 	--hover: #eef0f7;
 	--selected: #e4e8fa;
 	--text: #1a1f26;
@@ -29,6 +30,7 @@
 	:root {
 		--bg: #13161a;
 		--surface: #1a1e23;
+		--sunken: #161a1e;
 		--hover: #232a36;
 		--selected: #2a3150;
 		--text: #e3e6ea;
@@ -503,8 +505,9 @@ th {
 
 .histogram {
 	margin-bottom: 0.75rem;
-	padding: 0.4rem 0.6rem;
+	padding: 8px 12px;
 	border: 1px solid var(--border);
+	border-radius: var(--radius);
 	background: var(--surface);
 }
 
@@ -547,12 +550,25 @@ th {
 	cursor: pointer;
 }
 
+/* 고른 칸은 바탕만이 아니라 막대의 색이 바뀐다. */
 .histogram-bars > .selected {
-	background: var(--border);
+	background: var(--hover);
 }
 
-.histogram-bars.pickable > .selected > div {
+.histogram-bars > .selected > div {
 	background: var(--text);
+}
+
+/* 0건인 칸은 막대가 없다. 칸의 아래에 선을 그어 고른 자리를 알린다. 칸의 크기는 그대로다. */
+.histogram-bars > .selected {
+	position: relative;
+}
+
+.histogram-bars > .selected::after {
+	content: "";
+	position: absolute;
+	inset: auto 1px 0 0;
+	border-bottom: 2px solid var(--text);
 }
 
 /* ---- Overview ---- */
@@ -712,6 +728,7 @@ th {
 /* 패널 안의 막대는 테두리와 면을 뺀다. */
 #overview-events .histogram {
 	margin: 0;
+	border-radius: 0;
 	padding: 8px 12px;
 	border: 0;
 	border-top: 1px solid var(--border);
@@ -875,6 +892,23 @@ th {
 	color: var(--text);
 }
 
+/* 이름표는 작게, 입력란은 본문 크기로 둔다. */
+:is(#search-form, #saved-form) label {
+	gap: 2px;
+	font-size: 0.75rem;
+}
+
+:is(#search-form, #saved-form) :is(textarea, select, input) {
+	font-size: 0.8125rem;
+}
+
+#search-form {
+	padding: 8px 12px 12px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	background: var(--surface);
+}
+
 .filters .search-query {
 	flex: 1 1 22rem;
 	min-width: 0;
@@ -890,37 +924,64 @@ th {
 
 #search-q[aria-invalid] {
 	border-color: var(--error);
+	box-shadow: inset 0 0 0 1px var(--error);
 }
 
-#search-help {
-	margin: 0.4rem 0;
-	color: var(--muted);
+/* 접혀 있으면 글자 한 줄이고 펼치면 패널이 된다. */
+:is(#search-help, #search-saved, #search-columns) > summary {
+	width: fit-content;
+	padding: 3px 8px;
+	border-radius: var(--radius);
+	color: var(--text-2);
+}
+
+:is(#search-help, #search-saved, #search-columns) > summary:hover {
+	background: var(--hover);
+}
+
+:is(#search-help, #search-saved, #search-columns)[open] {
+	margin: 8px 0;
+	padding: 0 12px 8px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	background: var(--surface);
+}
+
+:is(#search-help, #search-saved, #search-columns)[open] > summary {
+	margin-left: -8px;
+	color: var(--text);
+	font-weight: 600;
+}
+
+#search-help,
+#search-saved {
+	margin-top: 4px;
 }
 
 #search-help ul {
 	margin: 0.25rem 0;
-	padding-left: 1.25rem;
+	padding-left: 1.1rem;
+	color: var(--text-2);
+}
+
+#search-help li {
+	padding: 2px 0;
 }
 
 #search-help code {
+	padding: 0 3px;
+	border-radius: 2px;
+	background: var(--sunken);
 	color: var(--text);
 	overflow-wrap: anywhere;
 }
 
-#search-saved {
-	margin: 0.4rem 0;
-}
-
-#search-saved .filters {
-	margin-top: 0.35rem;
-}
-
 #saved-list li {
 	display: flex;
-	align-items: center;
+	align-items: baseline;
 	justify-content: space-between;
 	gap: 0.75rem;
-	padding: 0.3rem 0;
+	padding: calc((28px - 1.45em) / 2) 0;
 	border-top: 1px solid var(--border);
 }
 
@@ -932,6 +993,7 @@ th {
 #saved-list small {
 	display: block;
 	color: var(--muted);
+	font-family: var(--mono);
 }
 
 #saved-list button {
@@ -946,6 +1008,12 @@ th {
 	margin: 0.5rem 0;
 }
 
+/* Alerts와 Rules도 이 줄을 쓴다. Search의 간격만 바꾼다. */
+#search-error ~ .search-bar {
+	gap: 4px 12px;
+	margin: 12px 0 8px;
+}
+
 #search-status,
 .list-status {
 	flex: 1 1 auto;
@@ -958,7 +1026,7 @@ th {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: baseline;
-	gap: 0.35rem;
+	gap: 8px;
 }
 
 #export-progress {
@@ -966,16 +1034,27 @@ th {
 	font-variant-numeric: tabular-nums;
 }
 
+#export-result:not(:empty) {
+	margin-bottom: 8px;
+}
+
+/* 펼치면 줄 전체를 쓰는 패널이 되어 아래로 내려온다. */
 #search-columns[open] {
 	order: 1;
 	flex-basis: 100%;
+	margin: 4px 0 0; /* 줄 사이의 4px과 합쳐 위가 8px, 아래는 결과 줄의 8px이다. */
 }
 
 #search-columns div {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 0.15rem 1rem;
-	padding: 0.35rem 0;
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
+	gap: 2px 12px;
+}
+
+#search-columns label {
+	font-family: var(--mono);
+	font-size: 0.96em;
+	white-space: nowrap;
 }
 
 #search-results[aria-busy],
@@ -986,18 +1065,39 @@ th {
 
 .search-columns-layout {
 	display: grid;
-	grid-template-columns: 12rem minmax(0, 1fr);
+	grid-template-columns: 184px minmax(0, 1fr);
 	align-items: start;
-	gap: 0.75rem;
+	gap: 12px;
 }
 
-#search-facets section {
-	margin-top: 0.5rem;
+#search-results .histogram-bars {
+	height: 48px;
+}
+
+#search-facets {
+	padding-bottom: 8px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	background: var(--surface);
+}
+
+#search-facets:not([open]) {
+	padding-bottom: 0;
+}
+
+#search-facets > summary {
+	padding: 6px 12px;
+	font-weight: 600;
+}
+
+#search-facets[open] > summary {
+	border-bottom: 1px solid var(--border);
 }
 
 #search-facets h3 {
+	padding: 8px 12px 2px;
 	color: var(--muted);
-	font-weight: 600;
+	font: 600 0.75rem var(--mono);
 }
 
 #search-facets ul {
@@ -1007,17 +1107,42 @@ th {
 }
 
 #search-facets li {
-	display: flex;
-	justify-content: space-between;
-	gap: 0.5rem;
-	padding: 0.1rem 0;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	align-items: baseline;
+	gap: 0 8px;
+	padding: 2px 12px;
+}
+
+#search-facets li:hover {
+	background: var(--hover);
+}
+
+.search-list {
+	min-width: 0;
 }
 
 /* 표만 가로로 움직이고 페이지는 움직이지 않는다. */
 #search-table {
 	overflow-x: auto;
 	border: 1px solid var(--border);
+	border-radius: var(--radius);
 	background: var(--surface);
+}
+
+/* 줄의 높이는 안쪽 여백으로 만든다(한 줄이면 28px에 아래 선 1px). */
+#search-table :is(th, td) {
+	padding: calc((28px - 1.45em) / 2) 8px;
+	vertical-align: baseline;
+}
+
+#search-table th {
+	background: var(--sunken);
+	font-size: 0.75rem;
+}
+
+#search-table tr:last-child td {
+	border-bottom: 0;
 }
 
 #search-table td:not(.cell-message) {
@@ -1026,10 +1151,34 @@ th {
 	text-overflow: ellipsis;
 }
 
+/* IP는 자르지 않는다. */
+#search-table td:is(.cell-src_ip, .cell-dst_ip) {
+	max-width: none;
+}
+
+/* 기본 열이 표 안의 스크롤 없이 들어오는 폭부터, IPv6는 그 칸 안에서 줄바꿈해 그 줄만 두 줄이 된다.
+   더 좁으면 줄바꿈해도 표를 가로로 움직여야 하므로(잰 경계는 1240px쯤) 한 줄로 둔다. */
+@media (min-width: 1280px) {
+	#search-table td:is(.cell-src_ip, .cell-dst_ip) {
+		max-width: 10rem;
+		white-space: normal;
+		overflow-wrap: break-word;
+	}
+}
+
+/* message는 남는 폭을 모두 쓰고 한 줄로 자른다. 전체는 상세에서 본다. */
 #search-table .cell-message {
-	min-width: 13rem;
-	white-space: normal;
-	overflow-wrap: anywhere;
+	width: 100%;
+	min-width: 10rem;
+	max-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+/* 그룹 결과는 내용에 맞춘다. */
+#search-table table:not(:has(tr.event)) {
+	width: auto;
+	min-width: min(28rem, 100%);
 }
 
 #search-table tr.event {
@@ -1045,12 +1194,19 @@ th {
 	padding: 0;
 	border: 0;
 	background: none;
-	color: var(--accent);
+	font: 0.96em var(--mono);
+	text-decoration: underline solid 1px;
+	text-decoration-color: color-mix(in srgb, currentColor 49%, transparent);
+	text-underline-offset: 3px;
+}
+
+#search-table .time:is(:hover, :focus-visible) {
+	text-decoration-color: currentColor;
 }
 
 .pager {
 	display: flex;
-	align-items: center;
+	align-items: baseline;
 	justify-content: end;
 	gap: 0.75rem;
 	margin-top: 0.5rem;
@@ -1443,8 +1599,12 @@ button.danger {
 		background: CanvasText;
 	}
 
-	.histogram-bars.pickable > .selected > div {
+	.histogram-bars > .selected > div {
 		background: Highlight;
+	}
+
+	.histogram-bars > .selected::after {
+		border-color: Highlight;
 	}
 
 	/* 배경은 지워지므로 빈 자리는 아래 선으로 남긴다. */
@@ -1555,7 +1715,8 @@ button.danger {
 	}
 
 	#search-table .cell-message {
-		min-width: 20rem;
+		width: auto;
+		max-width: 22rem;
 	}
 
 	.drawer dl {
