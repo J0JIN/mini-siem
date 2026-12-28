@@ -651,11 +651,13 @@ test.describe("옆 상세", () => {
 		await expect(drawer(page).locator("pre")).toContainText(`"big": ${BIG}`);
 		const value = drawer(page).locator("dl button.value").nth(3);
 		await value.focus();
-		const scrolled = await drawer(page).evaluate((el) => {
+		expect(await drawer(page).evaluate((el) => {
 			el.scrollTop = 80;
 			return el.scrollTop;
-		});
-		expect(scrolled).toBe(80);
+		})).toBe(80);
+		// 폭에 따라 안내 줄이 생기거나 없어지므로 scrollTop이 아니라 보이는 자리를 견준다.
+		const place = () => page.evaluate(() => document.querySelector("#event-body > dl").getBoundingClientRect().top - document.querySelector("#event-drawer").getBoundingClientRect().top);
+		const placed = await place();
 
 		for (const [width, modal] of [[1279, true], [1280, false], [1279, true]]) {
 			await page.setViewportSize({ width, height: 400 });
@@ -664,7 +666,7 @@ test.describe("옆 상세", () => {
 			await expect(value).toBeFocused();
 			await expect(page.locator("#event-position")).toHaveText("1 / 100");
 			await expect(time(page, 0)).toHaveAttribute("aria-current", "true");
-			expect(await drawer(page).evaluate((el) => el.scrollTop)).toBe(80);
+			expect(Math.abs(await place() - placed), "상세 안의 스크롤 위치").toBeLessThan(2);
 		}
 		expect(reads).toBe(1);
 

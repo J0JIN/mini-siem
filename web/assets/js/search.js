@@ -261,12 +261,15 @@
 		// 나중에 연 모달이 맨 위에 놓인다. 로그인 창이나 확인 창이 떠 있을 때 다시 열면 상세가 그 창을 덮어,
 		// 로그인하지 않은 사람에게 앞의 이벤트가 보이고 그 창을 쓸 수 없다. 그때는 닫는다.
 		if (document.querySelector("dialog:modal:not(#event-drawer)")) return closeDrawer();
-		const active = document.activeElement, top = dialog.scrollTop;
+		// 폭에 따라 안내 줄이 생기거나 없어져 같은 scrollTop이 같은 자리가 아니다. 본문의 첫 목록이 있던 자리를 지킨다.
+		const list = $("#event-body > dl")[0];
+		const place = function () { return list ? list.getBoundingClientRect().top - dialog.getBoundingClientRect().top : -dialog.scrollTop; };
+		const active = document.activeElement, top = place();
 		keepPlace(function () { dialog.close(); show(); });
 		// 모달 밖에는 focus가 남을 수 없다. 표에 있던 focus는 닫기로 옮긴다.
 		const to = dialog.contains(active) || wide.matches ? active : $("#event-close")[0];
 		if (to === document.body) document.activeElement.blur(); else to.focus({ preventScroll: true });
-		dialog.scrollTop = top;
+		dialog.scrollTop += place() - top;
 	}
 
 	// 연 줄의 표시와 상세 머리의 위치, 앞뒤 버튼을 맞춘다.
