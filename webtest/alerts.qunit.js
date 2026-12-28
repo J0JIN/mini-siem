@@ -298,6 +298,50 @@ QUnit.module("alerts.js", function (hooks) {
 		assert.deepEqual(target($(".evidence a")[0]), ["#/search", { q: "id=e1", from: "2026-12-24T01:04:00.500Z", to: "2026-12-24T01:04:00.501Z" }]);
 	});
 
+	QUnit.test("상세는 상태, 사실과 근거, 담당자, 메모의 순서다", async function (assert) {
+		await openDetail({ notes: [{ body: "메모", created_at: AT }] });
+		assert.deepEqual($("#alert-drawer .drawer").children("[id], h3").map(function () { return this.id || $(this).text(); }).get(),
+			["alert-state", "alert-body", "alert-assignee-form", "alert-assignee-status", "alert-assignee-error", "메모", "alert-notes", "alert-note-form", "alert-note-status", "alert-note-error"]);
+		assert.deepEqual(texts($("#alert-body h3")), ["관련 이벤트 검색", "근거 이벤트"]);
+		const order = $("#alert-drawer").find("#alert-state button, #alert-body dl, #alert-related, .evidence, #alert-assignee, #alert-note").map(function () { return this.id || this.className || this.tagName; }).get();
+		assert.deepEqual(order, ["BUTTON", "BUTTON", "DL", "alert-related", "evidence plain-list", "alert-assignee", "alert-note"], "Tab과 낭독기의 순서도 같다");
+	});
+
+	QUnit.test.each("근거는 앞의 5건만 바로 보이고 나머지는 접는다", {
+		"5건": [5, null],
+		"6건": [6, "나머지 1건 보기"],
+		"100건": [100, "나머지 95건 보기"],
+		"1,205건": [1205, "나머지 1,200건 보기"],
+	}, async function (assert, [total, summary]) {
+		const events = Array.from({ length: total }, function (_, i) { return event("e" + i); });
+		await openDetail({}, { events: events });
+		const $evidence = $("#alert-body h3:last").next();
+		assert.true($evidence.text().includes("최근 " + format.count(total) + "건입니다."), "안내의 수는 전체다");
+		assert.deepEqual(texts($evidence.children(".evidence").find(".evidence-message")), events.slice(0, 5).map(function (e) { return e.message; }));
+		assert.equal($evidence.find("details").length, summary ? 1 : 0);
+		if (!summary) return;
+		const more = $evidence.find("details")[0];
+		assert.false(more.open, "기본은 접힘");
+		assert.equal($(more).children("summary").text(), summary);
+		assert.deepEqual(texts($(more).find(".evidence-message")), events.slice(5).map(function (e) { return e.message; }), "순서대로 빠짐없이");
+		assert.deepEqual(target($(more).find("a")[0])[1].q, "id=e5", "접힌 것도 이벤트 하나로 간다");
+
+		// 펼친 것은 기억하지 않는다. 닫았다 다시 열면 접힌다.
+		more.open = true;
+		await visit("#/alerts");
+		await visit("#/alerts?id=a1");
+		await take("GET /api/v1/alerts/a1").reply(200, detail({}, { events: events }));
+		await take("GET /api/v1/rules/" + RULE).reply(200, rule());
+		assert.false($("#alert-body details")[0].open);
+	});
+
+	QUnit.test("볼 수 없는 근거의 안내와 읽지 못했을 때의 id 목록은 접지 않는다", async function (assert) {
+		const ids = Array.from({ length: 8 }, function (_, i) { return "e" + i; });
+		await openDetail({ evidence_event_ids: ids }, { events: null, missing_event_ids: null, error: { code: "evidence_timeout", message: "m" } });
+		assert.equal($("#alert-body details").length, 0);
+		assert.equal($("#alert-body h3:last").next().find("li a").length, 8);
+	});
+
 	QUnit.test.each("근거를 읽지 못한 것, 지워진 것, 없는 것을 구분한다", {
 		"읽지 못함": [{ events: null, missing_event_ids: null, error: { code: "evidence_timeout", message: HTML } }, HTML, 2],
 		"일부가 지워짐": [{ events: [event("e1")], missing_event_ids: ["e2"] }, "근거 1건은 보관 기간(30일)이 지나 볼 수 없습니다.", 1],

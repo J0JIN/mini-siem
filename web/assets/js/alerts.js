@@ -7,6 +7,7 @@
 	const PAGE_SIZE = 50;
 	const MAX_SEARCH = 30 * DAY; // 검색 한 번의 최대 기간
 	const EVIDENCE_SPAN = DAY; // 근거는 모두 last_seen 전의 평가 구간 하나에 있고, 그 구간은 하루를 넘지 않는다.
+	const EVIDENCE_SHOWN = 5; // 근거는 100건까지 온다. 앞의 것만 바로 보여 그 아래의 담당자와 메모가 멀어지지 않게 한다.
 	const NEXT = { open: ["investigating", "closed"], investigating: ["closed"], closed: ["investigating"] };
 
 	// 담당자와 메모는 저장하는 순서가 같고 요청과 글만 다르다. 입력란의 id는 alert-이름이다.
@@ -65,6 +66,7 @@
 			<div class="drawer">
 				<header><h2 id="alert-title"></h2><button type="button" id="alert-close">닫기</button></header>
 				<div id="alert-state"></div>
+				<div id="alert-body"></div>
 				<form id="alert-assignee-form" class="alert-work" novalidate>
 					<label for="alert-assignee">담당자</label> <b id="alert-assigned"></b>
 					<div class="actions"><input id="alert-assignee" type="text" autocomplete="off" aria-describedby="alert-assignee-hint"><button type="submit">담당자 저장</button></div>
@@ -81,7 +83,6 @@
 				</form>
 				<p id="alert-note-status" class="notice" role="status" tabindex="-1"></p>
 				<div id="alert-note-error" role="alert"></div>
-				<div id="alert-body"></div>
 			</div>
 		</dialog>`;
 
@@ -523,12 +524,12 @@
 			$("<dl>").append(
 				fact("심각도", format.severity(alert.severity)),
 				[$("<dt>").text("규칙"), $rule],
-				fact("그룹", alert.group_key === "" ? $("<i>").text("(그룹 없음)") : $("<span>").text(alert.group_key)),
+				fact("그룹", alert.group_key === "" ? $("<i>").text("(그룹 없음)") : $("<span>").addClass("mono").text(alert.group_key)),
 				alert.summary ? fact("설명", $("<span>").text(alert.summary)) : [],
-				fact("최초 탐지", $("<span>").text(format.time(alert.first_seen))),
-				fact("최근 탐지", $("<span>").text(format.time(alert.last_seen))),
+				fact("최초 탐지", $("<span>").addClass("mono").text(format.time(alert.first_seen))),
+				fact("최근 탐지", $("<span>").addClass("mono").text(format.time(alert.last_seen))),
 				fact("이벤트 수", $("<span>").text(format.count(alert.event_count) + "건")),
-				fact("만든 시각", $("<span>").text(format.time(alert.created_at)))),
+				fact("만든 시각", $("<span>").addClass("mono").text(format.time(alert.created_at)))),
 			$("<h3>").text("관련 이벤트 검색"), $related,
 			$("<h3>").text("근거 이벤트"), evidence(alert));
 		readRule(alert, $rule, $related);
@@ -551,11 +552,8 @@
 					return $("<li>").append(searchLink(id, "id=" + id, end - EVIDENCE_SPAN, end));
 				})));
 		}
-		return $("<div>").append(
-			!events.length && !missing.length ? $("<p>").addClass("note").text("이 Alert에는 근거 이벤트가 없습니다.") : null,
-			events.length ? $("<p>").addClass("note").text("최근 " + format.count(events.length) + "건입니다. 시각을 누르면 Search에서 엽니다.") : null,
-			missing.length ? $("<p>").addClass("note").text("근거 " + format.count(missing.length) + "건은 보관 기간(30일)이 지나 볼 수 없습니다.") : null,
-			$("<ul>").addClass("evidence plain-list").append(events.map(function (event) {
+		const list = function (events) {
+			return $("<ul>").addClass("evidence plain-list").append(events.map(function (event) {
 				const at = Date.parse(event.timestamp);
 				const facts = [event.source_type, event.host, event.username, event.src_ip, event.action].filter(Boolean);
 				return $("<li>").append(
@@ -563,7 +561,16 @@
 					format.severity(event.severity),
 					$("<span>").text(format.clip(facts.join(" · "))),
 					$("<span>").addClass("evidence-message").text(format.clip(event.message)));
-			})));
+			}));
+		};
+		const rest = events.slice(EVIDENCE_SHOWN);
+		return $("<div>").append(
+			!events.length && !missing.length ? $("<p>").addClass("note").text("이 Alert에는 근거 이벤트가 없습니다.") : null,
+			events.length ? $("<p>").addClass("note").text("최근 " + format.count(events.length) + "건입니다. 시각을 누르면 Search에서 엽니다.") : null,
+			missing.length ? $("<p>").addClass("note").text("근거 " + format.count(missing.length) + "건은 보관 기간(30일)이 지나 볼 수 없습니다.") : null,
+			list(events.slice(0, EVIDENCE_SHOWN)),
+			// 접은 것은 기억하지 않는다. 다시 그리면 접힌다.
+			rest.length ? $("<details>").addClass("evidence-more").append($("<summary>").text("나머지 " + format.count(rest.length) + "건 보기"), list(rest)) : null);
 	}
 
 	// ---- 관련 이벤트 ----

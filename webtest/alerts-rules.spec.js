@@ -255,6 +255,76 @@ test("다른 곳에서 고친 규칙과 먼저 바뀐 Alert를 덮지 않는다"
 	await expect(page.locator(`#alerts-list li[data-id="${alert.id}"]`)).toContainText("닫힘");
 });
 
+test("목록은 폭에 따라 줄을 나누고, 상세는 사실과 근거가 먼저이며 근거는 5건만 바로 보인다", async ({ page, request }) => {
+	// 보통 값과 긴 값을 따로 본다. 긴 값은 줄바꿈해 끝까지 보여야 하고, 보통 값은 한 줄에 놓여야 한다.
+	const long = "long-" + "가나다라-".repeat(16);
+	await send(request, 6, { username: "kim" });
+	await send(request, 5, { username: long });
+	const id = await create(request, { name: "e2e " + source.slice(4, 12) });
+	await request.post(`/api/v1/rules/${id}/run`);
+	const row = (text) => page.locator("#alerts-list li").filter({ hasText: text });
+	const box = async (locator) => locator.boundingBox();
+
+	await page.setViewportSize({ width: 1920, height: 1080 });
+	await page.goto("/#/alerts?rule_id=" + id);
+	await expect(page.locator("#alerts-list li")).toHaveCount(2);
+	expect((await box(page.locator("#alerts-results"))).width).toBe(1280);
+	for (const [width, rows] of [[1920, 1], [1280, 1], [1100, 2], [800, 2], [375, 4]]) {
+		await page.setViewportSize({ width, height: 900 });
+		await expectNoSideScroll(page);
+		// 보통 값: 한 줄 배치에서는 제목과 시각이 같은 줄이고, 그보다 좁으면 제목이 윗줄 전체다.
+		const title = await box(row("kim").getByRole("link")), time = await box(row("kim").locator(".recent-time")), line = await box(row("kim"));
+		if (rows === 1) {
+			expect(Math.abs(title.y - time.y), `${width}px: 제목과 시각이 같은 줄`).toBeLessThan(4);
+			expect(line.height).toBeLessThan(32);
+		} else {
+			expect(title.y + title.height, `${width}px: 제목이 시각보다 윗줄`).toBeLessThanOrEqual(time.y + 1);
+			expect(title.x - line.x).toBeLessThan(16);
+		}
+		if (rows === 4) { // 제목 / 심각도·상태 / 시각·건수
+			const severity = await box(row("kim").locator(".severity")), state = await box(row("kim").locator(".alert-status")), count = await box(row("kim").locator(".number"));
+			expect(severity.y + severity.height).toBeLessThanOrEqual(time.y + 1);
+			expect(Math.abs(state.x + state.width - (count.x + count.width)), "상태와 건수가 오른쪽 끝").toBeLessThan(2);
+		}
+		// 긴 값: 자르지 않고 줄바꿈한다.
+		await expect(row("long-").getByRole("link")).toContainText(long);
+		const longTitle = await box(row("long-").getByRole("link")), longLine = await box(row("long-"));
+		expect(longTitle.x + longTitle.width).toBeLessThanOrEqual(longLine.x + longLine.width);
+	}
+
+	// 상세의 순서: 상태 → 사실 → 관련 검색 → 근거 → 담당자 → 메모
+	for (const width of [1280, 375]) {
+		await page.setViewportSize({ width, height: 800 });
+		await row("kim").getByRole("link").click();
+		await expect(drawer(page).locator(".evidence li")).toHaveCount(6);
+		const tops = [];
+		for (const part of ["#alert-state button", "#alert-body dl", "#alert-related", "#alert-body .evidence >> nth=0", "#alert-assignee", "#alert-note"]) {
+			tops.push((await box(drawer(page).locator(part).first())).y);
+		}
+		expect(tops, `${width}px`).toEqual([...tops].sort((a, b) => a - b));
+		// 근거 6건: 5건이 보이고 하나는 접혀 있다.
+		await expect(drawer(page).locator(".evidence li").filter({ visible: true })).toHaveCount(5);
+		await expect(drawer(page)).toContainText("최근 6건입니다.");
+		const more = drawer(page).locator(".evidence-more > summary");
+		await expect(more).toHaveText("나머지 1건 보기");
+		await more.click();
+		await expect(drawer(page).locator(".evidence li").filter({ visible: true })).toHaveCount(6);
+		await expectNoSideScroll(page);
+		await drawer(page).getByRole("button", { name: "닫기", exact: true }).click();
+
+		// 다시 열면 접혀 있고, 5건인 Alert에는 접는 줄이 없다. 긴 그룹 값도 상세에서 끝까지 보인다.
+		await row("kim").getByRole("link").click();
+		await expect(drawer(page).locator(".evidence li").filter({ visible: true })).toHaveCount(5);
+		await drawer(page).getByRole("button", { name: "닫기", exact: true }).click();
+		await row("long-").getByRole("link").click();
+		await expect(drawer(page).locator(".evidence li")).toHaveCount(5);
+		await expect(drawer(page).locator(".evidence-more")).toHaveCount(0);
+		await expect(drawer(page).locator("#alert-body dl")).toContainText(long);
+		await expectNoSideScroll(page);
+		await drawer(page).getByRole("button", { name: "닫기", exact: true }).click();
+	}
+});
+
 for (const [device, viewport] of Object.entries({ desktop: { width: 1280, height: 800 }, mobile: { width: 375, height: 812 } })) {
 	test(`${device}: 담당자를 적고 메모를 덧붙이면 다른 화면에서도 보이고, 끊긴 저장은 다시 읽어 확인한다`, async ({ page, request }) => {
 		await page.setViewportSize(viewport);
