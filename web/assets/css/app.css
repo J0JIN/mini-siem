@@ -893,16 +893,17 @@ th {
 }
 
 /* 이름표는 작게, 입력란은 본문 크기로 둔다. */
-:is(#search-form, #saved-form) label {
+:is(#search-form, #saved-form, #alerts-form) label {
 	gap: 2px;
 	font-size: 0.75rem;
 }
 
-:is(#search-form, #saved-form) :is(textarea, select, input) {
+:is(#search-form, #saved-form, #alerts-form) :is(textarea, select, input) {
 	font-size: 0.8125rem;
 }
 
-#search-form {
+#search-form,
+#alerts-form {
 	padding: 8px 12px 12px;
 	border: 1px solid var(--border);
 	border-radius: var(--radius);
@@ -1057,9 +1058,11 @@ th {
 	white-space: nowrap;
 }
 
+/* 다시 읽는 동안 남겨 둔 앞의 값은 흐리게 한다. #alert-body는 같은 Alert를 다시 읽을 때만 inert다. */
 #search-results[aria-busy],
 #alerts-results[aria-busy],
-#rules-list[aria-busy] {
+#rules-list[aria-busy],
+#alert-body[inert] {
 	opacity: 0.5;
 }
 
@@ -1311,6 +1314,41 @@ dialog::backdrop {
 	margin-top: 0.5rem;
 }
 
+/* 넓은 화면에서 제목과 상태 사이가 지나치게 벌어지지 않게 한다. */
+#alerts-results {
+	max-width: 1280px;
+}
+
+#alerts-list {
+	border-radius: var(--radius);
+}
+
+#alerts-list li:hover {
+	background: var(--hover);
+}
+
+#alerts-list .recent-time,
+.drawer .mono,
+.evidence a,
+.evidence-message,
+#alert-notes small {
+	font-family: var(--mono);
+	font-size: 0.96em;
+}
+
+@media (min-width: 1101px) {
+	#alerts-list li {
+		grid-template-columns: 9.3rem 4.6rem minmax(0, 1fr) 5.4rem 7rem;
+	}
+}
+
+@media (max-width: 720px) {
+	#alerts-form .filter-rule,
+	#alerts-form .filter-rule select {
+		width: 100%;
+	}
+}
+
 .actions {
 	display: flex;
 	flex-wrap: wrap;
@@ -1537,7 +1575,42 @@ dialog::backdrop {
 	min-width: 0;
 }
 
-.evidence-message {
+/* 상세는 선으로 세 구역이다: 상태 / 사실·검색·근거 / 담당자·메모. 읽는 중에는 가운데가 비어 선도 없다. */
+#alert-body:not(:empty) {
+	margin: 8px 0;
+	padding: 8px 0 12px;
+	border-block: 1px solid var(--border);
+}
+
+#alert-drawer h3 {
+	margin: 12px 0 4px;
+	font-size: 0.8125rem;
+}
+
+#alert-body dl {
+	grid-template-columns: 6rem minmax(0, 1fr);
+}
+
+#alert-drawer small {
+	display: block;
+	font-size: 0.75rem;
+}
+
+/* 구역의 선과 겹치지 않게 마지막 근거의 선을 뺀다. */
+.evidence:last-child > li:last-child {
+	border-bottom: 0;
+}
+
+.evidence-more {
+	margin-top: 4px;
+}
+
+.evidence-more > summary {
+	padding: 5px 0; /* 누르는 자리 28px */
+}
+
+/* 값은 늘 시각과 심각도의 다음 줄에서 시작한다. 길이에 따라 줄이 달라지면 건끼리 세로로 견주기 어렵다. */
+.evidence li > span:not(.severity) {
 	flex-basis: 100%;
 }
 
