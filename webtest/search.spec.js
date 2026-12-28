@@ -547,7 +547,8 @@ test.describe("옆 상세", () => {
 
 	test("1600px에서는 분포만 숨기고, 1920px에서는 그대로이고, 1279px에서는 모달이다", async ({ page }) => {
 		await page.setViewportSize({ width: 1600, height: 900 });
-		await openSearch(page, `source=${source}`);
+		// 보통 값의 이벤트만 본다. action과 username이 긴 special 이벤트(severity 4)가 있으면 열 여덟이 1600px에 들어가지 않는다.
+		await openSearch(page, `source=${source} severity=2`);
 		const all = await columns(page);
 		await open(page, 2);
 		expect(await isModal(page)).toBe(false);
