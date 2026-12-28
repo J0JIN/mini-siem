@@ -244,6 +244,15 @@ test("로그인 창은 앞 화면을 가리고, 오류가 나타나도 아이디
 	await expect(button).toBeInViewport({ ratio: 1 });
 	expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
 
+	// 낮은 창에서도 창이 화면 안에 있고 버튼에 닿는다.
+	await page.setViewportSize({ width: 1280, height: 400 });
+	expect((await dialog(page).boundingBox()).y + (await dialog(page).boundingBox()).height, "창 아래").toBeLessThanOrEqual(400);
+	await button.focus();
+	await expect(button).toBeInViewport({ ratio: 1 });
+	expect(await button.evaluate((el) => { const box = el.getBoundingClientRect(), outer = el.closest("dialog").getBoundingClientRect(); return box.top >= outer.top && box.bottom <= outer.bottom; }), "버튼이 창 안에서 보인다").toBe(true);
+	await page.setViewportSize({ width: 1280, height: 600 });
+	expect(Math.abs((await name.boundingBox()).y - before.y), "돌아온 뒤 아이디 입력란").toBeLessThanOrEqual(1);
+
 	// 확인하는 중: 눌리지 않는 모양이고 focus는 남는다.
 	let release;
 	await page.route("**/api/v1/login", async (route) => { await new Promise((resolve) => { release = resolve; }); await route.continue(); }, { times: 1 });

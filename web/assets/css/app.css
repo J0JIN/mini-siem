@@ -2159,6 +2159,7 @@ dialog::backdrop {
 
 #login-title {
 	font-size: 14px;
+	font-weight: 600;
 }
 
 #login-note {
@@ -2195,6 +2196,11 @@ dialog::backdrop {
 
 #login-form button {
 	min-height: 32px;
+}
+
+/* 낮은 창에서는 창 안에서 스크롤한다. focus가 온 것의 테두리가 창의 가장자리에 잘리지 않게 한다. */
+#login-form :is(input, button) {
+	scroll-margin: 8px;
 }
 
 /* 확인하는 중. 눌러도 아무 일도 없다. focus는 남는다. */
