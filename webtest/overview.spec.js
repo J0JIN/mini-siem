@@ -63,9 +63,11 @@ async function nextRefresh(page) {
 }
 
 // 위에 줄이 늘어도 제자리에 있다. 페이지가 짧아 더 내릴 수 없으면 맞출 수 없다.
+// 스크롤이 0인데 줄이 위로 움직인 것도 맞출 수 없다. 더 올릴 곳이 없다.
 async function expectSamePlace(page, locator, y) {
-	const bottom = await page.evaluate(() => scrollY + innerHeight >= document.documentElement.scrollHeight - 1);
-	if (!bottom) expect(Math.abs((await locator.boundingBox()).y - y)).toBeLessThan(2);
+	const { top, bottom } = await page.evaluate(() => ({ top: scrollY === 0, bottom: scrollY + innerHeight >= document.documentElement.scrollHeight - 1 }));
+	const now = (await locator.boundingBox()).y;
+	if (!bottom && !(top && now < y)) expect(Math.abs(now - y), `y가 ${y}에서 ${now}로 움직였다`).toBeLessThan(2);
 }
 
 async function expectNoSideScroll(page) {
@@ -83,6 +85,7 @@ async function enoughForTop(request) {
 for (const [name, viewport] of [
 	["desktop", { width: 1280, height: 800 }],
 	["mobile", { width: 375, height: 812 }],
+	["wide", { width: 1920, height: 1080 }],
 ]) {
 	const ip = "2001:db8:" + randomUUID().slice(0, 4).replace(/^0*(?=.)/, "") + "::1"; // 실행마다 다르다.
 	test.describe(name, () => {
@@ -130,6 +133,17 @@ for (const [name, viewport] of [
 			await expectSamePlace(page, heading, place.y);
 			await expect(page.locator("#app-root img")).toHaveCount(0);
 			await expectNoSideScroll(page);
+			if (name === "desktop") {
+				// 수치의 심각도 이름은 목록의 심각도와 같은 색이고, 옅은 이름의 밑줄도 본문 글자색을 기준으로 한다.
+				const style = (selector, property) => page.locator(selector).first().evaluate((el, property) => getComputedStyle(el)[property], property);
+				expect(await style("#overview-alerts .figures .severity-4", "color")).toBe(await style(".recent-alerts .severity-4", "color"));
+				expect(await style("#overview-alerts .figures .severity-4", "color")).not.toBe(await style("#overview-alerts .figures .severity-1", "color"));
+				expect(await style("#overview-alerts .figures a > span", "textDecorationColor")).toBe(await style(".recent-alerts a", "textDecorationColor"));
+			}
+			// 1600px 이상이면 Alert와 이벤트가 나란히 놓인다. 큰 수치는 열린 Alert 하나다.
+			const [left, right] = await Promise.all(["#overview-alerts", "#overview-events"].map((id) => page.locator(id).boundingBox()));
+			expect(right.x >= left.x + left.width).toBe(viewport.width >= 1600);
+			expect(await page.locator(".figures b").evaluateAll((all) => all.filter((b) => getComputedStyle(b).fontSize === "28px").map((b) => b.parentElement.innerText))).toEqual([expect.stringMatching(/^열린 Alert\s/)]);
 
 			// 막대로 읽은 건수의 합이 전체와 같다.
 			const bars = page.getByRole("slider");
