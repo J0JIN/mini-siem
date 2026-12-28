@@ -1368,22 +1368,22 @@ dialog::backdrop {
    1280px부터 상세는 모달이 아니고(show()) 결과의 옆 칸에 놓인다. 검색 폼과 결과 줄은 두 칸에 걸친다.
    문서는 전체가 스크롤하고 상세는 머리글 아래에 붙어 안에서만 따로 스크롤한다.
    폭의 조건은 search.js가 본다. 여기에 걸면 폭이 줄 때 상세를 다시 열기 전에 모양이 먼저 바뀌어 안의 스크롤 위치를 잃는다. */
-#app-root:has(> #event-drawer[open]:not(:modal)) {
+#app-root:has(> dialog.side[open]:not(:modal)) {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) 400px;
 	column-gap: 12px;
 	align-content: start;
 }
 
-#app-root:has(> #event-drawer[open]:not(:modal)) > :not(#search-results, #event-drawer) {
+#app-root:has(> dialog.side[open]:not(:modal)) > :not(#search-results, #alerts-results, dialog.side) {
 	grid-column: 1 / -1;
 }
 
-#app-root:has(> #event-drawer[open]:not(:modal)) > * {
+#app-root:has(> dialog.side[open]:not(:modal)) > * {
 	min-width: 0;
 }
 
-#app-root > #event-drawer[open]:not(:modal) {
+#app-root > dialog.side[open]:not(:modal) {
 	grid-column: 2;
 	position: sticky;
 	inset: auto;
@@ -1438,33 +1438,90 @@ dialog::backdrop {
 }
 
 /* 상세에 연 줄. 마우스가 올라와도 이 바탕이 이긴다. */
-#search-table tr.event:has(> td > [aria-current]) {
+#search-table tr.event:has(> td > [aria-current]),
+#alerts-list li:has(> [aria-current]) {
 	background: var(--selected);
 }
 
-#search-table tr:has(> td > [aria-current]) > td:first-child {
+#search-table tr:has(> td > [aria-current]) > td:first-child,
+#alerts-list li:has(> [aria-current]) {
 	box-shadow: inset 3px 0 0 var(--accent);
 }
 
-#event-position {
+/* ---- Alerts: 목록 옆의 상세 ----
+   Search보다 40px 넓다. 담당자 입력란과 버튼이 한 줄에 놓여야 한다. */
+#app-root:has(> #alert-drawer[open]:not(:modal)) {
+	grid-template-columns: minmax(0, 1fr) 440px;
+}
+
+@media (min-width: 1600px) {
+	#app-root:has(> #alert-drawer[open]:not(:modal)) {
+		grid-template-columns: minmax(0, 1fr) 480px;
+	}
+}
+
+/* 옆에 상세가 열린 1600px 미만에서는 목록이 좁다. 721~1100px처럼 제목을 윗줄에 둔다. */
+@media (max-width: 1599px) {
+	#app-root:has(> #alert-drawer[open]:not(:modal)) #alerts-list li {
+		grid-template-columns: 4.6rem 5.4rem minmax(0, 1fr) auto;
+		row-gap: 1px;
+		padding-block: 6px;
+	}
+
+	#app-root:has(> #alert-drawer[open]:not(:modal)) #alerts-list :is(a, .alert-sub) {
+		grid-column: 1 / -1;
+	}
+
+	#app-root:has(> #alert-drawer[open]:not(:modal)) #alerts-list a {
+		order: -1;
+	}
+
+	#app-root:has(> #alert-drawer[open]:not(:modal)) #alerts-list .recent-time {
+		order: 1;
+	}
+
+	#app-root:has(> #alert-drawer[open]:not(:modal)) #alerts-list .number {
+		order: 2;
+	}
+
+	#app-root:has(> #alert-drawer[open]:not(:modal)) #alerts-list .alert-sub {
+		order: 3;
+	}
+}
+
+/* 제목이 길면 줄을 바꾸고 위치와 버튼은 다음 줄로 내려간다. */
+#alert-drawer header {
+	flex-wrap: wrap;
+	row-gap: 0.25rem;
+}
+
+#alert-drawer h2 {
+	flex: 1 1 8rem;
+}
+
+#alert-position:empty {
+	display: none;
+}
+
+:is(#event-position, #alert-position) {
 	color: var(--muted);
 	font: 12px var(--mono);
 	white-space: nowrap;
 }
 
-#event-prev {
+:is(#event-prev, #alert-prev) {
 	margin-left: auto;
 }
 
-#event-next {
+:is(#event-next, #alert-next) {
 	margin-left: calc(4px - 0.75rem);
 }
 
-:is(#event-prev, #event-next) {
+:is(#event-prev, #event-next, #alert-prev, #alert-next) {
 	padding: 3px 5px;
 }
 
-:is(#event-prev, #event-next)::before {
+:is(#event-prev, #event-next, #alert-prev, #alert-next)::before {
 	content: "";
 	display: block;
 	width: 16px;
@@ -1474,11 +1531,11 @@ dialog::backdrop {
 	mask: var(--i) center / contain no-repeat;
 }
 
-#event-prev {
+:is(#event-prev, #alert-prev) {
 	--i: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'><path d='m4 10 4-4 4 4'/></svg>");
 }
 
-#event-next {
+:is(#event-next, #alert-next) {
 	--i: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'><path d='m4 6 4 4 4-4'/></svg>");
 }
 
@@ -1519,7 +1576,7 @@ dialog::backdrop {
 }
 
 #alert-assignee {
-	flex: 1 1 12rem;
+	flex: 1 1 8rem;
 	min-width: 0;
 }
 
@@ -1806,7 +1863,8 @@ button.danger {
 
 /* 위의 배경색을 덮도록 뒤에 둔다. */
 @media (forced-colors: active) {
-	#search-table tr:has(> td > [aria-current]) {
+	#search-table tr:has(> td > [aria-current]),
+	#alerts-list li:has(> [aria-current]) {
 		outline: 2px solid Highlight;
 		outline-offset: -2px;
 	}
@@ -1820,12 +1878,12 @@ button.danger {
 	.alert-status::before,
 	.alert-draft::before,
 	.severity::before,
-	:is(#event-prev, #event-next)::before {
+	:is(#event-prev, #event-next, #alert-prev, #alert-next)::before {
 		forced-color-adjust: none;
 		background: CanvasText;
 	}
 
-	:is(#event-prev, #event-next):disabled::before {
+	:is(#event-prev, #event-next, #alert-prev, #alert-next):disabled::before {
 		background: GrayText;
 	}
 
