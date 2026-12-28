@@ -1604,10 +1604,11 @@ dialog::backdrop {
 }
 
 .evidence-more > summary {
-	padding: 3px 0;
+	padding: 5px 0; /* 누르는 자리 28px */
 }
 
-.evidence-message {
+/* 값은 늘 시각과 심각도의 다음 줄에서 시작한다. 길이에 따라 줄이 달라지면 건끼리 세로로 견주기 어렵다. */
+.evidence li > span:not(.severity) {
 	flex-basis: 100%;
 }
 

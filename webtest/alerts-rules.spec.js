@@ -258,7 +258,8 @@ test("다른 곳에서 고친 규칙과 먼저 바뀐 Alert를 덮지 않는다"
 test("목록은 폭에 따라 줄을 나누고, 상세는 사실과 근거가 먼저이며 근거는 5건만 바로 보인다", async ({ page, request }) => {
 	// 보통 값과 긴 값을 따로 본다. 긴 값은 줄바꿈해 끝까지 보여야 하고, 보통 값은 한 줄에 놓여야 한다.
 	const long = "long-" + "가나다라-".repeat(16);
-	await send(request, 6, { username: "kim" });
+	const V6 = "2001:db8:85a3:8d3:1319:8a2e:370:7348";
+	await send(request, 6, (i) => ({ username: "kim", host: "bastion-03", src_ip: i % 2 ? "192.0.2.7" : V6 }));
 	await send(request, 5, { username: long });
 	const id = await create(request, { name: "e2e " + source.slice(4, 12) });
 	await request.post(`/api/v1/rules/${id}/run`);
@@ -305,6 +306,14 @@ test("목록은 폭에 따라 줄을 나누고, 상세는 사실과 근거가 �
 		// 근거 6건: 5건이 보이고 하나는 접혀 있다.
 		await expect(drawer(page).locator(".evidence li").filter({ visible: true })).toHaveCount(5);
 		await expect(drawer(page)).toContainText("최근 6건입니다.");
+		// 근거의 값은 주소가 짧든 길든 시각의 다음 줄, 같은 x에서 시작한다.
+		const starts = await drawer(page).locator("#alert-body > div > .evidence > li").evaluateAll((items) => items.map((li) => {
+			const facts = li.querySelector("span:not(.severity)").getBoundingClientRect(), time = li.querySelector("a").getBoundingClientRect();
+			return [Math.round(facts.left - li.getBoundingClientRect().left), facts.top >= time.bottom - 1, /2001:db8/.test(li.textContent)];
+		}));
+		expect(starts.map(([x, below]) => [x, below])).toEqual(starts.map(() => [0, true]));
+		expect(new Set(starts.map(([, , v6]) => v6)).size, "IPv4와 IPv6가 모두 있다").toBe(2);
+		expect((await box(drawer(page).locator(".evidence-more > summary"))).height, "누르는 자리").toBeGreaterThanOrEqual(28);
 		const more = drawer(page).locator(".evidence-more > summary");
 		await expect(more).toHaveText("나머지 1건 보기");
 		await more.click();
@@ -323,6 +332,55 @@ test("목록은 폭에 따라 줄을 나누고, 상세는 사실과 근거가 �
 		await expectNoSideScroll(page);
 		await drawer(page).getByRole("button", { name: "닫기", exact: true }).click();
 	}
+});
+
+test("같은 Alert를 다시 읽어도 보던 메모 입력란이 화면 밖으로 나가지 않는다", async ({ page, request }) => {
+	// 본문이 담당자와 메모의 위에 있다. 다시 읽을 때 본문을 먼저 비우면 상세가 짧아져 맨 위로 튄다.
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await send(request, 6, { username: "kim" });
+	const id = await create(request, { name: "e2e " + source.slice(4, 12) });
+	await request.post(`/api/v1/rules/${id}/run`);
+	const { items: [alert] } = await (await request.get("/api/v1/alerts?rule_id=" + id)).json();
+	await page.goto(`/#/alerts?rule_id=${id}&id=${alert.id}`);
+	const note = drawer(page).getByLabel("새 메모");
+	const scrolled = () => drawer(page).evaluate((el) => el.scrollTop);
+	const box = (locator) => locator.boundingBox();
+	await expect(drawer(page).locator(".evidence li")).toHaveCount(6);
+
+	// 저장 결과를 몰라 다시 읽는다. 메모가 있는지 확인하라는 안내이므로 메모가 보여야 한다.
+	await page.route("**/notes", async (route) => { await route.fetch(); await route.abort(); }, { times: 1 });
+	await note.fill("끊긴 메모");
+	await drawer(page).getByRole("button", { name: "메모 저장" }).click();
+	const again = drawer(page).locator("#alert-note-error").getByRole("button", { name: "Alert 다시 읽기" });
+	await again.scrollIntoViewIfNeeded();
+	expect(await scrolled()).toBeGreaterThan(0);
+	await again.click();
+	await expect(drawer(page).locator("#alert-notes li")).toHaveCount(1);
+	await expect(page.locator("#alert-related a")).toBeVisible(); // 본문을 다 그린 뒤
+	expect(await scrolled()).toBeGreaterThan(0);
+	await expect(note).toBeInViewport({ ratio: 1 });
+	await expect(drawer(page).locator("#alert-notes li")).toBeInViewport();
+	await expect(note).toHaveValue("끊긴 메모");
+
+	// 메모를 입력하는 중에 상태 변경이 409로 끝난다. 입력란이 focus를 가진 채 그 자리에 있다.
+	await request.patch(`/api/v1/alerts/${alert.id}/status`, { data: { status: "closed" } });
+	let release;
+	await page.route("**/status", async (route) => { await new Promise((resolve) => { release = resolve; }); await route.continue(); }, { times: 1 });
+	await drawer(page).getByRole("button", { name: "닫힘으로 변경" }).click();
+	await note.click();
+	await page.keyboard.type(" 그리고 쓰는 중");
+	await note.evaluate((el) => el.scrollIntoView({ block: "center" }));
+	const before = await box(note);
+	expect(await scrolled()).toBeGreaterThan(0);
+	await expect.poll(() => typeof release).toBe("function");
+	release();
+	await expect(page.locator("#alert-notice")).toContainText("다른 곳에서 먼저 바뀌어");
+	await expect(page.locator("#alert-state b")).toHaveText("닫힘");
+	await expect(page.locator("#alert-related a")).toBeVisible();
+	await expect(note).toBeFocused();
+	await expect(note).toHaveValue("끊긴 메모 그리고 쓰는 중");
+	expect(Math.abs((await box(note)).y - before.y), "메모 입력란의 자리").toBeLessThanOrEqual(1);
+	await note.fill("");
 });
 
 for (const [device, viewport] of Object.entries({ desktop: { width: 1280, height: 800 }, mobile: { width: 375, height: 812 } })) {

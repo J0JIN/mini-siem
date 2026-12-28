@@ -321,10 +321,22 @@
 		if (!$(document.activeElement).is("#alert-assignee, #alert-note")) $el.trigger("focus");
 	}
 
+	// 본문은 담당자와 메모의 위에 있다. 그 높이가 바뀌어도 보던 담당자와 메모가 제자리에 있게 한다.
+	// 맨 위에 있었거나 아직 본문을 보고 있었으면 그대로 둔다.
+	function keepWork(change) {
+		const dialog = $drawer[0], form = $("#alert-assignee-form")[0];
+		const top = function () { return form.getBoundingClientRect().top; };
+		const before = top(), seen = !form.hidden && dialog.scrollTop > 0 && before < dialog.getBoundingClientRect().bottom;
+		change();
+		if (seen && !form.hidden) dialog.scrollTop += top() - before;
+	}
+
 	// 열어 둔 Alert를 다시 읽을 때는 입력하던 담당자와 메모, 그 결과의 안내를 그대로 둔다.
+	// 앞의 본문도 읽는 동안 누를 수 없게만 하고 둔다. 먼저 비우면 상세가 짧아져 스크롤이 맨 위로 튄다.
 	// $failed는 앞의 상태 변경이 실패한 안내다.
 	function openDetail(id, notice, $failed) {
 		const same = id === detailId;
+		const keep = same ? keepWork : function (change) { change(); };
 		if (!same) startWork(id);
 		detailId = id;
 		current = null;
@@ -334,8 +346,11 @@
 		const { signal } = reading = new AbortController();
 		$("#alert-title").text("Alert 상세");
 		if ($failed) $failed.detach(); // empty는 버튼의 동작까지 지운다.
-		$state.empty().append(notice ? $("<p>").addClass("notice").text(notice) : null, $failed, $("<p>").attr("role", "status").text("Alert를 불러오는 중…"));
-		$body.empty();
+		keep(function () {
+			$state.empty().append(notice ? $("<p>").addClass("notice").text(notice) : null, $failed, $("<p>").attr("role", "status").text("Alert를 불러오는 중…"));
+			$body.prop("inert", same);
+			if (!same) $body.empty();
+		});
 		if (!$drawer[0].open) $drawer[0].showModal();
 		// 눌렀던 버튼은 위에서 사라졌다.
 		if (same) focusUnlessTyping($("#alert-close"));
@@ -344,16 +359,21 @@
 			if (signal.aborted) return;
 			$("#alert-title").text(format.clip(alert.title));
 			if ($failed) $failed.detach();
-			drawState(alert, notice);
-			$state.append($failed);
-			drawWork(alert);
-			drawBody(alert);
+			keep(function () {
+				drawState(alert, notice);
+				$state.append($failed);
+				drawWork(alert);
+				drawBody(alert);
+			});
 			if (behind) readWork(id);
 		}, function (error) {
 			if (signal.aborted) return;
-			$state.children("[role=status]").remove();
 			const again = error.status === 400 || error.status === 404 ? null : function () { openDetail(id, notice, $failed); };
-			$state.append(format.errorBox(error, again).attr("role", "alert"));
+			keep(function () {
+				$body.prop("inert", false).empty(); // 읽지 못했으면 앞의 값을 지금 값처럼 두지 않는다.
+				$state.children("[role=status]").remove();
+				$state.append(format.errorBox(error, again).attr("role", "alert"));
+			});
 		});
 	}
 
@@ -520,7 +540,7 @@
 	function drawBody(alert) {
 		const $rule = $("<dd>").append($("<span>").text(alert.rule_name));
 		const $related = $("<div>").attr("id", "alert-related");
-		$body.empty().append(
+		$body.prop("inert", false).empty().append(
 			$("<dl>").append(
 				fact("심각도", format.severity(alert.severity)),
 				[$("<dt>").text("규칙"), $rule],
@@ -579,9 +599,11 @@
 		const { signal } = reading;
 		$related.empty().append($("<p>").addClass("note").text("규칙을 확인하는 중…"));
 		const show = function (rule) {
-			$rule.append(rule ? $("<a>").attr("href", format.link("rules", { id: rule.id })).text("규칙 보기") : $("<small>").text("지워진 규칙"),
-				$("<a>").attr("href", format.link("alerts", { rule_id: alert.rule_id })).text("이 규칙의 Alert"));
-			$related.empty().append(related(alert, rule));
+			keepWork(function () {
+				$rule.append(rule ? $("<a>").attr("href", format.link("rules", { id: rule.id })).text("규칙 보기") : $("<small>").text("지워진 규칙"),
+					$("<a>").attr("href", format.link("alerts", { rule_id: alert.rule_id })).text("이 규칙의 Alert"));
+				$related.empty().append(related(alert, rule));
+			});
 		};
 		api.request("GET", "/rules/" + alert.rule_id, { signal: signal }).then(function (rule) {
 			if (!signal.aborted) show(rule);

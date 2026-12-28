@@ -814,6 +814,87 @@ QUnit.module("alerts.js", function (hooks) {
 		while (network.count()) await network.take().reply(503, {});
 	});
 
+	// 본문이 담당자와 메모의 위에 있다. 다시 읽을 때 본문을 먼저 비우면 그만큼 짧아져 스크롤이 위로 튀고, 보던 입력란이 화면 밖으로 나간다.
+	function low() { // 상세가 스크롤되는 높이로 두고 메모 입력란을 아래 끝에 둔다. 그 아래에 누를 버튼과 오류 상자가 더 있다.
+		$(drawer()).css({ height: "300px", overflow: "auto" });
+		$("#alert-drawer header").css({ position: "sticky", top: 0 }); // app.css처럼 닫기가 늘 보여, 거기로 focus가 가도 스크롤하지 않는다.
+		$("#alert-note")[0].scrollIntoView({ block: "end" });
+		return place();
+	}
+	function place() { return Math.round($("#alert-note")[0].getBoundingClientRect().top - drawer().getBoundingClientRect().top); }
+	function seen(assert, at, when) {
+		assert.true(drawer().scrollTop > 0, when + ": 맨 위로 튀지 않음");
+		assert.true(Math.abs(place() - at) <= 1, when + ": 메모 입력란의 자리 " + at + " → " + place());
+	}
+	const MANY = { events: Array.from({ length: 30 }, function (_, i) { return event("e" + i); }) };
+
+	QUnit.test("저장 결과를 몰라 Alert를 다시 읽어도 메모 입력란이 보던 자리에 있다", async function (assert) {
+		await openDetail({}, MANY);
+		await send("note", "메모").reply(0);
+		$("#alert-body details")[0].open = true; // 다시 읽으면 접혀 본문이 짧아진다.
+		const at = low();
+		button("Alert 다시 읽기").trigger("click");
+		assert.equal($("#alert-body .evidence li").length, 30, "읽는 동안 앞의 본문을 둔다");
+		assert.true($("#alert-body")[0].inert, "앞의 본문은 누를 수 없다");
+		seen(assert, at, "읽는 중");
+		await take("GET /api/v1/alerts/a1").reply(200, detail({ group_key: "src_ip=10.0.0.9" }, MANY));
+		seen(assert, at, "읽은 뒤");
+		await take("GET /api/v1/rules/" + RULE).reply(200, rule());
+		seen(assert, at, "규칙을 읽은 뒤");
+		assert.true($("#alert-body dl").text().includes("src_ip=10.0.0.9"), "새 값으로 바뀐다");
+		assert.false($("#alert-body")[0].inert);
+		assert.false($("#alert-body details")[0].open);
+		assert.equal($("#alert-note").val(), "메모");
+		type("note", "");
+	});
+
+	QUnit.test("메모를 입력하는 중에 상태 변경이 409로 끝나도 입력란이 focus를 가진 채 보던 자리에 있다", async function (assert) {
+		await openDetail({}, MANY);
+		button("조사 중으로 변경").trigger("click");
+		const request = take("PATCH /api/v1/alerts/a1/status");
+		type("note", "쓰는 중").trigger("focus");
+		const at = low();
+		await request.reply(409, { code: "invalid_transition", message: "m", details: {}, request_id: "r" });
+		await takeSummary();
+		assert.equal($("#alert-body .evidence li").length, 30, "읽는 동안 앞의 본문을 둔다");
+		seen(assert, at, "읽는 중");
+		await reread({ status: "closed" });
+		seen(assert, at, "읽은 뒤");
+		assert.equal(document.activeElement.id, "alert-note");
+		assert.equal($("#alert-note").val(), "쓰는 중");
+		assert.equal($("#alert-state b").text(), "닫힘");
+		type("note", "");
+	});
+
+	QUnit.test("같은 Alert를 다시 읽다 실패하면 앞의 본문을 비우고, 다른 Alert로 바꾸면 바로 비운다", async function (assert) {
+		await openDetail({}, MANY);
+		await send("note", "메모").reply(0);
+		button("Alert 다시 읽기").trigger("click");
+		await take("GET /api/v1/alerts/a1").reply(503, DOWN);
+		assert.equal($("#alert-body").children().length, 0, "읽지 못하면 앞의 값을 지금 값처럼 두지 않는다");
+		assert.false($("#alert-body")[0].inert);
+		assert.equal($("#alert-state .error-box").length, 1);
+		assert.equal($("#alert-note").val(), "메모", "입력은 남는다");
+
+		button("다시 시도").trigger("click");
+		await reread();
+		assert.equal($("#alert-body .evidence li").length, 2);
+		button("조사 중으로 변경").trigger("click"); // 다시 읽는 중에 다른 Alert로 간다.
+		await take("PATCH /api/v1/alerts/a1/status").reply(409, { code: "invalid_transition", message: "m", details: {}, request_id: "r" });
+		await takeSummary();
+		assert.equal($("#alert-body .evidence li").length, 2);
+		await visit("#/alerts?id=a2");
+		assert.equal($("#alert-body").children().length, 0, "다른 Alert에 앞 Alert의 본문이 남지 않는다");
+		assert.false($("#alert-body")[0].inert);
+		assert.true(take("GET /api/v1/alerts/a1").aborted);
+		await take("GET /api/v1/alerts/a2").reply(200, detail({ id: "a2" }));
+		await take("GET /api/v1/rules/" + RULE).reply(200, rule());
+		assert.equal($("#alert-body .evidence li").length, 2);
+		await visit("#/alerts?id=a1");
+		await reread();
+		type("note", "");
+	});
+
 	QUnit.test("다른 Alert를 열면 앞의 입력과 안내가 섞이지 않는다", async function (assert) {
 		await openDetail({ assignee: "김하나", notes: [{ body: "앞", created_at: AT }] });
 		type("note", "첫째의 메모");
