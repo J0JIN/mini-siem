@@ -2040,6 +2040,11 @@ dialog::backdrop {
 	flex-basis: 100%;
 }
 
+/* 빈 채로 flex의 간격을 차지하면 글이 생길 때마다 "규칙 삭제"가 옆으로 움직인다. */
+#rule-working:empty {
+	position: absolute;
+}
+
 #rule-check h3 {
 	margin-bottom: 4px;
 	font-size: 13px;

@@ -887,7 +887,6 @@ test("1280px부터 시험은 폼 옆에 남고, 긴 결과를 Tab으로 돌아�
 		await expectNoSideScroll(page);
 	}
 	// 1279px 이하에서는 폼 아래다.
-	await page.goto("/#/rules?id=" + id);
 	await page.setViewportSize({ width: 1279, height: 800 });
 	expect((await box("#rule-check")).top).toBeGreaterThan((await box("#rule-form")).bottom);
 	expect(await page.locator("#rule-check").evaluate((el) => getComputedStyle(el).position)).toBe("static");
