@@ -251,6 +251,30 @@ test("상태 문구가 길어 머리글이 여러 줄이 돼도 고정된 머리
 	expect(moved).toBeGreaterThan(100);
 });
 
+test("표로 focus가 들어올 때 윗변이 고정된 머리글 뒤에 있으면 꺼낸다", async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 500 });
+	await openSearch(page, `source=${source}`);
+	// 첫 줄은 머리글 아래에 보이고 표의 윗변은 머리글 뒤에 있게 한다. 표는 화면보다 길어 브라우저가 스크롤하지 않는다.
+	await page.locator("#search-table .time").first().focus();
+	const edge = () => page.evaluate(() => document.querySelector("#search-table").getBoundingClientRect().top - document.querySelector(".app-header").getBoundingClientRect().bottom);
+	await page.evaluate((over) => scrollBy(0, over + 10), await edge());
+	expect(await edge()).toBeLessThan(0);
+	await page.keyboard.press("Shift+Tab");
+	await expect(page.locator("#search-table")).toBeFocused();
+	expect(await edge()).toBeGreaterThanOrEqual(0);
+});
+
+test("message는 한 줄이라 줄 높이가 같고 문서는 가로로 밀리지 않는다", async ({ page }) => {
+	for (const viewport of [{ width: 1280, height: 800 }, { width: 375, height: 812 }]) {
+		await page.setViewportSize(viewport);
+		await openSearch(page, `source=${source}`);
+		const heights = await rows(page).evaluateAll((all) => all.slice(0, -1).map((row) => Math.round(row.getBoundingClientRect().height)));
+		expect(new Set(heights).size, `줄 높이 ${[...new Set(heights)]}`).toBe(1);
+		expect(heights[0]).toBeLessThan(32);
+		expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+	}
+});
+
 test("키보드만으로 검색, 상세, 히스토그램, 페이지 이동을 한다", async ({ page }) => {
 	const tabTo = async (locator) => {
 		for (let i = 0; i < 200; i++) {

@@ -450,6 +450,7 @@
 		const field = stats && stats.group;
 		const { commands } = format.splitQuery(search.query);
 		const took = " · " + format.count(data.took_ms) + "ms";
+		const shown = $("#search-facets")[0]; // 접거나 편 것은 페이지를 넘겨도 그대로 둔다.
 
 		$results.empty();
 		if (total === 0) {
@@ -477,7 +478,7 @@
 				" 더 보려면 페이지 크기를 늘리거나 조건을 더하세요."));
 		}
 
-		const $facets = $("<details>").attr("id", "search-facets").prop("open", !matchMedia("(max-width: 720px)").matches)
+		const $facets = $("<details>").attr("id", "search-facets").prop("open", shown ? shown.open : !matchMedia("(max-width: 720px)").matches)
 			.append($("<summary>").text("분포"), Object.keys(facets).map(function (name) { return facet(name, facets[name]); }));
 		const $list = $("<div>").addClass("search-list").append(table(data));
 		if (page > 0 || data.next_cursor) $list.append(pager(page, data.next_cursor));
@@ -532,7 +533,10 @@
 			head = ["timestamp (" + format.utcOffset(search.to) + ")", ...prefs.columns].map(function (name) { return $("<th>").text(name); });
 			rows = items.map(eventRow);
 		}
-		return $("<div>").attr({ id: "search-table", role: "region", "aria-label": "검색 결과", tabindex: 0 }).append(
+		// 화면보다 긴 영역은 focus가 와도 브라우저가 스크롤하지 않는다. 윗변이 고정된 머리글 뒤에 있으면 꺼낸다. 마우스로 누른 것은 옮기지 않는다.
+		return $("<div>").attr({ id: "search-table", role: "region", "aria-label": "검색 결과", tabindex: 0 }).on("focus", function () {
+			if (this.matches(":focus-visible") && this.getBoundingClientRect().top < $(".app-header")[0].getBoundingClientRect().bottom) this.scrollIntoView();
+		}).append(
 			$("<table>").append($("<thead>").append($("<tr>").append(head.map(function ($th) { return $th.attr("scope", "col"); }))),
 				$("<tbody>").append(rows)));
 	}

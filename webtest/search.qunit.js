@@ -124,6 +124,17 @@ QUnit.module("search.js", function (hooks) {
 		await previous.reply(200, result([event(1)]));
 	});
 
+	QUnit.test("접거나 편 분포는 페이지를 넘겨도 그대로다", async function (assert) {
+		await (await start("")).reply(200, result([event(1)], { total: 101, next_cursor: "c1" }));
+		const first = $("#search-facets").prop("open");
+		for (const open of [!first, first]) {
+			$("#search-facets").prop("open", open);
+			button(open === first ? "이전" : "다음").trigger("click");
+			await network.take().reply(200, result([event(2)], { total: 101, next_cursor: open === first ? "c1" : null }));
+			assert.equal($("#search-facets").prop("open"), open);
+		}
+	});
+
 	QUnit.test("페이지 크기를 바꾸면 첫 페이지부터 다시 찾고, 열과 함께 기억한다", async function (assert) {
 		await (await start("")).reply(200, result([event(1, { username: "kim" })], { next_cursor: "c1" }));
 		$("#search-size").val("50").trigger("change");
