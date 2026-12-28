@@ -557,6 +557,7 @@ test.describe("옆 상세", () => {
 		await expect(page.locator("#search-wide-note")).toBeVisible();
 		expect((await drawer(page).boundingBox()).width).toBe(440);
 		expect((await rows(page).first().locator(".cell-message").boundingBox()).width).toBeGreaterThanOrEqual(160);
+		expect(await page.locator("#search-table").evaluate((el) => el.scrollWidth <= el.clientWidth), "표가 가로로 넘치지 않는다").toBe(true);
 		await expectNoSideScroll(page);
 
 		await page.setViewportSize({ width: 1920, height: 1080 });
@@ -694,6 +695,19 @@ test.describe("옆 상세", () => {
 		}
 	});
 
+	test("맨 위에 있던 모달 상세를 넓혀도 새로 생긴 안내 줄이 가려지지 않는다", async ({ page }) => {
+		await page.setViewportSize({ width: 1279, height: 400 });
+		await openSearch(page, `source=${source}`);
+		await open(page, 0);
+		expect(await isModal(page)).toBe(true);
+		for (const [width, note] of [[1280, "#search-narrow-note"], [1279, null], [1600, "#search-wide-note"]]) {
+			await page.setViewportSize({ width, height: 400 });
+			await expect.poll(() => isModal(page)).toBe(!note);
+			expect(await drawer(page).evaluate((el) => [el.scrollTop, el.scrollHeight > el.clientHeight])).toEqual([0, true]);
+			if (note) await expect(page.locator(note)).toBeInViewport({ ratio: 1 });
+		}
+	});
+
 	test("읽는 중에 폭이 경계를 넘어도 본문이 채워진다", async ({ page }) => {
 		let release;
 		const held = new Promise((resolve) => { release = resolve; });
@@ -743,7 +757,7 @@ test.describe("옆 상세", () => {
 			await open(page, 0);
 			// 만료를 상세가 아닌 요청이 알린다. 상세에는 앞 이벤트의 값이 그대로 있다.
 			await context.clearCookies();
-			await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+			await page.evaluate(() => { MiniSIEM.api.request("GET", "/me").catch(() => {}); });
 			await expect(login).toBeVisible();
 			await expect(drawer(page).locator("pre")).toContainText(`"big": ${BIG}`);
 

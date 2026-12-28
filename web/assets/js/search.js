@@ -264,12 +264,12 @@
 		// 폭에 따라 안내 줄이 생기거나 없어져 같은 scrollTop이 같은 자리가 아니다. 본문의 첫 목록이 있던 자리를 지킨다.
 		const list = $("#event-body > dl")[0];
 		const place = function () { return list ? list.getBoundingClientRect().top - dialog.getBoundingClientRect().top : -dialog.scrollTop; };
-		const active = document.activeElement, top = place();
+		const active = document.activeElement, top = place(), start = dialog.scrollTop === 0;
 		keepPlace(function () { dialog.close(); show(); });
 		// 모달 밖에는 focus가 남을 수 없다. 표에 있던 focus는 닫기로 옮긴다.
 		const to = dialog.contains(active) || wide.matches ? active : $("#event-close")[0];
 		if (to === document.body) document.activeElement.blur(); else to.focus({ preventScroll: true });
-		dialog.scrollTop += place() - top;
+		dialog.scrollTop = start ? 0 : dialog.scrollTop + place() - top; // 맨 위에 있었으면 새로 생긴 안내 줄이 가리지 않게 맨 위에 둔다.
 	}
 
 	// 연 줄의 표시와 상세 머리의 위치, 앞뒤 버튼을 맞춘다.

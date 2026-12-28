@@ -1365,13 +1365,14 @@ dialog::backdrop {
 	}
 }
 
-/* 자리가 모자란 폭에서는 상세가 열린 동안 분포를 숨긴다. 1600px보다 좁으면 표에도 시각, 심각도, message만 남긴다. 닫으면 돌아온다. */
+/* 아래쪽 경계(1280px)는 걸지 않는다. 그보다 좁으면 상세가 모달이라 이 규칙들이 걸리지 않는다.
+   자리가 모자란 폭에서는 상세가 열린 동안 분포를 숨긴다. 1600px보다 좁으면 표에도 시각, 심각도, message만 남긴다. 닫으면 돌아온다. */
 #search-narrow-note,
 #search-wide-note {
 	display: none;
 }
 
-@media (min-width: 1280px) and (max-width: 1919px) {
+@media (max-width: 1919px) {
 	#app-root:has(> #event-drawer[open]:not(:modal)) .search-columns-layout {
 		grid-template-columns: minmax(0, 1fr);
 	}
@@ -1387,7 +1388,7 @@ dialog::backdrop {
 	}
 }
 
-@media (min-width: 1280px) and (max-width: 1599px) {
+@media (max-width: 1599px) {
 	#app-root:has(> #event-drawer[open]:not(:modal)) #search-table table:has(tr.event) :is(th, td):not(:first-child, .col-severity, .col-message, .cell-severity, .cell-message) {
 		display: none;
 	}
