@@ -124,14 +124,44 @@ QUnit.module("search.js", function (hooks) {
 		await previous.reply(200, result([event(1)]));
 	});
 
-	QUnit.test("접거나 편 분포는 페이지를 넘겨도 그대로다", async function (assert) {
+	QUnit.test("사용자가 접거나 편 분포는 페이지를 넘기거나 0건을 거쳐도 그대로이고, 화면에 다시 들어오면 잊는다", async function (assert) {
 		await (await start("")).reply(200, result([event(1)], { total: 101, next_cursor: "c1" }));
 		const first = $("#search-facets").prop("open");
+		// 스크립트로 바꾼 것은 기억하지 않는다.
+		$("#search-facets").prop("open", !first);
+		button("다음").trigger("click");
+		await network.take().reply(200, result([event(2)], { total: 101 }));
+		assert.equal($("#search-facets").prop("open"), first);
+
 		for (const open of [!first, first]) {
-			$("#search-facets").prop("open", open);
-			button(open === first ? "이전" : "다음").trigger("click");
-			await network.take().reply(200, result([event(2)], { total: 101, next_cursor: open === first ? "c1" : null }));
+			$("#search-facets > summary").trigger("click");
+			assert.equal($("#search-facets").prop("open"), open, "누르면 바뀐다");
+			await (await start("x" + open)).reply(200, result([]));
+			assert.equal($("#search-facets").length, 0, "0건");
+			await (await start("y" + open)).reply(200, result([event(3)]));
 			assert.equal($("#search-facets").prop("open"), open);
+		}
+
+		$("#search-facets > summary").trigger("click");
+		await visit("#/blank");
+		await (await start("")).reply(200, result([event(1)]));
+		assert.equal($("#search-facets").prop("open"), first);
+	});
+
+	QUnit.test("표에 키보드로 들어오면 머리글 뒤의 윗변을 꺼내고, 다른 창에서 돌아온 focus에는 움직이지 않는다", async function (assert) {
+		await (await start("")).reply(200, result([event(1)]));
+		const $header = $("<div>").addClass("app-header").css({ position: "fixed", top: 0, height: "1000000px" }).appendTo("body"); // 표의 윗변보다 아래까지 덮는다.
+		const table = $("#search-table")[0];
+		let moved = 0;
+		table.scrollIntoView = function () { moved++; };
+		try {
+			$("#search-q").trigger("focus");
+			table.focus();
+			assert.equal(moved, 1, "문서 안에서 옮겨 온 focus");
+			table.dispatchEvent(new FocusEvent("focus"));
+			assert.equal(moved, 1, "relatedTarget이 없는 focus");
+		} finally {
+			$header.remove();
 		}
 	});
 

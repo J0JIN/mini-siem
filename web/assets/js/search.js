@@ -116,6 +116,7 @@
 	let listing;     // 저장된 검색의 목록을 읽는 요청의 AbortController
 	let doomed;      // 삭제할지 묻고 있는 저장된 검색
 	let refocus;     // 다시 그리면서 사라질 요소에 focus가 있었다.
+	let facetsOpen;  // 사용자가 분포를 접거나 편 것. 누르기 전에는 null이고 폭에 따라 정한다.
 
 	function loadPrefs() {
 		let saved = null;
@@ -146,8 +147,10 @@
 		$savedError = $("#saved-error");
 		$savedDialog = $("#saved-delete-dialog");
 		prefs = loadPrefs();
-		search = current = exporting = null;
+		search = current = exporting = facetsOpen = null;
 		refocus = false;
+		// click은 open이 바뀌기 전에 온다.
+		$results.on("click", "#search-facets > summary", function () { facetsOpen = !this.parentNode.open; });
 
 		$("#search-form").on("submit", function (event) { event.preventDefault(); submit(); });
 		$("#search-q").on("keydown", function (event) {
@@ -450,7 +453,6 @@
 		const field = stats && stats.group;
 		const { commands } = format.splitQuery(search.query);
 		const took = " · " + format.count(data.took_ms) + "ms";
-		const shown = $("#search-facets")[0]; // 접거나 편 것은 페이지를 넘겨도 그대로 둔다.
 
 		$results.empty();
 		if (total === 0) {
@@ -478,7 +480,7 @@
 				" 더 보려면 페이지 크기를 늘리거나 조건을 더하세요."));
 		}
 
-		const $facets = $("<details>").attr("id", "search-facets").prop("open", shown ? shown.open : !matchMedia("(max-width: 720px)").matches)
+		const $facets = $("<details>").attr("id", "search-facets").prop("open", facetsOpen ?? !matchMedia("(max-width: 720px)").matches)
 			.append($("<summary>").text("분포"), Object.keys(facets).map(function (name) { return facet(name, facets[name]); }));
 		const $list = $("<div>").addClass("search-list").append(table(data));
 		if (page > 0 || data.next_cursor) $list.append(pager(page, data.next_cursor));
@@ -534,8 +536,9 @@
 			rows = items.map(eventRow);
 		}
 		// 화면보다 긴 영역은 focus가 와도 브라우저가 스크롤하지 않는다. 윗변이 고정된 머리글 뒤에 있으면 꺼낸다. 마우스로 누른 것은 옮기지 않는다.
-		return $("<div>").attr({ id: "search-table", role: "region", "aria-label": "검색 결과", tabindex: 0 }).on("focus", function () {
-			if (this.matches(":focus-visible") && this.getBoundingClientRect().top < $(".app-header")[0].getBoundingClientRect().bottom) this.scrollIntoView();
+		// 다른 창에 다녀와 focus가 다시 온 것(relatedTarget 없음)도 옮기지 않는다. 읽던 자리를 잃는다.
+		return $("<div>").attr({ id: "search-table", role: "region", "aria-label": "검색 결과", tabindex: 0 }).on("focus", function (event) {
+			if (event.relatedTarget && this.matches(":focus-visible") && this.getBoundingClientRect().top < $(".app-header")[0].getBoundingClientRect().bottom) this.scrollIntoView();
 		}).append(
 			$("<table>").append($("<thead>").append($("<tr>").append(head.map(function ($th) { return $th.attr("scope", "col"); }))),
 				$("<tbody>").append(rows)));

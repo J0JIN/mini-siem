@@ -559,6 +559,18 @@ th {
 	background: var(--text);
 }
 
+/* 0건인 칸은 막대가 없다. 칸의 아래에 선을 그어 고른 자리를 알린다. 칸의 크기는 그대로다. */
+.histogram-bars > .selected {
+	position: relative;
+}
+
+.histogram-bars > .selected::after {
+	content: "";
+	position: absolute;
+	inset: auto 1px 0 0;
+	border-bottom: 2px solid var(--text);
+}
+
 /* ---- Overview ---- */
 
 .overview-bar {
@@ -716,6 +728,7 @@ th {
 /* 패널 안의 막대는 테두리와 면을 뺀다. */
 #overview-events .histogram {
 	margin: 0;
+	border-radius: 0;
 	padding: 8px 12px;
 	border: 0;
 	border-top: 1px solid var(--border);
@@ -927,6 +940,7 @@ th {
 }
 
 :is(#search-help, #search-saved, #search-columns)[open] {
+	margin: 8px 0;
 	padding: 0 12px 8px;
 	border: 1px solid var(--border);
 	border-radius: var(--radius);
@@ -1028,6 +1042,7 @@ th {
 #search-columns[open] {
 	order: 1;
 	flex-basis: 100%;
+	margin: 4px 0 0; /* 줄 사이의 4px과 합쳐 위가 8px, 아래는 결과 줄의 8px이다. */
 }
 
 #search-columns div {
@@ -1136,11 +1151,19 @@ th {
 	text-overflow: ellipsis;
 }
 
-/* IP는 자르지 않는다. IPv6는 그 칸 안에서 줄바꿈해 그 줄만 두 줄이 된다. */
+/* IP는 자르지 않는다. */
 #search-table td:is(.cell-src_ip, .cell-dst_ip) {
-	max-width: 10rem;
-	white-space: normal;
-	overflow-wrap: break-word;
+	max-width: none;
+}
+
+/* 기본 열이 표 안의 스크롤 없이 들어오는 폭부터, IPv6는 그 칸 안에서 줄바꿈해 그 줄만 두 줄이 된다.
+   더 좁으면 줄바꿈해도 표를 가로로 움직여야 하므로(잰 경계는 1240px쯤) 한 줄로 둔다. */
+@media (min-width: 1280px) {
+	#search-table td:is(.cell-src_ip, .cell-dst_ip) {
+		max-width: 10rem;
+		white-space: normal;
+		overflow-wrap: break-word;
+	}
 }
 
 /* message는 남는 폭을 모두 쓰고 한 줄로 자른다. 전체는 상세에서 본다. */
@@ -1578,6 +1601,10 @@ button.danger {
 
 	.histogram-bars > .selected > div {
 		background: Highlight;
+	}
+
+	.histogram-bars > .selected::after {
+		border-color: Highlight;
 	}
 
 	/* 배경은 지워지므로 빈 자리는 아래 선으로 남긴다. */
