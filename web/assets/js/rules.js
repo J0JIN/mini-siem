@@ -44,10 +44,12 @@
 			<div id="rule-body">
 				<div id="rule-state"></div>
 				<form id="rule-form" novalidate><fieldset>
-					<div class="rule-fields">
+					<fieldset class="rule-group"><legend>기본</legend>
 						${field("name", '<input type="text" autocomplete="off">', "200바이트까지")}
 						${field("severity", '<select ><option value="5">5 치명</option><option value="4">4 높음</option><option value="3">3 보통</option><option value="2">2 낮음</option><option value="1">1 정보</option></select>', "만들 Alert의 심각도")}
 						${field("description", '<textarea rows="2"></textarea>', "Alert의 설명이 됩니다. 비워도 됩니다.", true)}
+					</fieldset>
+					<fieldset class="rule-group"><legend>탐지 조건</legend>
 						${field("query", '<textarea rows="2" spellcheck="false" autocapitalize="off" class="code"></textarea>',
 							"조건을 하나 이상 씁니다. <code>|</code> 뒤의 명령은 쓸 수 없습니다. 예: <code>category=authentication action=failure</code>", true)}
 						${field("group_by", '<input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" list="rule-groups">',
@@ -56,9 +58,11 @@
 							"비우면 그룹의 이벤트 수를, 쓰면 이 필드의 서로 다른 값의 수를 임계치와 비교합니다. 그룹 필드와 달라야 합니다.")}
 						${field("threshold", '<input type="number" min="1">', "그룹의 이벤트나 서로 다른 값이 이 수 이상이면 탐지합니다.")}
 						${field("window_seconds", '<input type="number" min="1">', "")}
+					</fieldset>
+					<fieldset class="rule-group"><legend>실행</legend>
 						${field("schedule_seconds", '<input type="number" min="1">', "")}
 						${field("cooldown_seconds", '<input type="number" min="1">', "")}
-					</div>
+					</fieldset>
 					<datalist id="rule-groups">${["src_ip", "dst_ip", "username", "host", "process_name", "source_type", "source", "category",
 						"action", "event_code", "severity"].map(function (name) { return `<option value="${name}">`; }).join("")}</datalist>
 					<div id="rule-form-error" role="alert"></div>
@@ -197,7 +201,7 @@
 		if (!editing) return;
 		const name = working.get(editing.id);
 		$("#rule-working").text(name ? name + "입니다. 끝날 때까지 저장, 켜기와 끄기, 실행, 삭제를 할 수 없습니다." : "");
-		$("#rule-form fieldset").prop("disabled", name === SAVING); // 다른 작업 중에는 입력을 계속할 수 있다.
+		$("#rule-form > fieldset").prop("disabled", name === SAVING); // 다른 작업 중에는 입력을 계속할 수 있다.
 		$("#rule-form [type=submit], #rule-delete").prop("disabled", !!name);
 		$("#rule-preview, #rule-run").prop("disabled", !!name || dirty());
 	}

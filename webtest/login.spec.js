@@ -233,10 +233,11 @@ test("로그인 창은 앞 화면을 가리고, 오류가 나타나도 아이디
 	const name = dialog(page).getByLabel("아이디"), button = dialog(page).getByRole("button");
 	const before = await name.boundingBox();
 	await page.route("**/api/v1/login", (route) => route.fulfill({ status: 429, headers: { "Retry-After": "57" }, contentType: "application/json",
-		body: JSON.stringify({ code: "rate_limited", message: "로그인에 여러 번 실패했습니다. 57초 뒤에 다시 시도하세요.", details: null, request_id: "e2e" }) }), { times: 1 });
+		body: JSON.stringify({ code: "too_many_attempts", message: "로그인에 여러 번 실패했습니다. 57초 뒤에 다시 시도하세요.", details: null, request_id: "e2e" }) }), { times: 1 });
 	await dialog(page).getByLabel("비밀번호").fill("wrong");
 	await dialog(page).getByLabel("비밀번호").press("Enter");
 	await expect(page.locator("#login-error")).toContainText("로그인하지 못함");
+	await expect(page.locator("#login-error")).toContainText("로그인에 여러 번 실패했습니다. 57초 뒤에");
 	const after = await name.boundingBox();
 	expect(Math.abs(after.y - before.y)).toBeLessThanOrEqual(1);
 	expect(Math.abs(after.x - before.x)).toBeLessThanOrEqual(1);
@@ -252,7 +253,7 @@ test("로그인 창은 앞 화면을 가리고, 오류가 나타나도 아이디
 	await expect(button).toHaveText("확인하는 중…");
 	await expect(button).toHaveAttribute("aria-disabled", "true");
 	await expect(button).toBeFocused();
-	expect(await button.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe("rgba(0, 0, 0, 0)");
+	await expect(button).toHaveCSS("background-color", "rgba(0, 0, 0, 0)"); // 배경이 80ms 동안 바뀐다.
 	expect(Math.abs((await name.boundingBox()).y - before.y)).toBeLessThanOrEqual(1);
 	await expect.poll(() => typeof release).toBe("function");
 	release();
