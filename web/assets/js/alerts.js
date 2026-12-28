@@ -136,7 +136,8 @@
 		$body = $("#alert-body");
 		filter = detailId = current = from = null;
 		asked = false;
-		side = format.side($drawer[0], { list: $list, near: "#alert-drawer, #alerts-list", close: dismiss, closer: $("#alert-close")[0], keep: keepRow, anchor: $.noop });
+		side = format.side($drawer[0], { list: $list, near: "#alert-drawer, #alerts-list", close: dismiss, closer: $("#alert-close")[0], keep: keepRow,
+			anchor: function () { return $("#alert-assignee-form:not([hidden])")[0]; } }); // 폭에 따라 본문의 줄 수가 달라져도 쓰던 담당자와 메모가 제자리에 있다.
 		rulesRead = false;
 		leaving = new AbortController();
 
@@ -162,7 +163,7 @@
 		head.observe(header);
 		$("#alert-close").on("click", leaveDetail);
 		// 줄과 ∧∨는 주소를 바꾸고 상세는 주소를 따른다. 뒤로 가기가 앞에 보던 Alert로 돌아간다.
-		$list.on("click", "a", function (event) { if (event.detail) from = { el: this, id: this.closest("li").dataset.id }; }); // 키보드로 누르면 detail이 0이다.
+		$list.on("click", "a", function (event) { from = event.detail ? { el: this, id: this.closest("li").dataset.id } : null; }); // 키보드로 누르면 detail이 0이다.
 		$("#alert-prev, #alert-next").on("click", function () {
 			const $rows = $list.children(), to = $rows[$rows.index(rowOf(detailId)) + (this.id === "alert-prev" ? -1 : 1)];
 			from = { el: this, id: to.dataset.id };
@@ -190,8 +191,10 @@
 	// 로그인을 받는 동안에는 주소를 바꿔도 화면이 따르지 않는다. 바로 닫고, 로그인한 뒤에 다시 열리지 않게 주소에서 id를 뺀다.
 	function dismiss() {
 		if (!document.querySelector("dialog:modal:not(#alert-drawer)")) return leaveDetail();
+		// 그사이 뒤로 가기로 다른 주소에 가 있으면 그 주소는 건드리지 않는다.
+		const here = location.hash.startsWith("#/alerts?") && (new URLSearchParams(location.hash.slice(9)).get("id") || "").toLowerCase() === detailId;
 		closeDetail();
-		history.replaceState(null, "", format.link("alerts", filter.key));
+		if (here) history.replaceState(null, "", format.link("alerts", filter.key));
 	}
 
 	function clearInvalid() { $(".alerts-custom input").removeAttr("aria-invalid aria-describedby"); }
@@ -387,7 +390,8 @@
 		keepRow(function () { if ($drawer[0].open) $drawer[0].close(); }, id);
 		point();
 		// 보던 Alert의 줄로 돌아간다. ∧∨로 옮겼으면 처음 누른 줄이 아니다. 주소로 바로 열었으면 돌아갈 줄이 없다.
-		if (near || id && document.activeElement === document.body) (rowOf(id).find("a")[0] || $status[0]).focus();
+		// 목록을 다시 읽는 중이면 줄을 누를 수 없다(inert). 상태 글로 보낸다.
+		if (near || id && document.activeElement === document.body) (!$results.prop("inert") && rowOf(id).find("a")[0] || $status[0]).focus();
 	}
 
 	// 옆 상세가 열리거나 닫히면 목록의 폭이 바뀌어 한 줄이던 줄이 두 줄이 되고 아래 줄이 움직인다.
@@ -403,14 +407,16 @@
 		const $rows = $list.children(), at = $rows.index(rowOf(detailId));
 		$list.find("[aria-current]").removeAttr("aria-current");
 		$rows.eq(at).find("a").attr("aria-current", at < 0 ? null : "true");
-		$("#alert-position").text(at < 0 ? "" : (at + 1) + " / " + $rows.length);
+		const where = at < 0 ? "" : (at + 1) + " / " + $rows.length;
+		if ($("#alert-position").text() !== where) $("#alert-position").text(where); // 같은 값을 다시 넣으면 다시 읽는 낭독기가 있다.
 		$("#alert-prev").prop({ hidden: at < 0, disabled: at <= 0 });
 		$("#alert-next").prop({ hidden: at < 0, disabled: at < 0 || at === $rows.length - 1 });
 	}
 
-	// 기다리는 동안 입력을 시작했으면 focus를 가져오지 않는다.
+	// 기다리는 동안 입력을 시작했거나 상세 밖(필터, 목록, 메뉴)으로 갔으면 focus를 가져오지 않는다. 옆 상세에서는 밖을 쓸 수 있다.
 	function focusUnlessTyping($el) {
-		if (!$(document.activeElement).is("#alert-assignee, #alert-note")) $el.trigger("focus");
+		const active = document.activeElement;
+		if (active === document.body || $drawer[0].contains(active) && !$(active).is("#alert-assignee, #alert-note")) $el.trigger("focus");
 	}
 
 	// 본문은 담당자와 메모의 위에 있다. 그 높이가 바뀌어도 보던 담당자와 메모가 제자리에 있게 한다.

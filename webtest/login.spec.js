@@ -173,8 +173,15 @@ test("로그인 창이 떠 있는 동안 폭이 1280px을 넘나들면 옆 상�
 	// 로그인 창이 떠 있을 때 폭이 줄면 모달로 다시 열지 않고 닫는다. 주소에서도 빠진다.
 	await expire();
 	const entries = await page.evaluate(() => history.length);
+	// 상세가 한 번이라도 다시 열리면 적는다. 닫히기 전에 로그인 창 위에 놓이는 순간도 없어야 한다.
+	await drawer.evaluate((el) => {
+		window.reopened = [];
+		for (const name of ["show", "showModal"]) el[name] = function () { window.reopened.push(name); return HTMLDialogElement.prototype[name].call(this); };
+	});
+	const reopened = () => page.evaluate(() => window.reopened);
 	await page.setViewportSize({ width: 1100, height: 800 });
-	expect(await drawer.evaluate((el) => el.open)).toBe(false);
+	await expect.poll(() => drawer.evaluate((el) => el.open)).toBe(false); // 폭이 바뀐 것은 브라우저가 조금 뒤에 알린다.
+	expect(await reopened()).toEqual([]);
 	expect(await modals()).toEqual(["login-dialog"]);
 	await expect(page).not.toHaveURL(/id=/);
 	expect(await page.evaluate(() => history.length)).toBe(entries);
@@ -183,12 +190,15 @@ test("로그인 창이 떠 있는 동안 폭이 1280px을 넘나들면 옆 상�
 	await page.evaluate((hash) => { location.hash = hash; }, "#/alerts?id=" + id);
 	await page.evaluate(() => { location.hash = "#/alerts"; });
 	await page.setViewportSize({ width: 1280, height: 800 });
+	await expect.poll(() => page.evaluate(() => matchMedia("(min-width: 1280px)").matches)).toBe(true);
+	await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 100)))); // 폭이 바뀐 것을 화면이 들은 뒤
 	expect(await drawer.evaluate((el) => el.open)).toBe(false);
 	expect(await modals()).toEqual(["login-dialog"]);
 
 	await login(page);
 	await expect(dialog(page)).toBeHidden();
 	await expect(drawer).toBeHidden();
+	expect(await reopened(), "로그인하기 전에도 뒤에도 다시 열지 않았다").toEqual([]);
 	await expect(marks).toHaveText(["저장하지 않은 메모 있음", "저장하지 않은 담당자 입력 있음"]);
 	await page.locator(`#alerts-list li[data-id="${id}"] a`).click();
 	await expect(note).toHaveValue("쓰던 메모");

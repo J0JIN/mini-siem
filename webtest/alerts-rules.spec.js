@@ -476,17 +476,32 @@ test("1280px부터 상세는 목록 옆에 열리고, 앞뒤 버튼과 뒤로 �
 	await expect(page.locator("#alerts-list [aria-current]")).toHaveCount(0);
 
 	// 1600px부터는 480px이고 목록은 한 줄 배치다. 1279px은 모달이다.
+	// 폭이 바뀐 것은 브라우저가 조금 뒤에 알린다. 그래서 바뀐 모습을 기다려 읽는다.
 	await links.nth(0).click();
+	await expect(drawer(page)).toBeVisible();
 	await page.setViewportSize({ width: 1600, height: 900 });
-	expect((await box(drawer(page))).width).toBe(480);
+	await expect.poll(async () => (await box(drawer(page))).width).toBe(480);
 	expect(Math.abs((await box(links.nth(0))).y - (await box(rows.nth(0).locator(".recent-time"))).y), "제목과 시각이 같은 줄").toBeLessThan(4);
 	await expectNoSideScroll(page);
-	await page.setViewportSize({ width: 1279, height: 800 });
-	await expect(drawer(page)).toBeVisible();
-	expect(await modal()).toBe(true);
-	await expect(position).toHaveText("1 / 3");
+	// 폭을 넘나들어도 쓰던 메모가 상세 안의 같은 자리에 있다.
+	const note = drawer(page).getByLabel("새 메모");
+	const inside = async () => (await box(note)).y - (await box(drawer(page))).y;
 	await page.setViewportSize({ width: 1280, height: 800 });
-	expect(await modal()).toBe(false);
+	await expect.poll(async () => (await box(drawer(page))).width).toBe(440);
+	await note.fill("쓰던 메모");
+	await drawer(page).evaluate((el) => { el.scrollTop = el.scrollHeight; });
+	const at = await inside();
+	await page.setViewportSize({ width: 1279, height: 800 });
+	await expect.poll(modal).toBe(true);
+	await expect(drawer(page)).toBeVisible();
+	await expect(position).toHaveText("1 / 3");
+	await expect(note).toBeFocused();
+	await expect(note).toBeInViewport({ ratio: 1 });
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await expect.poll(modal).toBe(false);
+	expect(Math.abs(await inside() - at), "메모 입력란의 자리").toBeLessThanOrEqual(2);
+	await expect(note).toHaveValue("쓰던 메모");
+	await note.fill("");
 
 	// 상태를 바꿔 조건에서 벗어난 줄은 조회할 때까지 남는다. 조회하면 상세가 닫힌다. 같은 조건이어도 다시 읽는다.
 	await page.locator("#alerts-status-filter").selectOption("open");
@@ -545,8 +560,19 @@ for (const [name, viewport, stuck] of [["옆 상세", { width: 1280, height: 600
 		expect(stuckAt.height, "3줄까지").toBeLessThanOrEqual(64);
 		await expect(note).toBeInViewport();
 
+		// 붙은 머리 안의 버튼에 focus가 가도 본문이 움직이지 않는다. 메모에서 Shift+Tab으로 돌아 닫기까지 간 것과 같다.
+		const scrolled = await drawer(page).evaluate((el) => el.scrollTop);
+		expect(scrolled).toBeGreaterThan(0);
+		for (const button of ["#alert-close", "#alert-next", "#alert-prev"]) {
+			await page.locator(button).evaluate((el) => el.focus());
+			expect(await drawer(page).evaluate((el) => el.scrollTop), button).toBe(scrolled);
+		}
+		await expect(note).toBeInViewport({ ratio: 1 });
+		await note.focus();
+
 		// 뒤에서부터 Shift+Tab으로 돌아도 focus가 온 요소가 머리와 안내에 가리지 않는다.
 		const hidden = [];
+		let visited = 0;
 		for (let i = 0; i < 40; i++) {
 			await page.keyboard.press("Shift+Tab");
 			const result = await drawer(page).evaluate((dialog) => {
@@ -556,8 +582,10 @@ for (const [name, viewport, stuck] of [["옆 상세", { width: 1280, height: 600
 				return el.getBoundingClientRect().top < bar.bottom - 1 ? el.id || el.textContent : "";
 			});
 			if (result === "out" || result === "head") break;
+			visited++;
 			if (result) hidden.push(result);
 		}
+		expect(visited, "본문의 조작을 돌았다").toBeGreaterThanOrEqual(8);
 		expect(hidden).toEqual([]);
 
 		// 메모까지 내린 채 다시 읽으면 "Alert를 불러오는 중…"이 보이고 제목은 그대로다.
@@ -683,6 +711,7 @@ for (const [device, viewport] of Object.entries({ desktop: { width: 1280, height
 			await page.locator("#alerts-status").click();
 			await expect(drawer(page)).toBeVisible();
 			await page.setViewportSize({ width: 1279, height: 800 }); // 1280px부터는 목록 옆이라 바깥이 없다.
+			await expect.poll(() => drawer(page).evaluate((el) => el.matches(":modal"))).toBe(true); // 폭이 바뀐 것은 조금 뒤에 안다.
 			await page.mouse.click(100, 400); // 바깥을 누르면 닫힌다.
 		}
 		else await drawer(page).getByRole("button", { name: "닫기", exact: true }).click();
