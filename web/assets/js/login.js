@@ -25,6 +25,7 @@
 	// 앞 사용자의 화면과 주소(검색식)를 버린다. 새로 불러오기 전에도 보이지 않게 한다.
 	function leave() {
 		$("body").prop("hidden", true);
+		$(window).off("beforeunload.drafts"); // 앞 사용자의 저장하지 않은 글 때문에 새 사용자가 확인 창을 보지 않게 한다. 글은 새로 읽으면서 버려진다.
 		history.replaceState(null, "", "#/overview");
 		location.reload();
 	}

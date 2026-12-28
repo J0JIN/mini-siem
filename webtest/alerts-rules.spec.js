@@ -334,6 +334,87 @@ test("목록은 폭에 따라 줄을 나누고, 상세는 사실과 근거가 �
 	}
 });
 
+for (const [device, viewport] of Object.entries({ desktop: { width: 1280, height: 800 }, mobile: { width: 375, height: 812 } })) {
+	test(`${device}: 저장하지 않은 메모와 담당자 입력은 줄에 표시되고 Alert를 바꿔도 남으며, 새로고침하기 전에 묻는다`, async ({ page, request }) => {
+		await page.setViewportSize(viewport);
+		await send(request, 5, { username: "kim" });
+		await send(request, 5, { username: "lee" });
+		const id = await create(request, { name: "e2e " + source.slice(4, 12) });
+		await request.post(`/api/v1/rules/${id}/run`);
+		const { items } = await (await request.get("/api/v1/alerts?rule_id=" + id)).json();
+		const kim = items.find((item) => item.group_key.includes("kim"));
+		await request.patch(`/api/v1/alerts/${kim.id}/assignee`, { data: { assignee: "원래 담당" } });
+		const asked = []; // 떠나기 전에 브라우저가 물은 횟수
+		page.on("dialog", (dialog) => { asked.push(dialog.type()); dialog.accept(); });
+		const row = (text) => page.locator("#alerts-list li").filter({ hasText: text });
+		const input = drawer(page).getByLabel("담당자", { exact: true }), note = drawer(page).getByLabel("새 메모");
+		const close = () => drawer(page).getByRole("button", { name: "닫기", exact: true }).click();
+		const NOTE = "저장하지 않은 메모 있음", NAME = "저장하지 않은 담당자 입력 있음";
+
+		await page.goto("/#/alerts?rule_id=" + id);
+		await expect(page.locator("#alerts-list li")).toHaveCount(2);
+		await page.reload();
+		await expect(page.locator("#alerts-list li")).toHaveCount(2);
+		expect(asked, "쓴 글이 없으면 묻지 않는다").toEqual([]);
+
+		// 메모 입력란은 비어 있어도 3줄이고, 상세의 상태에 목록과 같은 표시가 있다.
+		await row("kim").getByRole("link").click();
+		await expect(input).toHaveValue("원래 담당");
+		const lines = await note.evaluate((el) => (el.getBoundingClientRect().height - 8) / parseFloat(getComputedStyle(el).lineHeight));
+		expect(lines).toBeGreaterThan(2.9);
+		expect(lines).toBeLessThan(3.2);
+		expect(await page.locator("#alert-state b").evaluate((el) => [el.className, getComputedStyle(el, "::before").width])).toEqual(["alert-status status-open", "16px"]);
+		expect((await drawer(page).boundingBox()).x).toBeGreaterThanOrEqual(0);
+
+		await note.fill("쓰던 메모");
+		await input.fill("고치던 이름");
+		await close();
+		await expect(row("kim")).toContainText(NOTE);
+		await expect(row("kim")).toContainText(NAME);
+		await expect(row("kim")).toContainText("담당자 원래 담당");
+		await expect(row("lee").locator(".alert-draft").filter({ visible: true })).toHaveCount(0);
+		await expectNoSideScroll(page);
+
+		// 다른 Alert에는 섞이지 않는다. 그사이 다른 곳에서 담당자가 바뀐다.
+		await row("lee").getByRole("link").click();
+		await expect(page.locator("#alert-assigned")).toHaveText("(없음)");
+		await expect(note).toHaveValue("");
+		await expect(input).toHaveValue("");
+		await close();
+		await request.patch(`/api/v1/alerts/${kim.id}/assignee`, { data: { assignee: "다른 곳의 담당 " + HTML } });
+		await row("kim").getByRole("link").click();
+		await expect(page.locator("#alert-assigned")).toHaveText("다른 곳의 담당 " + HTML);
+		await expect(note).toHaveValue("쓰던 메모");
+		await expect(input).toHaveValue("고치던 이름");
+		await expect(page.locator("#alert-assignee-status")).toHaveText(`저장하지 않은 담당자 입력을 되살렸습니다. 그사이 다른 곳에서 담당자가 바뀌었습니다. 지금 저장된 담당자는 다른 곳의 담당 ${HTML}입니다.`);
+		await expect(row("kim")).toContainText("담당자 다른 곳의 담당");
+		await expectNoSideScroll(page);
+
+		// 새로고침하면 묻고, 새로 읽은 화면에는 글이 없다.
+		await page.reload();
+		expect(asked).toEqual(["beforeunload"]);
+		await expect(page.locator("#alerts-list li")).toHaveCount(2);
+		await expect(page.locator("#alerts-list .alert-draft").filter({ visible: true })).toHaveCount(0);
+
+		// 일부러 비운 담당자만 있어도 표시하고 묻는다. 다녀와도 비어 있다. 새로 읽어도 주소의 상세는 열려 있다.
+		await expect(input).toHaveValue("다른 곳의 담당 " + HTML);
+		await expect(note).toHaveValue("");
+		await input.fill("");
+		await close();
+		await expect(row("kim")).toContainText(NAME);
+		await expect(row("kim")).not.toContainText(NOTE);
+		await row("lee").getByRole("link").click();
+		await expect(page.locator("#alert-assigned")).toHaveText("(없음)");
+		await close();
+		await row("kim").getByRole("link").click();
+		await expect(page.locator("#alert-assigned")).toHaveText("다른 곳의 담당 " + HTML);
+		await expect(input).toHaveValue("");
+		await page.reload();
+		expect(asked).toEqual(["beforeunload", "beforeunload"]);
+		await expect(page.locator("#app-root img")).toHaveCount(0);
+	});
+}
+
 test("같은 Alert를 다시 읽어도 보던 메모 입력란이 화면 밖으로 나가지 않는다", async ({ page, request }) => {
 	// 본문이 담당자와 메모의 위에 있다. 다시 읽을 때 본문을 먼저 비우면 상세가 짧아져 맨 위로 튄다.
 	await page.setViewportSize({ width: 1280, height: 800 });

@@ -16,3 +16,14 @@ test("QUnit", async ({ page }) => {
 	expect(testCounts.passed, report).toBe(testCounts.total);
 	expect(errors).toEqual([]);
 });
+
+// mask로 그린 아이콘은 forced-colors에서 바탕을 정해 주지 않으면 보이지 않는다.
+test("mask로 그리는 아이콘은 모두 forced-colors 규칙에 들어 있다", () => {
+	const css = require("node:fs").readFileSync(path.join(__dirname, "../web/assets/css/app.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+	const forced = css.slice(css.indexOf("@media (forced-colors: active)"));
+	const [, kept] = forced.match(/([^{}]*)\{[^{}]*forced-color-adjust: none/);
+	const list = (text) => text.split(",").map((selector) => selector.trim());
+	const masked = [...css.matchAll(/([^{}]+)\{[^{}]*\bmask:/g)].flatMap((rule) => list(rule[1]));
+	expect(masked.length).toBeGreaterThan(5);
+	expect(masked.filter((selector) => !list(kept).includes(selector))).toEqual([]);
+});
