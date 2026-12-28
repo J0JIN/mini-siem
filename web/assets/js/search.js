@@ -118,7 +118,7 @@
 	let refocus;     // 다시 그리면서 사라질 요소에 focus가 있었다.
 	let facetsOpen;  // 사용자가 분포를 접거나 편 것. 누르기 전에는 null이고 폭에 따라 정한다.
 	let opened;      // 상세에 연 이벤트. 닫혀 있으면 null이다.
-	let wide;        // 상세를 결과 옆에 두는 폭인지 알려 주는 MediaQueryList
+	let side;        // 결과 옆에 두는 상세(format.side)
 
 	function loadPrefs() {
 		let saved = null;
@@ -150,8 +150,6 @@
 		$savedDialog = $("#saved-delete-dialog");
 		prefs = loadPrefs();
 		search = current = exporting = facetsOpen = opened = null;
-		wide = matchMedia("(min-width: 1280px)");
-		wide.addEventListener("change", reopen);
 		refocus = false;
 		// click은 open이 바뀌기 전에 온다.
 		$results.on("click", "#search-facets > summary", function () { facetsOpen = !this.parentNode.open; });
@@ -205,14 +203,12 @@
 		$drawer.on("click", function (event) { if (event.target === this && this.matches(":modal")) closeDrawer(); }) // 모달의 바깥을 누름
 			.on("cancel", function (event) { event.preventDefault(); closeDrawer(); }) // 모달의 Esc
 			.on("close", function () { if (!this.open) closeDrawer(); }); // 이 이벤트는 늦게 온다. 그사이 다시 열었을 수 있다.
-		// 모달이 아니면 Esc가 저절로 듣지 않는다. 상세와 표 안에서만 듣는다. 마우스로 연 뒤에는 focus가 표에 남는다.
-		$drawer.add($results).on("keydown", function (event) {
-			if (event.key === "Escape" && $drawer[0].open && !$drawer[0].matches(":modal") && event.target.closest("#event-drawer, #search-table")) closeDrawer();
-		});
+		side = format.side($drawer[0], { list: $results, near: "#event-drawer, #search-table", close: closeDrawer, closer: $("#event-close")[0], keep: keepPlace,
+			anchor: function () { return $("#event-body > dl")[0]; } });
 	}
 
 	function close() {
-		wide.removeEventListener("change", reopen);
+		side.stop();
 		searching.abort();
 		if (exporting) exporting.abort();
 		if (listing) listing.abort();
@@ -247,29 +243,6 @@
 		const row = openedRow()[0], top = row && row.getBoundingClientRect().top;
 		change();
 		if (row) scrollBy({ top: row.getBoundingClientRect().top - top, behavior: "instant" });
-	}
-
-	function show() {
-		if (wide.matches) $drawer[0].show(); else $drawer[0].showModal();
-	}
-
-	// 폭이 경계를 넘으면 같은 내용을 다른 방식으로 다시 연다. 다시 읽지 않는다.
-	// 늦게 오는 close 이벤트는 다시 열린 것을 보고 아무것도 하지 않는다.
-	function reopen() {
-		const dialog = $drawer[0];
-		if (!dialog.open) return;
-		// 나중에 연 모달이 맨 위에 놓인다. 로그인 창이나 확인 창이 떠 있을 때 다시 열면 상세가 그 창을 덮어,
-		// 로그인하지 않은 사람에게 앞의 이벤트가 보이고 그 창을 쓸 수 없다. 그때는 닫는다.
-		if (document.querySelector("dialog:modal:not(#event-drawer)")) return closeDrawer();
-		// 폭에 따라 안내 줄이 생기거나 없어져 같은 scrollTop이 같은 자리가 아니다. 본문의 첫 목록이 있던 자리를 지킨다.
-		const list = $("#event-body > dl")[0];
-		const place = function () { return list ? list.getBoundingClientRect().top - dialog.getBoundingClientRect().top : -dialog.scrollTop; };
-		const active = document.activeElement, top = place(), start = dialog.scrollTop === 0;
-		keepPlace(function () { dialog.close(); show(); });
-		// 모달 밖에는 focus가 남을 수 없다. 표에 있던 focus는 닫기로 옮긴다.
-		const to = dialog.contains(active) || wide.matches ? active : $("#event-close")[0];
-		if (to === document.body) document.activeElement.blur(); else to.focus({ preventScroll: true });
-		dialog.scrollTop = start ? 0 : dialog.scrollTop + place() - top; // 맨 위에 있었으면 새로 생긴 안내 줄이 가리지 않게 맨 위에 둔다.
 	}
 
 	// 연 줄의 표시와 상세 머리의 위치, 앞뒤 버튼을 맞춘다.
@@ -799,7 +772,7 @@
 		const dialog = $drawer[0];
 		opened = event;
 		keepPlace(function () {
-			if (!dialog.open) show();
+			if (!dialog.open) side.show();
 			mark();
 		});
 		dialog.scrollTop = 0; // 다른 이벤트는 맨 위에서 시작한다.

@@ -415,6 +415,252 @@ for (const [device, viewport] of Object.entries({ desktop: { width: 1280, height
 	});
 }
 
+test("1280px부터 상세는 목록 옆에 열리고, 앞뒤 버튼과 뒤로 가기로 Alert를 옮기며, 조회하면 닫힌다", async ({ page, request }) => {
+	for (const username of ["kim", "lee", "park"]) await send(request, 5, { username });
+	const id = await create(request, { name: "e2e " + source.slice(4, 12) });
+	await request.post(`/api/v1/rules/${id}/run`);
+	const rows = page.locator("#alerts-list li"), links = page.locator("#alerts-list a");
+	const box = (locator) => locator.boundingBox();
+	const modal = () => drawer(page).evaluate((el) => el.matches(":modal"));
+	const position = page.locator("#alert-position"), next = page.getByRole("button", { name: "다음 Alert" }), prev = page.getByRole("button", { name: "앞 Alert" });
+	const opened = () => page.evaluate(() => new URLSearchParams(location.hash.split("?")[1]).get("id"));
+
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await page.goto("/#/alerts?rule_id=" + id);
+	await expect(rows).toHaveCount(3);
+	const ids = await rows.evaluateAll((all) => all.map((li) => li.dataset.id));
+
+	// 마우스로 누르면 옆에 열리고 focus는 줄에 남는다. 목록은 제목이 윗줄인 배치가 된다.
+	const top = (await box(rows.nth(0))).y;
+	await links.nth(0).click();
+	await expect(drawer(page)).toBeVisible();
+	expect(await modal()).toBe(false);
+	await expect(position).toHaveText("1 / 3");
+	await expect(links.nth(0)).toHaveAttribute("aria-current", "true");
+	await expect(links.nth(0)).toBeFocused();
+	await expect(prev).toBeDisabled();
+	expect(Math.abs((await box(rows.nth(0))).y - top), "누른 줄의 자리").toBeLessThanOrEqual(1);
+	const side = await box(drawer(page)), list = await box(page.locator("#alerts-list"));
+	expect(side.width).toBe(440);
+	expect(side.x).toBeGreaterThanOrEqual(list.x + list.width);
+	const title = await box(links.nth(0)), time = await box(rows.nth(0).locator(".recent-time"));
+	expect(title.y + title.height, "제목이 시각보다 윗줄").toBeLessThanOrEqual(time.y + 1);
+	const input = await box(drawer(page).getByLabel("담당자", { exact: true })), save = await box(drawer(page).getByRole("button", { name: "담당자 저장" }));
+	expect(Math.abs(input.y + input.height / 2 - (save.y + save.height / 2)), "담당자 입력란과 버튼이 한 줄").toBeLessThan(4);
+	await expectNoSideScroll(page);
+
+	// 옆 상세가 열려 있어도 다른 줄을 누를 수 있다. ∧∨는 주소를 바꾸고 뒤로 가기가 앞에 보던 Alert로 돌아간다.
+	await links.nth(1).click();
+	await expect(position).toHaveText("2 / 3");
+	expect(await opened()).toBe(ids[1]);
+	await next.click();
+	await expect(position).toHaveText("3 / 3");
+	await expect(next).toBeDisabled();
+	await expect(links.nth(2)).toHaveAttribute("aria-current", "true");
+	expect(await opened()).toBe(ids[2]);
+	await prev.click();
+	await expect(position).toHaveText("2 / 3");
+	await expect(prev).toBeFocused();
+	await page.goBack();
+	await expect(position).toHaveText("3 / 3");
+	await expect(page.locator("#alert-state b")).toBeVisible();
+
+	// 키보드: Enter로 열면 focus가 상세로 가고, Esc는 보던 줄로 돌려준다.
+	await links.nth(0).focus();
+	await page.keyboard.press("Enter");
+	await expect(position).toHaveText("1 / 3");
+	await expect(drawer(page).getByRole("button", { name: "닫기", exact: true })).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(drawer(page)).toBeHidden();
+	await expect(links.nth(0)).toBeFocused();
+	await expect(page.locator("#alerts-list [aria-current]")).toHaveCount(0);
+
+	// 1600px부터는 480px이고 목록은 한 줄 배치다. 1279px은 모달이다.
+	// 폭이 바뀐 것은 브라우저가 조금 뒤에 알린다. 그래서 바뀐 모습을 기다려 읽는다.
+	await links.nth(0).click();
+	await expect(drawer(page)).toBeVisible();
+	await page.setViewportSize({ width: 1600, height: 900 });
+	await expect.poll(async () => (await box(drawer(page))).width).toBe(480);
+	expect(Math.abs((await box(links.nth(0))).y - (await box(rows.nth(0).locator(".recent-time"))).y), "제목과 시각이 같은 줄").toBeLessThan(4);
+	await expectNoSideScroll(page);
+	// 폭을 넘나들어도 쓰던 메모가 상세 안의 같은 자리에 있다.
+	const note = drawer(page).getByLabel("새 메모");
+	const inside = async () => (await box(note)).y - (await box(drawer(page))).y;
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await expect.poll(async () => (await box(drawer(page))).width).toBe(440);
+	await note.fill("쓰던 메모");
+	// 맨 아래까지 내리면 모달에서 보이는 높이가 늘어 스크롤이 끝에 걸린다. 양쪽 폭에서 여유가 있는 자리에서 잰다.
+	const room = () => drawer(page).evaluate((el) => [Math.round(el.scrollTop), Math.round(el.scrollHeight - el.clientHeight - el.scrollTop)]); // 위와 아래에 남은 스크롤
+	await drawer(page).evaluate((el) => { el.scrollTop = el.scrollHeight - el.clientHeight - 120; });
+	expect((await room())[0]).toBeGreaterThan(0);
+	expect((await room())[1]).toBeGreaterThan(100);
+	const at = await inside();
+	await page.setViewportSize({ width: 1279, height: 800 });
+	await expect.poll(modal).toBe(true);
+	await expect(drawer(page)).toBeVisible();
+	await expect(position).toHaveText("1 / 3");
+	await expect(note).toBeFocused();
+	for (const left of await room()) expect(left, "모달에서도 스크롤이 끝에 걸리지 않는다").toBeGreaterThan(0);
+	expect(Math.abs(await inside() - at), "모달에서 메모 입력란의 자리").toBeLessThanOrEqual(2);
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await expect.poll(modal).toBe(false);
+	expect(Math.abs(await inside() - at), "옆 상세로 돌아온 뒤 메모 입력란의 자리").toBeLessThanOrEqual(2);
+	await expect(note).toHaveValue("쓰던 메모");
+	await note.fill("");
+
+	// 상태를 바꿔 조건에서 벗어난 줄은 조회할 때까지 남는다. 조회하면 상세가 닫힌다. 같은 조건이어도 다시 읽는다.
+	await page.locator("#alerts-status-filter").selectOption("open");
+	await page.getByRole("button", { name: "조회" }).click();
+	await expect(drawer(page)).toBeHidden();
+	await expect(rows).toHaveCount(3);
+	await links.nth(0).click();
+	await drawer(page).getByRole("button", { name: "조사 중으로 변경" }).click();
+	await expect(page.locator("#alert-state b")).toHaveText("조사 중");
+	await expect(rows).toHaveCount(3);
+	await expect(rows.nth(0).locator(".alert-status")).toHaveText("조사 중");
+	await expect(position).toHaveText("1 / 3");
+	const listed = page.waitForResponse((res) => /\/api\/v1\/alerts\?.*status=open/.test(res.url()));
+	await page.getByRole("button", { name: "조회" }).click();
+	await listed;
+	await expect(drawer(page)).toBeHidden();
+	await expect(rows).toHaveCount(2);
+	await expectNoSideScroll(page);
+
+	// 지금 목록에 없는 Alert를 주소로 열면 위치와 앞뒤 버튼이 없다.
+	await page.goto(`/#/alerts?rule_id=${id}&status=open&id=${ids[0]}`);
+	await expect(page.locator("#alert-state b")).toHaveText("조사 중");
+	await expect(rows).toHaveCount(2);
+	await expect(position).toBeHidden();
+	await expect(next).toBeHidden();
+	await expect(prev).toBeHidden();
+});
+
+for (const [name, viewport, stuck] of [["옆 상세", { width: 1280, height: 600 }, true], ["모달", { width: 375, height: 600 }, true], ["낮은 창", { width: 375, height: 559 }, false]]) {
+	test(`${name}: 메모까지 내려가 있어도 상세 위쪽의 안내가 머리 아래에 보이고 focus를 가리지 않는다`, async ({ page, request }) => {
+		await page.setViewportSize(viewport);
+		for (const username of ["kim", "lee", "park"]) await send(request, 6, { username });
+		const id = await create(request, { name: "e2e " + source.slice(4, 12) });
+		await request.post(`/api/v1/rules/${id}/run`);
+		const { items: [, alert] } = await (await request.get("/api/v1/alerts?rule_id=" + id)).json(); // 가운데 줄이라 ∧∨를 둘 다 쓸 수 있다.
+		await page.goto(`/#/alerts?rule_id=${id}&id=${alert.id}`);
+		await expect(page.locator("#alert-position")).toHaveText("2 / 3");
+		const note = drawer(page).getByLabel("새 메모"), notice = page.locator("#alert-notice"), header = drawer(page).locator("header");
+		const box = (locator) => locator.boundingBox();
+		await expect(page.locator("#alert-state b")).toHaveText("열림");
+
+		// 다른 곳에서 먼저 닫아 409 안내가 뜬다.
+		await request.patch(`/api/v1/alerts/${alert.id}/status`, { data: { status: "closed" } });
+		await drawer(page).getByRole("button", { name: "닫힘으로 변경" }).click();
+		await expect(notice).toContainText("다른 곳에서 먼저 바뀌어");
+		await expect(page.locator("#alert-state b")).toHaveText("닫힘");
+		await note.focus();
+		await drawer(page).evaluate((el) => { el.scrollTop = el.scrollHeight; });
+		const head = await box(header);
+		if (!stuck) {
+			await expect(notice).not.toBeInViewport();
+			expect(await notice.evaluate((el) => getComputedStyle(el).scrollMarginTop), "붙지 않을 때는 여백을 되돌리지 않는다").toBe("0px");
+			return;
+		}
+		await expect(notice).toBeInViewport();
+		const stuckAt = await box(notice);
+		expect(Math.abs(stuckAt.y - (head.y + head.height)), "머리 바로 아래").toBeLessThanOrEqual(1);
+		expect(stuckAt.height, "3줄까지").toBeLessThanOrEqual(64);
+		await expect(note).toBeInViewport();
+
+		// 붙은 머리 안의 버튼에 focus가 가도 본문이 움직이지 않는다. 메모에서 Shift+Tab으로 돌아 닫기까지 간 것과 같다.
+		const scrolled = await drawer(page).evaluate((el) => el.scrollTop);
+		expect(scrolled).toBeGreaterThan(0);
+		for (const button of ["#alert-close", "#alert-next", "#alert-prev"]) {
+			await expect(page.locator(button)).toBeEnabled();
+			await page.locator(button).evaluate((el) => el.focus());
+			await expect(page.locator(button)).toBeFocused();
+			expect(await drawer(page).evaluate((el) => el.scrollTop), button).toBe(scrolled);
+		}
+		await expect(note).toBeInViewport({ ratio: 1 });
+		await note.focus();
+
+		// 뒤에서부터 Shift+Tab으로 돌아도 focus가 온 요소가 머리와 안내에 가리지 않는다.
+		const hidden = [];
+		let visited = 0;
+		for (let i = 0; i < 40; i++) {
+			await page.keyboard.press("Shift+Tab");
+			const result = await drawer(page).evaluate((dialog) => {
+				const el = document.activeElement, bar = document.querySelector("#alert-notice").getBoundingClientRect();
+				if (!dialog.contains(el) || el === dialog) return "out";
+				if (dialog.querySelector("header").contains(el)) return "head";
+				return el.getBoundingClientRect().top < bar.bottom - 1 ? el.id || el.textContent : "";
+			});
+			if (result === "out" || result === "head") break;
+			visited++;
+			if (result) hidden.push(result);
+		}
+		expect(visited, "본문의 조작을 돌았다").toBeGreaterThanOrEqual(8);
+		expect(hidden).toEqual([]);
+
+		// 메모까지 내린 채 다시 읽으면 "Alert를 불러오는 중…"이 보이고 제목은 그대로다.
+		await note.focus();
+		await drawer(page).evaluate((el) => { el.scrollTop = el.scrollHeight; });
+		const title = await page.locator("#alert-title").textContent();
+		let release;
+		await page.route(`**/api/v1/alerts/${alert.id}`, async (route) => { await new Promise((resolve) => { release = resolve; }); await route.continue(); }, { times: 1 });
+		await page.evaluate(() => { MiniSIEM.go("alerts", location.hash.split("?")[1]); }); // 같은 주소로 다시 온다.
+		const loading = drawer(page).getByText("Alert를 불러오는 중…");
+		await expect(loading).toBeInViewport();
+		expect(Math.abs((await box(loading)).y - (head.y + head.height))).toBeLessThanOrEqual(1);
+		await expect(page.locator("#alert-title")).toHaveText(title);
+		await expect(note).toBeInViewport();
+		await expect.poll(() => typeof release).toBe("function");
+		release();
+		await expect(page.locator("#alert-state b")).toHaveText("닫힘");
+		await expectNoSideScroll(page);
+	});
+}
+
+test("긴 목록의 아래쪽 줄을 옆 상세로 연 뒤 상세 안에서 Tab하거나 상태를 바꿔도 목록이 움직이지 않는다", async ({ page, request }) => {
+	for (let i = 0; i < 14; i++) await send(request, 5, { username: "user-" + i });
+	const id = await create(request, { name: "e2e " + source.slice(4, 12) });
+	await request.post(`/api/v1/rules/${id}/run`);
+	await page.setViewportSize({ width: 1280, height: 600 });
+	await page.goto("/#/alerts?rule_id=" + id);
+	const rows = page.locator("#alerts-list li");
+	await expect(rows).toHaveCount(14);
+	await rows.last().getByRole("link").click();
+	await expect(page.locator("#alert-state b")).toHaveText("열림");
+	await expect(page.locator("#alert-related a")).toBeVisible();
+	const scrollY = () => page.evaluate(() => Math.round(scrollY));
+	const start = await scrollY();
+	expect(start, "문서를 내린 자리").toBeGreaterThan(100);
+
+	// 상세의 조작을 Tab으로 돈다. 문서는 그대로이고 상세 안만 스크롤한다.
+	await drawer(page).getByRole("button", { name: "닫기", exact: true }).focus();
+	const seen = new Set();
+	for (let i = 0; i < 12; i++) {
+		await page.keyboard.press("Tab");
+		const where = await page.evaluate(() => document.querySelector("#alert-drawer").contains(document.activeElement) ? document.activeElement.id || document.activeElement.textContent : "");
+		if (!where) break;
+		seen.add(where);
+		expect(await scrollY(), where).toBe(start);
+	}
+	expect(seen.size).toBeGreaterThanOrEqual(6);
+	expect(await drawer(page).evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+
+	// 본문을 내린 채 상태를 바꾸면 안내로 focus가 가도 문서와 본문이 그대로다.
+	const button = drawer(page).getByRole("button", { name: "조사 중으로 변경" });
+	let release;
+	await page.route("**/status", async (route) => { await new Promise((resolve) => { release = resolve; }); await route.continue(); }, { times: 1 });
+	await button.focus();
+	await page.keyboard.press("Enter");
+	await drawer(page).evaluate((el) => { el.scrollTop = 200; });
+	await expect.poll(() => typeof release).toBe("function");
+	release();
+	await expect(page.locator("#alert-notice")).toHaveText("상태를 바꿨습니다.");
+	await expect(page.locator("#alert-notice")).toBeFocused();
+	await expect(page.locator("#alert-notice")).toBeInViewport();
+	expect(await scrollY()).toBe(start);
+	expect(await drawer(page).evaluate((el) => el.scrollTop)).toBe(200);
+	await expect(rows.last().getByRole("link")).toHaveAttribute("aria-current", "true");
+});
+
 test("같은 Alert를 다시 읽어도 보던 메모 입력란이 화면 밖으로 나가지 않는다", async ({ page, request }) => {
 	// 본문이 담당자와 메모의 위에 있다. 다시 읽을 때 본문을 먼저 비우면 상세가 짧아져 맨 위로 튄다.
 	await page.setViewportSize({ width: 1280, height: 800 });
@@ -514,7 +760,14 @@ for (const [device, viewport] of Object.entries({ desktop: { width: 1280, height
 		expect(await page.locator("#alert-notes p").evaluateAll((all) => all.map((el) => el.innerText))).toEqual([body, "다른 사람", "쓰던 메모"]);
 		await expectNoSideScroll(page);
 
-		if (device === "desktop") await page.mouse.click(100, 400); // 바깥을 누르면 닫힌다.
+		if (device === "desktop") {
+			await page.mouse.click(100, 400); // 옆 상세는 메뉴나 목록의 빈 곳을 눌러도 닫히지 않는다.
+			await page.locator("#alerts-status").click();
+			await expect(drawer(page)).toBeVisible();
+			await page.setViewportSize({ width: 1279, height: 800 }); // 1280px부터는 목록 옆이라 바깥이 없다.
+			await expect.poll(() => drawer(page).evaluate((el) => el.matches(":modal"))).toBe(true); // 폭이 바뀐 것은 조금 뒤에 안다.
+			await page.mouse.click(100, 400); // 바깥을 누르면 닫힌다.
+		}
 		else await drawer(page).getByRole("button", { name: "닫기", exact: true }).click();
 		await expect(drawer(page)).toBeHidden();
 		await expect(page.locator("#alerts-list li")).toContainText("담당자 " + assignee);

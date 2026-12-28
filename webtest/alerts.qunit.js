@@ -1273,4 +1273,339 @@ QUnit.module("alerts.js", function (hooks) {
 		type("note", "");
 		type("assignee", "김하나");
 	});
+
+	// ---- 목록 옆의 상세 ----
+
+	QUnit.module("옆 상세", function (hooks) {
+		const { matchMedia } = window;
+		let wide;
+		hooks.beforeEach(function () {
+			wide = Object.assign(new EventTarget(), { matches: true });
+			window.matchMedia = function (query) { return query === "(min-width: 1280px)" ? wide : matchMedia.call(window, query); };
+		});
+		hooks.afterEach(function () { window.matchMedia = matchMedia; });
+
+		function resize(matches) {
+			wide.matches = matches;
+			wide.dispatchEvent(new Event("change"));
+		}
+		async function moved(act) { // 주소가 바뀔 때까지
+			const changed = hashChanged();
+			act();
+			await changed;
+		}
+		async function read(id, fields) {
+			await take("GET /api/v1/alerts/" + id).reply(200, detail({ id: id, title: "Alert " + id, ...fields }));
+			await take("GET /api/v1/rules/" + RULE).reply(200, rule());
+		}
+		async function three(id) {
+			await (await start("#/alerts?status=open&id=" + id)).reply(200, { items: [alert(1), alert(2), alert(3)], next_cursor: null });
+			await read(id);
+		}
+		function place() { return [$("#alert-position").text(), $("#alert-prev").prop("disabled"), $("#alert-next").prop("disabled")]; }
+		function marked() { return texts($("#alerts-list li:has(> [aria-current])").map(function () { return $("<i>").text(this.dataset.id)[0]; })); }
+		function link(i) { return $("#alerts-list li[data-id=a" + i + "] a"); }
+
+		QUnit.test("1280px 이상이면 모달이 아니게 열고, 연 줄과 위치를 보이며, 앞뒤 버튼과 뒤로 가기가 주소를 따라 옮긴다", async function (assert) {
+			await three("a2");
+			assert.true(drawer().open);
+			assert.false(drawer().matches(":modal"));
+			assert.deepEqual([place(), marked()], [["2 / 3", false, false], ["a2"]]);
+			assert.equal(document.activeElement.id, "alert-close", "주소로 열었다");
+			assert.deepEqual([$("#alert-prev").attr("aria-label"), $("#alert-next").attr("aria-label")], ["앞 Alert", "다음 Alert"]);
+
+			await moved(function () { $("#alert-next").trigger("focus").trigger("click"); });
+			assert.equal(location.hash, "#/alerts?status=open&id=a3", "주소가 바뀐다");
+			assert.deepEqual([place(), marked()], [["3 / 3", false, true], ["a3"]], "읽기 전에 옮긴다");
+			assert.equal(document.activeElement.id, "alert-close", "누른 버튼을 쓸 수 없게 됐다");
+			await read("a3");
+			assert.equal($("#alert-title").text(), "Alert a3");
+			await moved(function () { $("#alert-prev").trigger("focus").trigger("click"); });
+			assert.equal(document.activeElement.id, "alert-prev", "이어서 누를 수 있다");
+			await read("a2");
+			await moved(function () { history.back(); });
+			assert.deepEqual([place(), marked()], [["3 / 3", false, true], ["a3"]], "뒤로 가면 앞에 보던 Alert");
+			await read("a3");
+
+			// 마우스로 줄을 누르면 focus가 줄에 남고, 키보드로 열면 상세로 간다.
+			link(1).trigger("focus").trigger($.Event("click", { detail: 1 }));
+			await visit(link(1).attr("href"));
+			assert.strictEqual(document.activeElement, link(1)[0]);
+			assert.deepEqual(place(), ["1 / 3", true, false]);
+			await read("a1");
+			link(2).trigger("focus").trigger($.Event("click", { detail: 0 }));
+			await visit(link(2).attr("href"));
+			assert.equal(document.activeElement.id, "alert-close");
+			await read("a2");
+
+			// 옆 상세의 Esc는 상세와 목록 안에서 듣는다.
+			$("#alerts-status-filter").trigger($.Event("keydown", { key: "Escape" }));
+			assert.true(drawer().open, "필터에서는 닫지 않는다");
+			link(3).trigger("focus");
+			await moved(function () { link(3).trigger($.Event("keydown", { key: "Escape" })); });
+			assert.false(drawer().open);
+			assert.equal(location.hash, "#/alerts?status=open");
+			assert.strictEqual(document.activeElement, link(2)[0], "보던 Alert의 줄");
+			assert.deepEqual([place(), marked()], [["", true, true], []]);
+			assert.equal(network.count(), 0, "목록을 다시 읽지 않는다");
+		});
+
+		QUnit.test("좁으면 모달로 열고, 바깥을 누르면 닫는다", async function (assert) {
+			wide.matches = false;
+			await three("a1");
+			assert.true(drawer().matches(":modal"));
+			assert.deepEqual(place(), ["1 / 3", true, false]);
+			link(2).trigger($.Event("click", { detail: 1 })); // 모달 뒤의 줄은 누를 수 없지만, 눌렀다 해도 focus는 상세에 둔다.
+			await visit(link(2).attr("href"));
+			assert.equal(document.activeElement.id, "alert-close");
+			await read("a2");
+			await moved(function () { $(drawer()).trigger("mousedown").trigger("click"); });
+			assert.false(drawer().open);
+		});
+
+		QUnit.test("주소로 연 Alert가 지금 목록에 없으면 위치와 앞뒤 버튼이 없고, 더 보기로 들어오면 생긴다", async function (assert) {
+			await (await start("#/alerts?id=a9")).reply(200, { items: [alert(1), alert(2)], next_cursor: "c" });
+			await read("a9");
+			assert.deepEqual([place()[0], $("#alert-prev")[0].hidden, $("#alert-next")[0].hidden, marked()], ["", true, true, []]);
+			button("더 보기").trigger("click");
+			await take("GET /api/v1/alerts").reply(200, { items: [alert(9)], next_cursor: null });
+			assert.true(drawer().open, "더 보기는 상세를 닫지 않는다");
+			assert.deepEqual([place(), $("#alert-prev")[0].hidden, marked()], [["3 / 3", false, true], false, ["a9"]]);
+		});
+
+		QUnit.test("폭이 1280px을 넘나들면 다시 읽지 않고 다시 열며, 쓰던 담당자와 메모와 focus가 그대로다", async function (assert) {
+			await openDetail({ assignee: "김하나" });
+			type("assignee", "고치던 이름");
+			type("note", "쓰던 메모");
+			for (const matches of [false, true]) {
+				resize(matches);
+				assert.true(drawer().open);
+				assert.equal(drawer().matches(":modal"), !matches);
+				assert.deepEqual([$("#alert-assignee").val(), $("#alert-note").val(), $("#alert-assigned").text()], ["고치던 이름", "쓰던 메모", "김하나"]);
+				assert.equal(document.activeElement.id, "alert-note");
+				assert.equal(location.hash, "#/alerts?id=a1");
+				assert.equal(network.count(), 0);
+			}
+			type("assignee", "김하나");
+			type("note", "");
+		});
+
+		QUnit.test("로그인을 받는 동안 폭이 바뀌면 상세를 닫고 그 위에 다시 열지 않으며, 그동안 주소가 바뀌어도 열지 않는다", async function (assert) {
+			await openDetail({ assignee: "김하나" });
+			type("assignee", "고치던 이름");
+			type("note", "쓰던 메모");
+			MiniSIEM.api.request("GET", "/x").catch(function () {});
+			await take("GET /api/v1/x").reply(401, { code: "unauthenticated", message: "로그인이 필요합니다.", details: null, request_id: "r" });
+			assert.true($("#login-dialog")[0].open);
+			assert.true(drawer().open, "폭이 그대로면 닫지 않는다");
+			const entries = history.length;
+			resize(false);
+			assert.false(drawer().open, "로그인 창 위에 열지 않는다");
+			assert.equal(location.hash, "#/alerts?", "주소에서도 뺀다");
+			assert.equal(history.length, entries, "history를 쌓지 않는다");
+			assert.deepEqual(drafted(1), [UNSAVED_NOTE, UNSAVED_NAME], "쓰던 글은 남는다");
+			assert.true(asksBeforeLeaving());
+
+			// 뒤로·앞으로 가기로 id가 든 주소가 와도 로그인 창 위에 열지 않는다. 좁은 폭이라 열면 모달이다.
+			await visit("#/alerts?id=a2");
+			assert.false(drawer().open);
+			assert.equal(network.count(), 0);
+			await visit("#/alerts");
+			resize(true);
+			assert.false(drawer().open);
+
+			$("#login-password").val("right");
+			$("#login-form").trigger("submit");
+			await take("POST /api/v1/login").reply(200, { username: $("#login-username").val() });
+			while (network.count()) {
+				const request = network.take();
+				if (request.name.split("?")[0] === "GET /api/v1/alerts") await request.reply(200, { items: [alert(1, { assignee: "김하나" }), alert(2)], next_cursor: null });
+				else await request.reply(503, {});
+			}
+			assert.false(drawer().open, "로그인한 뒤에도 닫혀 있다");
+			assert.deepEqual(drafted(1), [UNSAVED_NOTE, UNSAVED_NAME]);
+			await visit("#/alerts?id=a1");
+			await reread({ assignee: "김하나" });
+			assert.deepEqual([$("#alert-assignee").val(), $("#alert-note").val()], ["고치던 이름", "쓰던 메모"], "다시 열면 되살아난다");
+			type("assignee", "김하나");
+			type("note", "");
+		});
+
+		QUnit.test("조회를 누르면 조건이 같아도 목록을 다시 읽고 상세를 닫으며, 읽지 못해도 닫힌 채이고 쓰던 글은 남는다", async function (assert) {
+			await openDetail();
+			type("note", "쓰던 메모");
+			const saving = send("assignee", "이두리");
+			await moved(function () { $("#alerts-form").trigger("submit"); });
+			assert.equal(location.hash, "#/alerts?");
+			assert.false(drawer().open);
+			await take("GET /api/v1/alerts").reply(503, DOWN);
+			assert.false(drawer().open);
+			assert.true(asksBeforeLeaving());
+			await saving.reply(200, alert(1, { assignee: "이두리" })); // 닫은 뒤에 끝난 저장
+			button("다시 시도").trigger("click");
+			await take("GET /api/v1/alerts").reply(200, { items: [alert(1, { assignee: "이두리" }), alert(2)], next_cursor: null });
+			assert.deepEqual(drafted(1), [UNSAVED_NOTE], "새로 그린 줄에도 표시가 있다");
+			assert.equal(link(1).closest("li").find(".alert-assignee").text(), "담당자 이두리");
+
+			$("#alerts-form").trigger("submit"); // 상세가 없을 때도 다시 읽는다. 주소는 그대로다.
+			await take("GET /api/v1/alerts").reply(200, { items: [alert(1), alert(2)], next_cursor: null });
+			await visit("#/alerts?id=a1");
+			await reread();
+			assert.equal(network.count(), 0, "상세를 열 때는 목록을 다시 읽지 않는다");
+			type("note", "");
+		});
+
+		QUnit.test("옆 상세에서 조건을 바꿔 조회하면 상세가 닫히고 새 목록 옆에 앞의 Alert가 남지 않는다", async function (assert) {
+			await openDetail();
+			$("#alerts-status-filter").val("closed");
+			await moved(function () { $("#alerts-form").trigger("submit"); });
+			assert.equal(location.hash, "#/alerts?status=closed");
+			assert.false(drawer().open);
+			assert.equal($("#alert-position").text(), "");
+			await take("GET /api/v1/alerts").reply(200, { items: [alert(2, { status: "closed" })], next_cursor: null });
+			assert.deepEqual(marked(), []);
+		});
+
+		QUnit.test.each("상태 변경과 저장의 응답은 상세 밖으로 옮긴 focus를 가져오지 않는다", {
+			"상태 변경 성공": ["조사 중으로 변경", "PATCH /api/v1/alerts/a1/status", 200],
+			"상태 변경 409": ["조사 중으로 변경", "PATCH /api/v1/alerts/a1/status", 409],
+			"상태 변경 실패": ["조사 중으로 변경", "PATCH /api/v1/alerts/a1/status", 503],
+			"메모 저장 결과 모름": ["메모 저장", PLACE.note, 0],
+		}, async function (assert, [name, place, code]) {
+			await openDetail();
+			for (const where of ["#alerts-severity", "#alerts-list li[data-id=a2] a"]) {
+				if (name === "메모 저장") type("note", "메모");
+				button(name).trigger("focus").trigger("click");
+				$(where).trigger("focus");
+				await take(place).reply(code, code === 200 ? alert(1, { status: "open" }) : code === 409 ? { code: "invalid_transition", message: "m", details: {}, request_id: "r" } : DOWN);
+				if (place.endsWith("/status") && code !== 503) await takeSummary();
+				if (code === 409) await reread();
+				assert.strictEqual(document.activeElement, $(where)[0], where);
+				if (code === 503) $("#alert-state .error-box").remove();
+			}
+			// 상세 안에 있던 focus는 지금처럼 결과로 옮긴다.
+			if (code === 200) {
+				button(name).trigger("focus").trigger("click");
+				await take(place).reply(200, alert(1, { status: "open" }));
+				await takeSummary();
+				assert.equal(document.activeElement.id, "alert-notice");
+			}
+			type("note", "");
+		});
+
+		QUnit.test("연 줄을 마우스로 다시 누른 뒤 닫고 키보드로 열면 focus가 상세로 간다", async function (assert) {
+			await three("a1");
+			link(1).trigger("focus").trigger($.Event("click", { detail: 1 })); // 이미 열려 있어 주소가 바뀌지 않는다.
+			await moved(function () { link(1).trigger($.Event("keydown", { key: "Escape" })); });
+			assert.false(drawer().open);
+			link(1).trigger($.Event("click", { detail: 0 }));
+			await visit(link(1).attr("href"));
+			assert.equal(document.activeElement.id, "alert-close");
+			await read("a1");
+		});
+
+		QUnit.test("로그인을 받는 동안 다른 화면의 주소로 가 있으면 상세를 닫을 때 그 주소를 건드리지 않는다", async function (assert) {
+			await openDetail();
+			MiniSIEM.api.request("GET", "/x").catch(function () {});
+			await take("GET /api/v1/x").reply(401, { code: "unauthenticated", message: "로그인이 필요합니다.", details: null, request_id: "r" });
+			await visit("#/rules");
+			resize(false);
+			assert.false(drawer().open);
+			assert.equal(location.hash, "#/rules");
+			await visit("#/alerts?id=A1"); // 주소의 id는 대문자일 수도 있다. 닫은 뒤라 뺄 것이 없다.
+			assert.equal(location.hash, "#/alerts?id=A1");
+			await visit("#/alerts");
+			$("#login-password").val("right");
+			$("#login-form").trigger("submit");
+			await take("POST /api/v1/login").reply(200, { username: $("#login-username").val() });
+			while (network.count()) {
+				const request = network.take();
+				if (request.name.split("?")[0] === "GET /api/v1/alerts") await request.reply(200, { items: [alert(1), alert(2)], next_cursor: null });
+				else await request.reply(503, {});
+			}
+			assert.false(drawer().open);
+		});
+
+		QUnit.test("상세 안의 링크로 조건을 바꾸면 focus가 사라지지 않고 목록의 상태 글로 간다", async function (assert) {
+			await openDetail();
+			const $link = $("#alert-body a").filter(function () { return $(this).text() === "이 규칙의 Alert"; }).trigger("focus");
+			await visit($link.attr("href"));
+			assert.false(drawer().open);
+			assert.equal(document.activeElement.id, "alerts-status", "목록은 읽는 중이라 누를 수 없다");
+			await take("GET /api/v1/alerts").reply(200, { items: [alert(1)], next_cursor: null });
+		});
+
+		QUnit.test("위치 글은 값이 바뀔 때만 다시 넣는다", async function (assert) {
+			await (await start("#/alerts?id=a1")).reply(200, { items: [alert(1), alert(2)], next_cursor: "c" });
+			await read("a1");
+			const text = $("#alert-position")[0].firstChild;
+			let changes = 0;
+			const seen = new MutationObserver(function (records) { changes += records.length; });
+			seen.observe($("#alert-position")[0], { childList: true, characterData: true, subtree: true });
+			MiniSIEM.go("alerts", { id: "a1" }); // 같은 주소: 목록과 상세를 다시 읽는다.
+			await take("GET /api/v1/alerts").reply(200, { items: [alert(1), alert(2)], next_cursor: "c" });
+			await read("a1");
+			seen.takeRecords();
+			assert.strictEqual($("#alert-position")[0].firstChild, text, "같은 글자");
+			assert.equal(changes, 0);
+			button("더 보기").trigger("click");
+			await take("GET /api/v1/alerts").reply(200, { items: [alert(3)], next_cursor: null });
+			assert.equal($("#alert-position").text(), "1 / 3");
+			seen.disconnect();
+		});
+
+		const EXPIRED = { code: "unauthenticated", message: "로그인이 필요합니다.", details: null, request_id: "r" };
+		async function signIn(items) {
+			$("#login-password").val("right");
+			$("#login-form").trigger("submit");
+			await take("POST /api/v1/login").reply(200, { username: $("#login-username").val() });
+			while (network.count()) {
+				const request = network.take(), name = request.name.split("?")[0];
+				if (name === "GET /api/v1/alerts") await request.reply(200, { items: items || [alert(1), alert(2)], next_cursor: null });
+				else if (name === "GET /api/v1/alerts/a1") await request.reply(200, detail());
+				else if (name === "GET /api/v1/rules/" + RULE) await request.reply(200, rule());
+				else await request.reply(503, {});
+			}
+		}
+
+		QUnit.test("상태 변경이 401로 끝나고 다시 로그인하면 focus가 사라지지 않고 상세의 닫기로 간다", async function (assert) {
+			await openDetail();
+			button("조사 중으로 변경").trigger("focus").trigger("click");
+			await take("PATCH /api/v1/alerts/a1/status").reply(401, EXPIRED);
+			assert.true($("#login-dialog")[0].open);
+			assert.true($("#login-dialog")[0].contains(document.activeElement), "로그인하는 동안에는 가져오지 않는다");
+			const closed = new Promise(function (resolve) { $("#login-dialog").one("close", function () { setTimeout(resolve); }); }); // close 이벤트는 닫힌 뒤에 온다.
+			await signIn();
+			await closed;
+			assert.equal(document.activeElement.id, "alert-close", "같은 주소로 다시 읽으면서 옮긴다");
+		});
+
+		QUnit.test("로그인을 받는 동안 주소의 조건이 바뀌어 있으면 상세를 닫을 때 id만 뺀다", async function (assert) {
+			await openDetail();
+			MiniSIEM.api.request("GET", "/x").catch(function () {});
+			await take("GET /api/v1/x").reply(401, EXPIRED);
+			await visit("#/alerts?status=open&id=a1");
+			resize(false);
+			assert.false(drawer().open);
+			assert.equal(location.hash, "#/alerts?status=open", "지금 주소의 조건은 둔다");
+			await signIn();
+			assert.false(drawer().open);
+			assert.equal($("#alerts-status-filter").val(), "open");
+		});
+
+		QUnit.test("같은 Alert를 다시 읽는 동안에는 제목을 두고, 다른 Alert를 열 때는 비운다", async function (assert) {
+			await openDetail();
+			await send("note", "메모").reply(0);
+			button("Alert 다시 읽기").trigger("click");
+			assert.equal($("#alert-title").text(), "Alert 1");
+			await reread();
+			await visit("#/alerts?id=a2");
+			assert.equal($("#alert-title").text(), "Alert 상세");
+			assert.equal(drawer().scrollTop, 0);
+			await read("a2");
+			await visit("#/alerts?id=a1");
+			await reread();
+			type("note", "");
+		});
+	});
 });
