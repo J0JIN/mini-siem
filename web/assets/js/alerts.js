@@ -94,10 +94,25 @@
 	let rulesRead; // 규칙 목록을 읽었거나 읽는 중이다.
 	let current;   // 상세에 보이는 Alert. 읽는 중이거나 읽지 못했으면 null이다.
 	let behind;    // 저장한 것이 화면의 담당자와 메모에 아직 없을 수 있다.
-	let assigned;  // 담당자 입력에 넣은 값. 사용자가 고쳤는지 비교한다.
+	let stored;    // 상세에 보이는 저장된 담당자. 아직 읽지 않았으면 undefined다.
+	let restored;  // 이 Alert를 열면서 고치던 담당자를 되살렸다. 처음 그릴 때 알린다.
+	let stay;      // 다시 읽기가 실패하기 전에 담당자와 메모를 보고 있었다. 다시 시도해 본문이 돌아올 때 그 자리를 지킨다.
 	const drafts = new Map(); // Alert마다 저장하지 않은 메모. 상세를 닫거나 화면을 옮겨도 남고, 새로고침하면 사라진다.
+	// Alert마다 고치던 담당자. { value: 입력란의 값, saved: 그때 저장돼 있던 담당자 }. 일부러 비운 것도 고친 것이다.
+	// 담당자 저장에는 409가 없어 나중 것이 남는다. 그사이 저장된 값이 바뀌었으면 알리기만 한다.
+	const edits = new Map();
+	const UNSAVED = { note: "저장하지 않은 메모 있음", assignee: "저장하지 않은 담당자 입력 있음" };
+	const KEPT = { note: drafts, assignee: edits };
 	const sending = new Set(); // 저장하는 중인 것. 닫았다 다시 열어도 같은 것을 두 번 보내지 않게 한다.
 	let leaving, listing, reading; // 화면, 목록, 상세의 AbortController
+
+	// 저장하지 않은 글은 새로고침하거나 창을 닫으면 사라진다. 그 전에 브라우저가 묻게 한다.
+	// 사용자가 바뀌어 페이지를 새로 읽을 때는 login.js가 이 이름으로 푼다.
+	$(window).on("beforeunload.drafts", function (event) {
+		if (!drafts.size && !edits.size) return;
+		event.preventDefault();
+		if (event.originalEvent) event.originalEvent.returnValue = true; // preventDefault만으로는 묻지 않는 브라우저가 있다.
+	});
 
 	function button(text) { return $("<button>").attr("type", "button").text(text); }
 
@@ -119,7 +134,16 @@
 		$("#alerts-range").on("change", showCustom);
 		$(".alerts-custom input").on("input", clearInvalid);
 		for (const kind of Object.keys(WORK)) $("#alert-" + kind + "-form").on("submit", function (event) { event.preventDefault(); save(kind); });
-		$("#alert-note").on("input", function () { drafts.set(detailId, this.value); });
+		$("#alert-note").on("input", function () {
+			if (this.value) drafts.set(detailId, this.value);
+			else drafts.delete(detailId);
+			mark(detailId);
+		});
+		$("#alert-assignee").on("input", function () {
+			if (this.value === shownAs(stored)) edits.delete(detailId); // 되돌렸다.
+			else edits.set(detailId, { value: this.value, saved: stored });
+			mark(detailId);
+		});
 		// 주소를 바로 바꾸고 상세는 주소를 따라 닫는다. 늦게 오는 close 이벤트에서 바꾸면 그사이 누른 다른 링크를 되돌린다.
 		$("#alert-close").on("click", leaveDetail);
 		let pressed; // 누르기 시작한 곳. 안에서 글을 끌어 고르다 바깥에서 놓은 것은 바깥을 누른 것이 아니다.
@@ -298,8 +322,20 @@
 				.text(format.clip(alert.title)),
 			format.alertState(alert.status),
 			$("<span>").addClass("number").text("이벤트 " + format.count(alert.event_count) + "건"),
-			$("<span>").addClass("alert-assignee").text(assigneeText(alert.assignee)));
+			$("<span>").addClass("alert-sub").append(
+				$("<span>").addClass("alert-assignee").text(assigneeText(alert.assignee)),
+				Object.keys(UNSAVED).map(function (kind) { return $("<span>").addClass("alert-draft").attr("data-kind", kind).text(unsaved(kind, alert.id)); })));
 	}
+
+	function unsaved(kind, id) { return KEPT[kind].has(id) ? UNSAVED[kind] : ""; }
+
+	// 저장하지 않은 글이 어느 Alert에 있는지 줄에 보인다.
+	function mark(id) {
+		rowOf(id).find(".alert-draft").each(function () { $(this).text(unsaved(this.dataset.kind, id)); });
+	}
+
+	// 입력란은 줄바꿈 같은 것을 바꾼다. 저장된 이름이 입력란에서 어떻게 보이는지로 견준다.
+	function shownAs(name) { return $("<input>").val(name || "").val(); }
 
 	function assigneeText(name) { return name && "담당자 " + name; }
 
@@ -323,12 +359,14 @@
 
 	// 본문은 담당자와 메모의 위에 있다. 그 높이가 바뀌어도 보던 담당자와 메모가 제자리에 있게 한다.
 	// 맨 위에 있었거나 아직 본문을 보고 있었으면 그대로 둔다.
-	function keepWork(change) {
+	// force면 맨 위에 있어도 맞춘다. 보고 있었는지를 돌려준다.
+	function keepWork(change, force) {
 		const dialog = $drawer[0], form = $("#alert-assignee-form")[0];
 		const top = function () { return form.getBoundingClientRect().top; };
-		const before = top(), seen = !form.hidden && dialog.scrollTop > 0 && before < dialog.getBoundingClientRect().bottom;
+		const before = top(), seen = !form.hidden && (force || dialog.scrollTop > 0 && before < dialog.getBoundingClientRect().bottom);
 		change();
 		if (seen && !form.hidden) dialog.scrollTop += top() - before;
+		return seen;
 	}
 
 	// 열어 둔 Alert를 다시 읽을 때는 입력하던 담당자와 메모, 그 결과의 안내를 그대로 둔다.
@@ -336,7 +374,8 @@
 	// $failed는 앞의 상태 변경이 실패한 안내다.
 	function openDetail(id, notice, $failed) {
 		const same = id === detailId;
-		const keep = same ? keepWork : function (change) { change(); };
+		if (!same) stay = false;
+		const keep = same ? function (change) { return keepWork(change, stay); } : function (change) { change(); };
 		if (!same) startWork(id);
 		detailId = id;
 		current = null;
@@ -365,11 +404,13 @@
 				drawWork(alert);
 				drawBody(alert);
 			});
+			stay = false;
 			if (behind) readWork(id);
 		}, function (error) {
 			if (signal.aborted) return;
 			const again = error.status === 400 || error.status === 404 ? null : function () { openDetail(id, notice, $failed); };
-			keep(function () {
+			// 본문이 비면 상세가 짧아져 맨 위로 간다. 다시 시도해 본문이 돌아와도 담당자와 메모가 밀려나지 않게 기억한다.
+			stay = keep(function () {
 				$body.prop("inert", false).empty(); // 읽지 못했으면 앞의 값을 지금 값처럼 두지 않는다.
 				$state.children("[role=status]").remove();
 				$state.append(format.errorBox(error, again).attr("role", "alert"));
@@ -383,7 +424,7 @@
 		$state.empty().append(
 			$("<p>").attr({ id: "alert-notice", role: "status", tabindex: -1 }).addClass("notice").text(changing ? CHANGING : notice || ""),
 			$("<div>").addClass("actions").append(
-				$("<span>").append("상태 ", $("<b>").text(format.alertStatus(alert.status))),
+				$("<span>").append("상태 ", format.alertState(alert.status, $("<b>"))), // 목록과 같은 표시
 				(NEXT[alert.status] || []).map(function (status) {
 					return button(format.alertStatus(status) + "으로 변경").prop("disabled", changing).on("click", function () { setStatus(alert, status); });
 				})));
@@ -432,7 +473,10 @@
 			$("#alert-" + kind + "-status").text(sending.has(kind + id) ? WORK[kind].saving : "");
 			$("#alert-" + kind + "-error").empty();
 		}
-		$("#alert-assignee").val(assigned = "");
+		const edit = edits.get(id);
+		restored = !!edit;
+		stored = undefined;
+		$("#alert-assignee").val(edit ? edit.value : "");
 		$("#alert-note").val(drafts.get(id) || "");
 	}
 
@@ -473,9 +517,20 @@
 	function drawAssignee(name) {
 		rowOf(detailId).find(".alert-assignee").text(assigneeText(name));
 		$("#alert-assigned").text(name || "(없음)");
-		const $input = $("#alert-assignee");
-		// 고치던 이름은 남긴다. 입력란은 줄바꿈 같은 것을 바꾸므로 돌려받은 값을 기억한다.
-		if ($input.val() === assigned) assigned = $input.val(name).val();
+		const edit = edits.get(detailId);
+		stored = name;
+		if (!edit) $("#alert-assignee").val(name);
+		else if (edit.value === shownAs(name)) edits.delete(detailId); // 저장됐거나 다른 곳에서 같은 값으로 바뀌었다.
+		else {
+			// 고치던 값은 남긴다. 저장된 값은 위의 굵은 글이다. 되살렸으면 알리고, 그사이 저장된 값이 바뀌었으면 그 이름을 글로 적는다.
+			if (restored && !sending.has("assignee" + detailId)) {
+				$("#alert-assignee-status").text("저장하지 않은 담당자 입력을 되살렸습니다." + (edit.saved === undefined || edit.saved === name ? "" :
+					name ? " 그사이 다른 곳에서 담당자가 바뀌었습니다. 지금 저장된 담당자는 " + name + "입니다." : " 그사이 다른 곳에서 담당자가 없어졌습니다. 지금은 담당자가 없습니다."));
+			}
+			edit.saved = name;
+		}
+		restored = false;
+		mark(detailId);
 	}
 
 	function drawNotes(notes) {
@@ -509,11 +564,14 @@
 		const here = detailId === alert.id; // 닫았다가 다시 열었어도 그 자리에 알린다.
 		if (failed) return showFailure(kind, alert, failed, here);
 		if (kind === "note" && drafts.get(alert.id) === value) drafts.delete(alert.id); // 기다리는 동안 다음 메모를 입력했을 수 있다.
-		if (kind === "assignee") rowOf(alert.id).find(".alert-assignee").text(assigneeText(saved.assignee));
+		if (kind === "assignee") {
+			rowOf(alert.id).find(".alert-assignee").text(assigneeText(saved.assignee));
+			if ((edits.get(alert.id) || {}).value === value) edits.delete(alert.id); // 기다리는 동안 다시 고쳤으면 남긴다.
+		}
+		mark(alert.id);
 		if (!here) return;
 		$("#alert-" + kind + "-status").text(work.saved);
 		if (kind === "note" && $("#alert-note").val() === value) $("#alert-note").val("");
-		if (kind === "assignee" && $("#alert-assignee").val() === value) assigned = value;
 		// 그사이 다시 읽었거나 읽는 중이면 그 값에는 이 변경이 없을 수 있다.
 		if (!current) return void (behind = true);
 		if (signal.aborted || behind) return readWork(alert.id);

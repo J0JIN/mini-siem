@@ -6,7 +6,16 @@ QUnit.module("alerts.js", function (hooks) {
 	hooks.afterEach(async function (assert) {
 		await visit("#/blank");
 		assert.equal(network.count(), 0, "확인하지 않은 요청이 없음");
+		// 저장하지 않은 메모와 담당자 입력은 화면을 떠나도 남는다. 다음 시험에 섞이지 않게 시험이 치우고 끝낸다.
+		assert.false(asksBeforeLeaving(), "저장하지 않은 글을 남기지 않음");
 	});
+
+	// 새로고침하거나 창을 닫을 때 브라우저가 물을지
+	function asksBeforeLeaving() {
+		const event = new Event("beforeunload", { cancelable: true });
+		window.dispatchEvent(event);
+		return event.defaultPrevented;
+	}
 
 	function alert(i, fields) {
 		return {
@@ -605,6 +614,7 @@ QUnit.module("alerts.js", function (hooks) {
 		assert.equal($("#alert-assigned").text(), "박세나", "지금 담당자는 따로 보인다");
 		assert.deepEqual(notes(), ["남의 메모"]);
 		type("note", "");
+		type("assignee", "박세나"); // 고치던 담당자도 이제 Alert마다 남는다. 되돌려 치운다.
 	});
 
 	QUnit.test.each("저장됐는지 모르면 두 번 저장하지 않게 알리고 다시 읽게 한다", {
@@ -812,6 +822,7 @@ QUnit.module("alerts.js", function (hooks) {
 		assert.true(drawer().open);
 		assert.equal($("#alert-assignee").val(), "고치던 이름");
 		while (network.count()) await network.take().reply(503, {});
+		type("assignee", "");
 	});
 
 	// 본문이 담당자와 메모의 위에 있다. 다시 읽을 때 본문을 먼저 비우면 그만큼 짧아져 스크롤이 위로 튀고, 보던 입력란이 화면 밖으로 나간다.
@@ -895,6 +906,213 @@ QUnit.module("alerts.js", function (hooks) {
 		type("note", "");
 	});
 
+	// ---- 저장하지 않은 글 ----
+
+	function drafted(i) { return texts($("#alerts-list li[data-id=a" + i + "] .alert-draft").filter(function () { return $(this).text(); })); }
+	const UNSAVED_NOTE = "저장하지 않은 메모 있음", UNSAVED_NAME = "저장하지 않은 담당자 입력 있음";
+
+	async function another(fields) { // 다른 Alert에 다녀온다.
+		await visit("#/alerts?id=a2");
+		await take("GET /api/v1/alerts/a2").reply(200, detail({ id: "a2", ...fields }));
+		await take("GET /api/v1/rules/" + RULE).reply(200, rule());
+	}
+
+	QUnit.test("저장하지 않은 메모와 담당자 입력이 있는 Alert의 줄에 표시하고, 비우거나 되돌리거나 저장하면 지운다", async function (assert) {
+		await openDetail({ assignee: "김하나" });
+		assert.deepEqual(drafted(1), []);
+		type("note", "쓰던 메모");
+		assert.deepEqual(drafted(1), [UNSAVED_NOTE]);
+		type("assignee", "이두리");
+		assert.deepEqual(drafted(1), [UNSAVED_NOTE, UNSAVED_NAME], "둘 다 있으면 둘 다 보인다");
+		assert.deepEqual(drafted(2), [], "다른 줄에는 없다");
+		assert.equal($("#alerts-list li[data-id=a1] .alert-assignee").text(), "담당자 김하나", "줄의 담당자는 저장된 값이다");
+		type("note", "");
+		assert.deepEqual(drafted(1), [UNSAVED_NAME], "메모를 비웠다");
+		type("assignee", "김하나");
+		assert.deepEqual(drafted(1), [], "담당자를 되돌렸다");
+		assert.false(asksBeforeLeaving());
+
+		type("note", "메모");
+		type("assignee", "이두리");
+		await send("note", "메모").reply(201, { body: "메모", created_at: AT });
+		assert.deepEqual(drafted(1), [UNSAVED_NAME], "메모를 저장했다");
+		await send("assignee", "이두리").reply(200, alert(1, { assignee: "이두리" }));
+		assert.deepEqual(drafted(1), []);
+		assert.false(asksBeforeLeaving());
+
+		// 목록을 다시 읽어 줄을 새로 그려도, 다른 Alert를 보고 있어도 표시는 남는다.
+		type("note", "다시 쓴 메모");
+		await another();
+		assert.deepEqual(drafted(1), [UNSAVED_NOTE]);
+		await visit("#/alerts?status=open&id=a2");
+		await take("GET /api/v1/alerts").reply(200, { items: [alert(1, { assignee: HTML }), alert(2)], next_cursor: null });
+		await take("GET /api/v1/alerts/a2").reply(200, detail({ id: "a2" }));
+		await take("GET /api/v1/rules/" + RULE).reply(200, rule());
+		assert.deepEqual(drafted(1), [UNSAVED_NOTE]);
+		assert.equal($("#alerts-list img").length, 0);
+		await visit("#/alerts?status=open&id=a1");
+		await reread();
+		assert.equal($("#alert-note").val(), "다시 쓴 메모");
+		type("note", "");
+	});
+
+	QUnit.test.each("고치던 담당자는 Alert마다 남고, 다시 열면 되살렸다고 알리며 그사이 바뀐 저장된 값을 글로 적는다", {
+		"저장된 값이 그대로": ["김하나", "저장하지 않은 담당자 입력을 되살렸습니다."],
+		"다른 이름으로 바뀜": [HTML, "저장하지 않은 담당자 입력을 되살렸습니다. 그사이 다른 곳에서 담당자가 바뀌었습니다. 지금 저장된 담당자는 " + HTML + "입니다."],
+		"담당자가 없어짐": ["", "저장하지 않은 담당자 입력을 되살렸습니다. 그사이 다른 곳에서 담당자가 없어졌습니다. 지금은 담당자가 없습니다."],
+	}, async function (assert, [now, want]) {
+		await openDetail({ assignee: "김하나" });
+		type("assignee", "이두리");
+		assert.equal(message("assignee"), "", "고치는 동안에는 알리지 않는다");
+		await another({ assignee: "최넷" });
+		assert.equal($("#alert-assignee").val(), "최넷", "다른 Alert에 섞이지 않는다");
+		assert.equal(message("assignee"), "");
+		assert.deepEqual([drafted(1), drafted(2)], [[UNSAVED_NAME], []]);
+
+		await visit("#/alerts?id=a1");
+		assert.equal($("#alert-assignee").val(), "이두리", "읽기 전부터 쓰던 값이다");
+		await reread({ assignee: now });
+		assert.equal($("#alert-assignee").val(), "이두리", "입력란은 쓰던 값");
+		assert.equal($("#alert-assigned").text(), now || "(없음)", "굵은 글은 저장된 값");
+		assert.equal($("#alerts-list li[data-id=a1] .alert-assignee").text(), now && "담당자 " + now);
+		assert.equal(message("assignee"), want);
+		assert.equal($("#app-root img").length, 0);
+		assert.deepEqual(drafted(1), [UNSAVED_NAME]);
+		assert.true(asksBeforeLeaving(), "담당자 입력만 있어도 묻는다");
+
+		// 본 뒤에 저장하면 지금처럼 덮어쓴다. 담당자 저장에는 409가 없다.
+		const request = send("assignee", "이두리");
+		assert.deepEqual(request.body, { assignee: "이두리" });
+		await request.reply(200, alert(1, { assignee: "이두리" }));
+		assert.equal(message("assignee"), "담당자를 저장했습니다.");
+		assert.deepEqual(drafted(1), []);
+		assert.false(asksBeforeLeaving());
+	});
+
+	QUnit.test("그사이 다른 곳에서 같은 값으로 바뀌었으면 저장하지 않은 입력이 아니다", async function (assert) {
+		await openDetail({ assignee: "김하나" });
+		type("assignee", "이두리");
+		await another();
+		await visit("#/alerts?id=a1");
+		await reread({ assignee: "이두리" });
+		assert.equal($("#alert-assignee").val(), "이두리");
+		assert.equal(message("assignee"), "");
+		assert.deepEqual(drafted(1), []);
+		assert.false(asksBeforeLeaving());
+	});
+
+	QUnit.test("일부러 비운 담당자 입력란을 저장된 이름으로 덮지 않는다", async function (assert) {
+		await openDetail({ assignee: "김하나" });
+		type("assignee", "");
+		assert.deepEqual(drafted(1), [UNSAVED_NAME], "비운 것도 고친 것이다");
+		await another();
+		await visit("#/alerts?id=a1");
+		await reread({ assignee: "김하나" });
+		assert.equal($("#alert-assignee").val(), "", "다른 Alert에 다녀와도 비어 있다");
+		assert.equal($("#alert-assigned").text(), "김하나");
+		assert.equal(message("assignee"), "저장하지 않은 담당자 입력을 되살렸습니다.");
+
+		button("조사 중으로 변경").trigger("click"); // 409 뒤에 다시 읽는다.
+		await take("PATCH /api/v1/alerts/a1/status").reply(409, { code: "invalid_transition", message: "m", details: {}, request_id: "r" });
+		await takeSummary();
+		await reread({ assignee: "김하나", status: "closed" });
+		assert.equal($("#alert-assignee").val(), "", "다시 읽어도 비어 있다");
+
+		await send("note", "메모").reply(201, { body: "메모", created_at: AT }); // 메모를 저장해도
+		assert.equal($("#alert-assignee").val(), "");
+		assert.deepEqual(drafted(1), [UNSAVED_NAME]);
+
+		const request = submit("assignee") && take(PLACE.assignee);
+		assert.deepEqual(request.body, { assignee: "" }, "비운 채 저장하면 담당자를 없앤다");
+		await request.reply(200, alert(1));
+		assert.equal($("#alert-assigned").text(), "(없음)");
+		assert.deepEqual(drafted(1), []);
+		assert.false(asksBeforeLeaving());
+	});
+
+	QUnit.test("저장하지 않은 글이 있을 때만 떠나기 전에 묻고, 응답을 받지 못한 저장의 글도 저장하지 않은 것으로 본다", async function (assert) {
+		await openDetail({ assignee: "김하나" });
+		assert.false(asksBeforeLeaving(), "쓴 글이 없으면 묻지 않는다");
+		type("note", "메모");
+		assert.true(asksBeforeLeaving());
+		type("note", "");
+		assert.false(asksBeforeLeaving());
+
+		for (const kind of ["note", "assignee"]) {
+			await send(kind, "값").reply(0);
+			assert.deepEqual(drafted(1), [kind === "note" ? UNSAVED_NOTE : UNSAVED_NAME], kind);
+			assert.true(asksBeforeLeaving(), kind);
+			await visit("#/alerts"); // 상세를 닫아도, 다른 화면에 가도 남는다.
+			assert.true(asksBeforeLeaving());
+			assert.equal(drafted(1).length, 1);
+			await visit("#/alerts?id=a1");
+			// 담당자는 다시 읽어 저장된 값이 입력란과 같으면 지워진다. 메모는 사용자가 확인하고 비운다.
+			await reread(kind === "note" ? { assignee: "김하나", notes: [{ body: "값", created_at: AT }] } : { assignee: "값" });
+			assert.equal($("#alert-" + kind).val(), "값");
+			assert.deepEqual(drafted(1), kind === "note" ? [UNSAVED_NOTE] : []);
+			assert.equal(asksBeforeLeaving(), kind === "note");
+			type("note", "");
+			assert.false(asksBeforeLeaving());
+		}
+	});
+
+	QUnit.test("세션이 끝난 뒤 같은 사용자가 다시 로그인하면 쓰던 메모와 담당자 입력이 남는다", async function (assert) {
+		await openDetail({ assignee: "김하나" });
+		type("note", "쓰던 메모");
+		type("assignee", "이두리");
+		MiniSIEM.api.request("GET", "/x").catch(function () {});
+		await take("GET /api/v1/x").reply(401, { code: "unauthenticated", message: "로그인이 필요합니다.", details: null, request_id: "r" });
+		assert.true($("#login-dialog")[0].open);
+		assert.true(asksBeforeLeaving(), "로그인 창이 떠 있는 동안에도 묻는다");
+		assert.deepEqual(drafted(1), [UNSAVED_NOTE, UNSAVED_NAME]);
+		$("#login-password").val("right");
+		$("#login-form").trigger("submit");
+		await take("POST /api/v1/login").reply(200, { username: $("#login-username").val() });
+		assert.false($("#login-dialog")[0].open);
+		while (network.count()) { // 다시 들어온 화면이 읽는 것들
+			const request = network.take(), name = request.name.split("?")[0];
+			if (name === "GET /api/v1/alerts") await request.reply(200, { items: [alert(1, { assignee: "김하나" }), alert(2)], next_cursor: null });
+			else if (name === "GET /api/v1/alerts/a1") await request.reply(200, detail({ assignee: "김하나" }));
+			else if (name === "GET /api/v1/rules/" + RULE) await request.reply(200, rule());
+			else await request.reply(503, {});
+		}
+		assert.equal($("#alert-note").val(), "쓰던 메모");
+		assert.equal($("#alert-assignee").val(), "이두리");
+		assert.equal($("#alert-assigned").text(), "김하나");
+		assert.deepEqual(drafted(1), [UNSAVED_NOTE, UNSAVED_NAME]);
+		assert.true(asksBeforeLeaving());
+		type("note", "");
+		type("assignee", "김하나");
+	});
+
+	QUnit.test("상세의 상태에 목록과 같은 표시를 둔다", async function (assert) {
+		await openDetail();
+		assert.equal($("#alert-state b")[0].className, $("#alerts-list .alert-status")[0].className);
+		assert.equal($("#alert-state b")[0].className, "alert-status status-open");
+		button("조사 중으로 변경").trigger("click");
+		await take("PATCH /api/v1/alerts/a1/status").reply(200, alert(1, { status: "investigating" }));
+		await takeSummary();
+		assert.equal($("#alert-state b")[0].className, "alert-status status-investigating");
+		assert.equal($("#alert-state b").text(), "조사 중");
+	});
+
+	QUnit.test("다시 읽기가 실패한 뒤 다시 시도해도 메모 입력란이 화면 안에 있다", async function (assert) {
+		await openDetail({}, MANY);
+		await send("note", "메모").reply(0);
+		low();
+		button("Alert 다시 읽기").trigger("click");
+		await take("GET /api/v1/alerts/a1").reply(503, DOWN);
+		const at = place(); // 본문이 비어 상세가 짧아졌다.
+		button("다시 시도").trigger("click");
+		await take("GET /api/v1/alerts/a1").reply(200, detail({}, MANY));
+		assert.true(Math.abs(place() - at) <= 1, "본문이 돌아와도 메모 입력란의 자리 " + at + " → " + place());
+		await take("GET /api/v1/rules/" + RULE).reply(200, rule());
+		assert.true(Math.abs(place() - at) <= 1, "규칙을 읽은 뒤 " + at + " → " + place());
+		const box = $("#alert-note")[0].getBoundingClientRect(), view = drawer().getBoundingClientRect();
+		assert.true(box.top >= view.top && box.bottom <= view.bottom, "화면 안");
+		type("note", "");
+	});
+
 	QUnit.test("다른 Alert를 열면 앞의 입력과 안내가 섞이지 않는다", async function (assert) {
 		await openDetail({ assignee: "김하나", notes: [{ body: "앞", created_at: AT }] });
 		type("note", "첫째의 메모");
@@ -908,7 +1126,10 @@ QUnit.module("alerts.js", function (hooks) {
 		await visit("#/alerts?id=a1");
 		await reread({ assignee: "김하나" });
 		assert.equal($("#alert-note").val(), "첫째의 메모");
-		assert.equal($("#alert-assignee").val(), "김하나");
+		// 전에는 고치던 담당자를 버리고 저장된 이름을 넣었다. 이제 메모처럼 Alert마다 남는다.
+		assert.equal($("#alert-assignee").val(), "고치던 이름");
+		assert.equal($("#alert-assigned").text(), "김하나");
 		type("note", "");
+		type("assignee", "김하나");
 	});
 });

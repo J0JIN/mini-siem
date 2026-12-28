@@ -164,7 +164,8 @@ body {
 #user::before,
 #app-nav a::before,
 .state::before,
-.alert-status::before {
+.alert-status::before,
+.alert-draft::before {
 	content: "";
 	display: inline-block;
 	flex: none;
@@ -807,7 +808,7 @@ th {
 	}
 
 	.recent-alerts a,
-	.recent-alerts .alert-assignee {
+	.recent-alerts .alert-sub {
 		grid-column: 1 / -1;
 	}
 
@@ -823,7 +824,7 @@ th {
 		order: 2;
 	}
 
-	.recent-alerts .alert-assignee {
+	.recent-alerts .alert-sub {
 		order: 3;
 	}
 }
@@ -1216,7 +1217,7 @@ th {
 }
 
 dialog.side {
-	width: min(40rem, 100vw);
+	width: min(40rem, 100%); /* 100vw는 스크롤 막대의 자리까지 세어, 막대가 자리를 차지하는 창에서 상세가 화면보다 넓어진다. */
 	max-width: none;
 	height: 100dvh;
 	max-height: none;
@@ -1545,21 +1546,43 @@ dialog::backdrop {
 
 #alert-note {
 	width: 100%;
+	min-height: calc(3lh + 8px); /* 비어 있어도 3줄. 8px은 위아래 안쪽 여백과 테두리다. */
 	max-height: 15rem;
 	margin-top: 0.5rem;
 	resize: vertical;
 	field-sizing: content;
 }
 
-.alert-assignee {
+/* 제목 아래의 줄: 담당자와 저장하지 않은 글의 표시. 아무것도 없으면 줄도 없다. */
+.alert-sub {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0 12px;
 	grid-column: 3 / -1;
 	min-width: 0;
 	color: var(--muted);
 	overflow-wrap: anywhere;
 }
 
-.alert-assignee:empty {
+.alert-sub > :empty,
+.alert-sub:not(:has(> :not(:empty))) {
 	display: none;
+}
+
+.alert-sub > * {
+	min-width: 0;
+}
+
+.alert-draft {
+	--i: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'><path d='M10.5 3 13 5.5 5.8 12.7 2.8 13.2l.5-3z'/><path d='m9 4.5 2.5 2.5'/></svg>");
+	font-size: 0.75rem;
+}
+
+.alert-draft::before {
+	width: 12px;
+	height: 12px;
+	margin-right: 4px;
+	vertical-align: -1px;
 }
 
 .evidence li {
@@ -1888,7 +1911,7 @@ button.danger {
 		justify-self: end;
 	}
 
-	.recent-alerts .alert-assignee {
+	.recent-alerts .alert-sub {
 		grid-column: 1 / -1;
 		order: 3;
 	}

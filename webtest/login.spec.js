@@ -92,6 +92,58 @@ test("세션이 끝나도 보던 주소와 쓰던 메모에서 이어진다", as
 	await expect(page.locator("#alert-notes li")).toHaveCount(1);
 });
 
+test("세션이 끝난 뒤 같은 사용자면 담당자 입력과 줄의 표시가 남고, 다른 사용자면 묻지 않고 넘어가 아무것도 남지 않는다", async ({ page, context, request }) => {
+	const id = await raiseAlert(request);
+	const path = "/#/alerts?id=" + id;
+	const asked = []; // 떠나기 전에 브라우저가 물은 횟수
+	page.on("dialog", (shown) => { asked.push(shown.type()); shown.accept(); });
+	const note = page.getByLabel("새 메모"), input = page.getByLabel("담당자", { exact: true });
+	const marks = page.locator(`#alerts-list li[data-id="${id}"] .alert-draft`).filter({ visible: true });
+	const expire = async () => {
+		await context.clearCookies();
+		await page.evaluate(() => { MiniSIEM.api.request("GET", "/me").catch(() => {}); });
+		await expect(dialog(page)).toBeVisible();
+	};
+
+	await page.goto(path);
+	await note.fill("쓰던 메모");
+	await input.fill("고치던 이름");
+	await expect(marks).toHaveText(["저장하지 않은 메모 있음", "저장하지 않은 담당자 입력 있음"]);
+
+	// 같은 사용자: 보던 화면과 쓰던 글에서 이어진다.
+	await expire();
+	await login(page);
+	await expect(dialog(page)).toBeHidden();
+	await expect(page.locator("#alert-state b")).toHaveText("열림");
+	await expect(note).toHaveValue("쓰던 메모");
+	await expect(input).toHaveValue("고치던 이름");
+	await expect(page.locator("#alert-assigned")).toHaveText("(없음)");
+	await expect(marks).toHaveCount(2);
+	expect(asked).toEqual([]);
+
+	// 다른 사용자: 페이지를 새로 읽는다. 앞 사용자의 글 때문에 새 사용자가 확인 창을 보지 않는다.
+	await expire();
+	await context.route("**/api/v1/login", (route) => route.fulfill({ json: { username: "next-user" } }));
+	await context.route("**/api/v1/me", (route) => route.fulfill({ json: { username: "next-user" } }));
+	await context.route("**/api/v1/dashboard/summary?*", (route) => route.fulfill({ status: 503, json: { code: "search_failed", message: "m", details: null, request_id: "r" } }));
+	await login(page, "next-user");
+	await expect(page.locator("#user-name")).toHaveText("next-user");
+	await expect(page).toHaveURL(/#\/overview$/);
+	expect(asked, "사용자가 바뀔 때는 묻지 않는다").toEqual([]);
+	expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toContain("쓰던 메모");
+	expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toContain("고치던 이름");
+
+	await context.addCookies((await request.storageState()).cookies); // 다음 사용자의 세션
+	await page.goto(path);
+	await expect(page.locator("#alert-state b")).toHaveText("열림");
+	await expect(note).toHaveValue("");
+	await expect(input).toHaveValue("");
+	await expect(marks).toHaveCount(0);
+	expect(await page.content()).not.toContain("고치던 이름");
+	await page.reload();
+	expect(asked, "새 사용자에게는 쓴 글이 없다").toEqual([]);
+});
+
 test("로그인을 묻는 동안 주소가 바뀌면 로그인한 뒤에 그 주소로 가고 초안은 남는다", async ({ page, context, request }) => {
 	const [first, second] = [await raiseAlert(request), await raiseAlert(request)];
 	const go = (hash) => page.evaluate((next) => { location.hash = next; }, hash);
