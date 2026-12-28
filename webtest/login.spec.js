@@ -205,6 +205,61 @@ test("로그인 창이 떠 있는 동안 폭이 1280px을 넘나들면 옆 상�
 	await expect(input).toHaveValue("고치던 이름");
 });
 
+test("로그인 창은 앞 화면을 가리고, 오류가 나타나도 아이디 입력란이 제자리이며, 낮은 창에서도 버튼이 보인다", async ({ page, context }) => {
+	await page.setViewportSize({ width: 1280, height: 600 });
+	await page.goto("/#/search?q=" + encodeURIComponent("source=secret-query") + "&range=1h");
+	const query = page.locator("#search-q");
+	await expect(query).toHaveValue("source=secret-query");
+	await context.clearCookies();
+	await page.locator("#search-form").evaluate((form) => form.requestSubmit());
+	await expect(dialog(page)).toBeVisible();
+
+	for (const media of [{ colorScheme: "light" }, { colorScheme: "dark" }, { colorScheme: "dark", forcedColors: "active" }]) {
+		await page.emulateMedia(media);
+		// 가림막은 불투명하고 화면 전체를 덮는다. 검색식이 있던 자리도 로그인 창의 것이다.
+		const covered = await page.evaluate(() => {
+			const login = document.querySelector("#login-dialog"), back = getComputedStyle(login, "::backdrop").backgroundColor;
+			const box = document.querySelector("#search-q").getBoundingClientRect();
+			const points = [[2, 2], [innerWidth - 2, 2], [2, innerHeight - 2], [innerWidth - 2, innerHeight - 2], [box.left + 5, box.top + 5]];
+			return { back, top: points.every(([x, y]) => document.elementFromPoint(x, y) === login), modals: [...document.querySelectorAll("dialog:modal")].map((el) => el.id) };
+		});
+		expect(covered.back, JSON.stringify(media)).toMatch(/^rgb\(/); // rgba나 transparent가 아니다.
+		expect(covered.top, JSON.stringify(media)).toBe(true);
+		expect(covered.modals.at(-1)).toBe("login-dialog");
+	}
+	await page.emulateMedia({ colorScheme: "light", forcedColors: "none" });
+
+	// 오류가 나타나도 창은 아래로만 커진다. 서버의 시도 제한을 건드리지 않게 응답을 대신한다.
+	const name = dialog(page).getByLabel("아이디"), button = dialog(page).getByRole("button");
+	const before = await name.boundingBox();
+	await page.route("**/api/v1/login", (route) => route.fulfill({ status: 429, headers: { "Retry-After": "57" }, contentType: "application/json",
+		body: JSON.stringify({ code: "rate_limited", message: "로그인에 여러 번 실패했습니다. 57초 뒤에 다시 시도하세요.", details: null, request_id: "e2e" }) }), { times: 1 });
+	await dialog(page).getByLabel("비밀번호").fill("wrong");
+	await dialog(page).getByLabel("비밀번호").press("Enter");
+	await expect(page.locator("#login-error")).toContainText("로그인하지 못함");
+	const after = await name.boundingBox();
+	expect(Math.abs(after.y - before.y)).toBeLessThanOrEqual(1);
+	expect(Math.abs(after.x - before.x)).toBeLessThanOrEqual(1);
+	await expect(button).toBeInViewport({ ratio: 1 });
+	expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+
+	// 확인하는 중: 눌리지 않는 모양이고 focus는 남는다.
+	let release;
+	await page.route("**/api/v1/login", async (route) => { await new Promise((resolve) => { release = resolve; }); await route.continue(); }, { times: 1 });
+	await dialog(page).getByLabel("비밀번호").fill(password);
+	await button.focus();
+	await page.keyboard.press("Enter");
+	await expect(button).toHaveText("확인하는 중…");
+	await expect(button).toHaveAttribute("aria-disabled", "true");
+	await expect(button).toBeFocused();
+	expect(await button.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe("rgba(0, 0, 0, 0)");
+	expect(Math.abs((await name.boundingBox()).y - before.y)).toBeLessThanOrEqual(1);
+	await expect.poll(() => typeof release).toBe("function");
+	release();
+	await expect(dialog(page)).toBeHidden();
+	await expect(query).toHaveValue("source=secret-query");
+});
+
 test("로그인을 묻는 동안 주소가 바뀌면 로그인한 뒤에 그 주소로 가고 초안은 남는다", async ({ page, context, request }) => {
 	const [first, second] = [await raiseAlert(request), await raiseAlert(request)];
 	const go = (hash) => page.evaluate((next) => { location.hash = next; }, hash);

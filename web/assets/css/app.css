@@ -161,6 +161,7 @@ body {
 /* 아이콘은 mask로 넣어 글자색을 따른다. 뜻은 늘 글자가 전한다. 그림은 --i에 둔다.
    아이콘을 가진 요소는 flex로 만들지 않는다. 옆 글자와 기준선이 어긋난다. */
 .app-header h1::before,
+#login-title::before,
 #user::before,
 #app-nav a::before,
 .state::before,
@@ -178,7 +179,8 @@ body {
 	mask: var(--i) center / contain no-repeat;
 }
 
-.app-header h1::before {
+.app-header h1::before,
+#login-title::before {
 	--i: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'><path d='M9 1.5 15.5 4v5c0 3.6-2.6 6.3-6.5 7.5C5.1 15.3 2.5 12.6 2.5 9V4z' fill='none' stroke='%23000' stroke-width='1.6' stroke-linejoin='round'/><path d='M5.5 10h2l1.2-3 1.6 5 1.2-2h1.5' fill='none' stroke='%23000' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/></svg>");
 	width: 18px;
 	height: 18px;
@@ -1849,12 +1851,26 @@ dialog::backdrop {
 	overflow-wrap: anywhere;
 }
 
+/* 세로는 위에서 고정한다. 가운데에 두면 오류가 나타날 때 창이 커지며 입력란이 위로 움직인다. */
 #login-dialog {
 	width: min(22rem, calc(100vw - 2rem));
+	margin: 96px auto auto;
+	padding: 24px;
 	border: 1px solid var(--border);
+	border-radius: var(--radius);
 	background: var(--surface);
 	color: var(--text);
 	overflow-wrap: anywhere;
+}
+
+#login-dialog:focus {
+	outline: none;
+}
+
+@media (max-height: 600px) {
+	#login-dialog {
+		margin-top: min(96px, 10vh);
+	}
 }
 
 /* 세션이 끝난 동안 앞의 화면을 가린다. */
@@ -1864,12 +1880,20 @@ dialog::backdrop {
 
 #login-form {
 	display: grid;
-	gap: 0.75rem;
+	gap: 12px;
 }
 
 #login-form h2,
 #login-note {
 	margin: 0;
+}
+
+#login-title {
+	font-size: 14px;
+}
+
+#login-note {
+	color: var(--text-2);
 }
 
 #login-note:empty {
@@ -1878,7 +1902,39 @@ dialog::backdrop {
 
 #login-form label {
 	display: grid;
-	gap: 0.25rem;
+	gap: 2px;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+/* 아이디와 비밀번호의 모양이 같다. */
+#login-form input {
+	width: 100%;
+	min-height: 32px;
+	color: var(--text);
+	font-size: 13px;
+}
+
+/* 비어 있어도 숨기지 않는다. role="alert"는 접근성 트리에 남아 있어야 첫 글을 읽는다. 간격만 차지하지 않게 한다. */
+#login-error:empty {
+	position: absolute;
+}
+
+#login-error .error-box {
+	margin: 0;
+}
+
+#login-form button {
+	min-height: 32px;
+}
+
+/* 확인하는 중. 눌러도 아무 일도 없다. focus는 남는다. */
+#login-form button[aria-disabled="true"] {
+	border-color: var(--border);
+	background: none;
+	color: var(--muted);
+	font-weight: 400;
+	cursor: default;
 }
 
 button.danger {
@@ -1912,6 +1968,7 @@ button.danger {
 	.histogram-bars > div > div,
 	.share,
 	.app-header h1::before,
+	#login-title::before,
 	#user::before,
 	#app-nav a::before,
 	.state::before,
@@ -1929,6 +1986,12 @@ button.danger {
 
 	.histogram-bars > .selected > div {
 		background: Highlight;
+	}
+
+	/* 색이 정해져 있어 바탕만으로는 눌리는 버튼과 구분되지 않는다. */
+	#login-form button[aria-disabled="true"] {
+		border-color: GrayText;
+		color: GrayText;
 	}
 
 	.histogram-bars > .selected::after {
