@@ -32,7 +32,7 @@
 | UI-OVERVIEW-001 | 중요한 수치와 Alert가 먼저 보이게 함 | 개발 | Overview | UI-GLOBAL-004 | Overview 시나리오 | DONE |
 | UI-OVERVIEW-002 | "최근 15분"의 수와 그 링크로 연 Search의 건수가 구간 시작 1초 안의 이벤트만큼 다름(QA C-10, Low) | 개발 | Overview의 링크 구간. 디자인 변경 전부터 있던 동작 | - | 회귀 테스트 | BACKLOG |
 | UI-SEARCH-001 | 목록을 보며 연달아 조사 | 디자인 → 개발 | Search와 이벤트 상세 | UI-OVERVIEW-001 | Search 시나리오 | IN_PROGRESS |
-| UI-SEARCH-002 | 폭이 좁거나 열이 많으면 message 열이 표 안의 가로 스크롤 뒤로 밀림(QA C-11, Low). 옆 상세를 연 1600~1700px에서 긴 host가 있을 때도 같음 | 디자인 | Search의 기본 열과 좁은 화면의 표 | UI-SEARCH-001 | 결정 뒤 정함 | BACKLOG |
+| UI-SEARCH-002 | 폭이 좁거나 열이 많으면 message 열이 표 안의 가로 스크롤 뒤로 밀림(QA C-11, Low). 옆 상세를 연 채 action, username, host가 길면 1600px에서 160px, 1700px에서 60px, 1920px에서 36px이 표 안에서 넘침(PR #48의 측정). 보통 값에서는 넘치지 않음 | 디자인 | Search의 기본 열과 좁은 화면의 표 | UI-SEARCH-001 | 결정 뒤 정함 | BACKLOG |
 | UI-SEARCH-003 | 상세를 연 채 폭이 1279→1280px, 1599↔1600px을 넘으면 연 줄 위의 긴 IPv6 줄만큼 연 줄이 움직임. 화면 안에는 남음(QA C-12, Low) | 개발 | Search의 자리 맞추기 | UI-SEARCH-001 | 회귀 테스트 | BACKLOG |
 | UI-ALERTS-001 | Alert 분류와 처리 동선 단축 | 디자인 → 개발 | Alerts와 상세 | UI-SEARCH-001 | Alerts 시나리오 | READY |
 | UI-RULES-001 | 규칙 상태와 편집 폼 가독성 | 디자인 → 개발 | Rules | UI-GLOBAL-004 | Rules 시나리오 | READY |
