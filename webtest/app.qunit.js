@@ -122,6 +122,15 @@ QUnit.module("app.js health 표시", function () {
 });
 
 QUnit.module("app.js 탐색", function () {
+	QUnit.test("머리글의 높이를 --header에 넣는다", async function (assert) {
+		const $header = $(".app-header").css("height", "77px");
+		const frame = function () { return new Promise(requestAnimationFrame); };
+		await frame();
+		await frame();
+		assert.equal(document.documentElement.style.getPropertyValue("--header"), "77px");
+		$header.removeAttr("style");
+	});
+
 	QUnit.test("없는 화면은 준비 중으로, 모르는 주소는 기본 화면으로 간다", async function (assert) {
 		await visit("#/overview");
 		await network.take().reply(503, {});

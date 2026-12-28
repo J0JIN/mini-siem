@@ -500,3 +500,246 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
 		}
 	});
 }
+
+test.describe("옆 상세", () => {
+	const IPV6 = "2001:0db8:85a3:08d3:1319:8a2e:0370:7348";
+	const drawer = (page) => page.locator("#event-drawer");
+	const isModal = (page) => drawer(page).evaluate((el) => el.matches(":modal"));
+	const time = (page, i) => rows(page).nth(i).locator(".time");
+	const columns = (page) => page.locator("#search-table th").evaluateAll((all) => all.filter((el) => el.offsetParent).map((el) => el.textContent.split(" ")[0]));
+	const open = async (page, i) => {
+		await time(page, i).click();
+		await expect(drawer(page).locator("pre")).toBeVisible();
+	};
+
+	// 스크롤할 수 있는 범위 안에서만 맞는다. 맨 위에서 위로 당겨진 것과 맨 아래에서 밀린 것은 맞출 수 없다.
+	async function expectSamePlace(page, locator, y) {
+		const { top, bottom } = await page.evaluate(() => ({ top: scrollY === 0, bottom: scrollY + innerHeight >= document.documentElement.scrollHeight - 1 }));
+		const now = (await locator.boundingBox()).y;
+		if (!bottom && !(top && now < y)) expect(Math.abs(now - y), `y가 ${y}에서 ${now}로 움직였다`).toBeLessThan(2);
+	}
+
+	test("1280px에서는 결과 옆에 열고 표에 세 열만 남긴다", async ({ page }) => {
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await openSearch(page, `source=${source}`);
+		const all = await columns(page);
+		expect(all.length).toBeGreaterThan(3);
+		await page.locator("#search-facets > summary").click(); // 접어 둔 분포는 닫은 뒤에도 접혀 있다.
+		await open(page, 5);
+		expect(await isModal(page)).toBe(false);
+		expect(await columns(page)).toEqual(["timestamp", "severity", "message"]);
+		await expect(page.locator("#search-facets")).toBeHidden();
+		await expect(page.locator("#search-narrow-note")).toBeVisible();
+		await expect(time(page, 5)).toHaveAttribute("aria-current", "true");
+		await expect(page.locator("#search-table [aria-current]")).toHaveCount(1);
+		await expect(page.locator("#event-position")).toHaveText("6 / 100");
+		expect((await drawer(page).boundingBox()).width).toBe(400);
+		await expectNoSideScroll(page);
+
+		await drawer(page).getByRole("button", { name: "닫기" }).click();
+		await expect(drawer(page)).toBeHidden();
+		expect(await columns(page)).toEqual(all);
+		await expect(page.locator("#search-facets")).toBeVisible();
+		expect(await page.locator("#search-facets").evaluate((el) => el.open)).toBe(false);
+		await expect(page.locator("#search-table [aria-current]")).toHaveCount(0);
+	});
+
+	test("1600px에서는 열과 분포가 그대로이고, 1279px에서는 모달이다", async ({ page }) => {
+		await page.setViewportSize({ width: 1600, height: 900 });
+		await openSearch(page, `source=${source}`);
+		const all = await columns(page);
+		await open(page, 2);
+		expect(await isModal(page)).toBe(false);
+		expect(await columns(page)).toEqual(all);
+		await expect(page.locator("#search-facets")).toBeVisible();
+		await expect(page.locator("#search-narrow-note")).toBeHidden();
+		expect((await drawer(page).boundingBox()).width).toBe(440);
+		await expectNoSideScroll(page);
+		await page.keyboard.press("Escape"); // 마우스로 열어 focus가 표에 있다.
+		await expect(drawer(page)).toBeHidden();
+
+		await page.setViewportSize({ width: 1279, height: 800 });
+		await open(page, 2);
+		expect(await isModal(page)).toBe(true);
+		expect(await columns(page)).toEqual(all);
+		await expect(page.locator("#search-narrow-note")).toBeHidden();
+		await expect(drawer(page).getByRole("button", { name: "앞 이벤트" })).toBeVisible();
+		await expect(drawer(page).getByRole("button", { name: "다음 이벤트" })).toBeVisible();
+		await expectNoSideScroll(page);
+	});
+
+	for (const width of [1280, 1279]) {
+		test(`${width}px: Enter로 열면 닫기에, Esc로 닫으면 보던 줄에 focus가 있다`, async ({ page }) => {
+			await page.setViewportSize({ width, height: 800 });
+			await openSearch(page, `source=${source}`);
+			await time(page, 3).focus();
+			await page.keyboard.press("Enter");
+			await expect(drawer(page).getByRole("button", { name: "닫기" })).toBeFocused();
+			await page.keyboard.press("Escape");
+			await expect(drawer(page)).toBeHidden();
+			await expect(time(page, 3)).toBeFocused();
+
+			// 앞뒤 버튼으로 옮겼으면 옮겨 간 줄이다.
+			await page.keyboard.press("Enter");
+			const next = drawer(page).getByRole("button", { name: "다음 이벤트" });
+			await next.focus();
+			await page.keyboard.press("Enter");
+			await expect(page.locator("#event-position")).toHaveText("5 / 100");
+			await expect(next).toBeFocused();
+			await expect(time(page, 4)).toHaveAttribute("aria-current", "true");
+			await page.keyboard.press("Escape");
+			await expect(drawer(page)).toBeHidden();
+			await expect(time(page, 4)).toBeFocused();
+			await expect(drawer(page).locator("#event-body > *")).toHaveCount(0);
+		});
+	}
+
+	test("열거나 닫거나 줄을 바꿔도 누른 줄이 화면의 같은 자리에 있다", async ({ page }) => {
+		// 위의 세 줄을 IPv6로 바꿔 두 줄로 만든다. 열이 줄면 한 줄이 되어 아래 줄이 올라온다.
+		await page.route("**/api/v1/events/search", async (route) => {
+			const response = await route.fetch();
+			const body = await response.json();
+			for (const item of body.items.slice(0, 3)) item.src_ip = IPV6;
+			await route.fulfill({ response, json: body });
+		});
+		await page.setViewportSize({ width: 1280, height: 600 });
+		await openSearch(page, `source=${source}`);
+		const height = async (i) => (await rows(page).nth(i).boundingBox()).height;
+		const tall = await height(0);
+		expect(tall, "IPv6가 든 줄은 두 줄이어야 이 검사에 뜻이 있다").toBeGreaterThan(await height(5) + 10);
+
+		await page.evaluate(() => scrollTo(0, 400));
+		const row = rows(page).nth(10);
+		let y = (await row.boundingBox()).y;
+		await open(page, 10);
+		expect(await height(0)).toBeLessThan(tall - 10);
+		await expectSamePlace(page, row, y);
+
+		const other = rows(page).nth(14);
+		y = (await other.boundingBox()).y;
+		await time(page, 14).click();
+		await expect(page.locator("#event-position")).toHaveText("15 / 100");
+		await expectSamePlace(page, other, y);
+
+		await drawer(page).getByRole("button", { name: "닫기" }).click();
+		await expect(drawer(page)).toBeHidden();
+		expect(await height(0)).toBeCloseTo(tall, 0);
+		await expectSamePlace(page, other, y);
+	});
+
+	test("폭이 1280px을 넘나들어도 같은 이벤트, 스크롤, focus가 남고 다시 읽지 않는다", async ({ page }) => {
+		let reads = 0;
+		page.on("request", (request) => { if (/\/api\/v1\/events\/[0-9a-f-]{36}/.test(request.url())) reads++; });
+		await page.setViewportSize({ width: 1280, height: 600 });
+		await openSearch(page, `source=${source}`);
+		await time(page, 0).focus(); // 값이 많은 이벤트라 상세가 화면보다 길다.
+		await page.keyboard.press("Enter");
+		await expect(drawer(page).locator("pre")).toContainText(`"big": ${BIG}`);
+		const value = drawer(page).locator("dl button.value").nth(3);
+		await value.focus();
+		const scrolled = await drawer(page).evaluate((el) => {
+			el.scrollTop = 80;
+			return el.scrollTop;
+		});
+		expect(scrolled).toBe(80);
+
+		for (const [width, modal] of [[1279, true], [1280, false], [1279, true]]) {
+			await page.setViewportSize({ width, height: 600 });
+			await expect.poll(() => isModal(page)).toBe(modal);
+			await expect(drawer(page).locator("pre")).toContainText(`"big": ${BIG}`);
+			await expect(value).toBeFocused();
+			await expect(page.locator("#event-position")).toHaveText("1 / 100");
+			await expect(time(page, 0)).toHaveAttribute("aria-current", "true");
+			expect(await drawer(page).evaluate((el) => el.scrollTop)).toBe(80);
+		}
+		expect(reads).toBe(1);
+
+		// 표에 있던 focus는 모달이 될 때 닫기로 옮긴다. 모달 밖에 남을 수 없다.
+		await page.setViewportSize({ width: 1280, height: 600 });
+		await expect.poll(() => isModal(page)).toBe(false);
+		await time(page, 1).focus();
+		await page.setViewportSize({ width: 1279, height: 600 });
+		await expect(drawer(page).getByRole("button", { name: "닫기" })).toBeFocused();
+		expect(reads).toBe(1);
+	});
+
+	test("읽는 중에 폭이 경계를 넘어도 본문이 채워진다", async ({ page }) => {
+		let release;
+		const held = new Promise((resolve) => { release = resolve; });
+		await page.route(/\/api\/v1\/events\/[0-9a-f-]{36}/, async (route) => {
+			await held;
+			await route.continue();
+		});
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await openSearch(page, `source=${source}`);
+		await time(page, 0).click();
+		await expect(drawer(page).getByRole("status").filter({ hasText: "불러오는 중" })).toBeVisible();
+		await page.setViewportSize({ width: 1279, height: 800 });
+		await expect.poll(() => isModal(page)).toBe(true);
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await expect.poll(() => isModal(page)).toBe(false);
+		release();
+		await expect(drawer(page).locator("pre")).toContainText(`"big": ${BIG}`);
+	});
+
+	test("머리글이 길어져도 옆 상세가 그 뒤에 가리지 않는다", async ({ page }) => {
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await openSearch(page, `source=${source}`);
+		await expect(page.locator("#ingest-status")).toHaveText(/^정상/);
+		const header = () => page.evaluate(() => document.querySelector(".app-header").getBoundingClientRect().bottom);
+		const short = await header();
+		await page.route(/\/api\/v1\/(dashboard\/summary|health)/, (route) => route.abort());
+		await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+		await expect(page.locator("#ingest-status")).toHaveText(/^갱신 못 함/);
+		await expect(page.locator("#health-status")).toHaveText("API 응답 없음");
+		expect(await header(), "머리글이 길어져야 이 검사에 뜻이 있다").toBeGreaterThan(short + 10);
+
+		await open(page, 0);
+		await page.evaluate(() => scrollTo(0, 500));
+		const tall = await page.evaluate(() => document.querySelector(".app-header").offsetHeight);
+		expect(await page.evaluate(() => document.documentElement.style.getPropertyValue("--header"))).toBe(tall + "px");
+		expect(await page.evaluate(() => getComputedStyle(document.documentElement).scrollPaddingTop)).toBe(tall + 8 + "px");
+		expect(Math.abs((await drawer(page).boundingBox()).y - tall - 8)).toBeLessThan(1);
+		expect((await drawer(page).getByRole("button", { name: "닫기" }).boundingBox()).y).toBeGreaterThan(await header());
+	});
+
+	test("세션이 끝나면 로그인 창이 옆 상세를 덮고, 다른 사용자에게 앞의 이벤트가 남지 않는다", async ({ page, context }) => {
+		const login = page.getByRole("dialog", { name: "MiniSIEM 로그인" });
+		const expire = async () => {
+			await page.setViewportSize({ width: 1280, height: 800 });
+			await openSearch(page, `source=${source}`);
+			await open(page, 0);
+			await context.clearCookies();
+			await drawer(page).getByRole("button", { name: "다음 이벤트" }).click();
+			await expect(login).toBeVisible();
+			// 옆 상세는 모달이 아니다. 로그인 창이 모달이라 그 위를 덮어 누를 수 없다.
+			expect(await page.evaluate(() => {
+				const box = document.querySelector("#event-close").getBoundingClientRect();
+				return !!document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2).closest("#event-drawer");
+			})).toBe(false);
+		};
+		const enter = async (name) => {
+			await login.getByLabel("아이디").fill(name);
+			await login.getByLabel("비밀번호").fill(process.env.MINISIEM_PASSWORD);
+			await login.getByLabel("비밀번호").press("Enter");
+		};
+
+		// 같은 사용자가 다시 들어오면 검색을 새로 하고 상세는 닫혀 있다.
+		await expire();
+		await enter(process.env.MINISIEM_USER);
+		await expect(login).toBeHidden();
+		await expect(status(page)).toHaveText(/^이벤트 121건/);
+		await expect(drawer(page)).toBeHidden();
+		await expect(drawer(page).locator("#event-body > *")).toHaveCount(0);
+
+		await expire();
+		await context.route("**/api/v1/login", (route) => route.fulfill({ json: { username: "next-user" } }));
+		await context.route("**/api/v1/me", (route) => route.fulfill({ json: { username: "next-user" } }));
+		await context.route("**/api/v1/dashboard/summary?*", (route) => route.fulfill({ status: 503, json: { code: "search_failed", message: "m", details: null, request_id: "r" } }));
+		await enter("next-user");
+		await expect(page.locator("#user-name")).toHaveText("next-user");
+		await expect(page).toHaveURL(/#\/overview$/);
+		expect(await page.evaluate((text) => document.documentElement.innerHTML.includes(text), source)).toBe(false);
+		expect(await page.evaluate(() => document.documentElement.innerHTML.includes("e2e special"))).toBe(false);
+	});
+});

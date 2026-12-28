@@ -150,7 +150,7 @@ QUnit.module("search.js", function (hooks) {
 
 	QUnit.test("표에 키보드로 들어오면 머리글 뒤의 윗변을 꺼내고, 다른 창에서 돌아온 focus에는 움직이지 않는다", async function (assert) {
 		await (await start("")).reply(200, result([event(1)]));
-		const $header = $("<div>").addClass("app-header").css({ position: "fixed", top: 0, height: "1000000px" }).appendTo("body"); // 표의 윗변보다 아래까지 덮는다.
+		const $header = $(".app-header").css({ position: "fixed", top: 0, height: "1000000px" }); // 표의 윗변보다 아래까지 덮는다.
 		const table = $("#search-table")[0];
 		let moved = 0;
 		table.scrollIntoView = function () { moved++; };
@@ -161,7 +161,7 @@ QUnit.module("search.js", function (hooks) {
 			table.dispatchEvent(new FocusEvent("focus"));
 			assert.equal(moved, 1, "relatedTarget이 없는 focus");
 		} finally {
-			$header.remove();
+			$header.removeAttr("style");
 		}
 	});
 
@@ -934,6 +934,236 @@ QUnit.module("search.js", function (hooks) {
 			assert.true(exporting.aborted);
 			assert.true($("#export-result").text().includes("받기를 취소했습니다"));
 			await take("POST /api/v1/events/search").reply(200, result([event(1)]));
+		});
+	});
+
+	QUnit.module("옆 상세", function (hooks) {
+		const { matchMedia } = window;
+		let wide;
+		hooks.beforeEach(function () {
+			wide = Object.assign(new EventTarget(), { matches: true });
+			window.matchMedia = function (query) { return query === "(min-width: 1280px)" ? wide : matchMedia.call(window, query); };
+		});
+		hooks.afterEach(function () { window.matchMedia = matchMedia; });
+
+		const drawer = function () { return $("#event-drawer")[0]; };
+		const times = function () { return $("#search-table .time"); };
+		// 연 줄의 표시가 붙은 줄의 번호들
+		const marked = function () { return times().map(function (i) { return $(this).attr("aria-current") === "true" ? i : null; }).get(); };
+		const detail = function (i) { return event(i, { message: "detail" + i, raw: {} }); };
+		const later = function () { return new Promise(function (resolve) { setTimeout(resolve, 20); }); }; // 늦게 오는 close 이벤트를 기다린다.
+		const mouse = function (i) { times().eq(i).trigger($.Event("click", { detail: 1 })); };
+		const esc = function (el) { el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); };
+		function cross(matches) {
+			wide.matches = matches;
+			wide.dispatchEvent(new Event("change"));
+		}
+		let started = 0;
+		async function three() {
+			await (await start("side" + ++started)).reply(200, result([event(1), event(2), event(3)], { total: 101, next_cursor: "c1" }));
+		}
+		// 줄을 열고 상세의 요청을 돌려준다.
+		function open(i) {
+			times().eq(i).trigger("click");
+			return network.take();
+		}
+
+		QUnit.test("열면 모달이 아니고 연 줄을 표시한다", async function (assert) {
+			await three();
+			const request = open(1);
+			assert.true(drawer().open);
+			assert.false(drawer().matches(":modal"));
+			assert.deepEqual(marked(), [1]);
+			assert.equal($("#event-position").text(), "2 / 3");
+			assert.equal(document.activeElement.id, "event-close", "키보드로 열면 닫기로 간다");
+			await request.reply(200, detail(2));
+			assert.true($("#event-body").text().includes("detail2"));
+			assert.equal($("#search-narrow-note").length, 1);
+			assert.deepEqual($("#search-table th").map(function () { return this.className; }).get().slice(0, 3), ["", "col-severity", "col-source_type"]);
+		});
+
+		QUnit.test("좁으면 모달로 연다", async function (assert) {
+			wide.matches = false;
+			await three();
+			mouse(0);
+			network.take();
+			assert.true(drawer().matches(":modal"));
+			assert.equal(document.activeElement.id, "event-close", "모달은 마우스로 열어도 focus를 옮긴다");
+			$(drawer()).trigger("click");
+			assert.false(drawer().open, "바깥을 누르면 닫힌다");
+		});
+
+		QUnit.test("다른 줄로 바꾸면 앞 요청을 끊고, 늦게 온 응답은 본문을 덮지 않는다", async function (assert) {
+			await three();
+			mouse(0);
+			assert.equal(document.activeElement, times()[0], "마우스로 열면 focus가 줄에 남는다");
+			const first = network.take();
+			mouse(2);
+			assert.true(first.aborted);
+			assert.deepEqual(marked(), [2]);
+			assert.equal($("#event-position").text(), "3 / 3");
+			assert.equal(document.activeElement, times()[2]);
+			const second = network.take();
+			assert.true(second.name.includes(event(3).id));
+			await first.reply(200, detail(1));
+			assert.false($("#event-body").text().includes("detail1"));
+			await second.reply(200, detail(3));
+			assert.true($("#event-body").text().includes("detail3"));
+			$(drawer()).trigger("click");
+			assert.true(drawer().open, "옆 상세는 자신을 눌러도 닫히지 않는다");
+		});
+
+		QUnit.test("앞뒤 버튼은 이 페이지 안에서만 옮긴다", async function (assert) {
+			await three();
+			await open(1).reply(200, detail(2));
+			$("#event-next").trigger("focus").trigger("click");
+			assert.true(network.take().name.includes(event(3).id));
+			assert.equal($("#event-position").text(), "3 / 3");
+			assert.deepEqual(marked(), [2]);
+			assert.true($("#event-next").prop("disabled"));
+			assert.equal(document.activeElement.id, "event-close", "눌러서 disabled가 되면 닫기로 간다");
+			$("#event-prev").trigger("focus").trigger("click");
+			assert.true(network.take().name.includes(event(2).id));
+			assert.equal(document.activeElement.id, "event-prev", "focus는 누른 버튼에 남는다");
+			assert.false($("#event-next").prop("disabled"));
+			$("#event-prev").trigger("click");
+			assert.true(network.take().name.includes(event(1).id));
+			assert.equal($("#event-position").text(), "1 / 3");
+			assert.true($("#event-prev").prop("disabled"));
+			assert.equal(document.activeElement.id, "event-close");
+			assert.equal(network.count(), 0, "페이지를 넘기는 요청이 없다");
+		});
+
+		QUnit.test("닫으면 보던 줄로 돌아가고 본문을 비우고 요청을 끊는다", async function (assert) {
+			await three();
+			await open(0).reply(200, detail(1));
+			$("#event-next").trigger("focus").trigger("click");
+			const request = network.take();
+			$("#event-close").trigger("focus").trigger("click");
+			assert.false(drawer().open);
+			assert.true(request.aborted);
+			assert.equal(document.activeElement, times()[1], "처음 누른 줄이 아니라 보던 줄");
+			assert.deepEqual(marked(), []);
+			assert.equal($("#event-body").children().length, 0);
+			await later();
+			assert.equal($("#event-body").children().length, 0);
+		});
+
+		QUnit.test("결과가 바뀌면 닫는다", async function (assert) {
+			const acts = {
+				"다음 페이지": function () { button("다음").trigger("click"); },
+				"페이지 크기": function () { $("#search-size").val("50").trigger("change"); },
+				"새 검색": async function () {
+					const changed = hashChanged();
+					submit("other");
+					await changed;
+				},
+				"상세의 관련 검색": async function () {
+					const changed = hashChanged();
+					$("#event-body ul a")[0].click();
+					await changed;
+				},
+			};
+			for (const name of Object.keys(acts)) {
+				await three();
+				await open(0).reply(200, event(1, { username: "kim", raw: {} }));
+				$("#event-next").trigger("focus").trigger("click");
+				const reading = network.take();
+				const link = name === "상세의 관련 검색"; // 링크는 다 읽은 뒤에 있다.
+				if (link) await reading.reply(200, event(2, { username: "kim", raw: {} }));
+				await acts[name]();
+				assert.false(drawer().open, name);
+				if (!link) assert.true(reading.aborted, name + ": 읽던 요청을 끊는다");
+				assert.equal($("#event-body").children().length, 0, name + ": 본문을 비운다");
+				await network.take().reply(200, result([event(4)]));
+				assert.equal(document.activeElement.id, "search-status", name + ": 상세 안에 있던 focus는 상태 글로 간다");
+				assert.deepEqual(marked(), []);
+			}
+		});
+
+		QUnit.test("결과가 그대로면 닫지 않는다", async function (assert) {
+			await three();
+			await open(1).reply(200, detail(2));
+			$("#search-columns input").first().prop("checked", false).trigger("change");
+			assert.true(drawer().open);
+			assert.deepEqual(marked(), [1], "새로 그린 줄에 표시가 다시 붙는다");
+			assert.true($("#event-body").text().includes("detail2"));
+			$("#search-facets > summary").trigger("click");
+			$("#search-help > summary").trigger("click");
+			assert.true(drawer().open);
+			assert.equal(network.count(), 0);
+		});
+
+		QUnit.test("Esc는 상세와 표 안에서만 닫는다", async function (assert) {
+			await three();
+			mouse(0);
+			network.take();
+			for (const el of [$("#search-q")[0], $("#search-size")[0], $("#search-columns > summary")[0], $("#export-csv")[0]]) esc(el);
+			assert.true(drawer().open);
+			esc(times()[2]);
+			assert.false(drawer().open, "표 안");
+			assert.equal(document.activeElement, times()[0], "보던 줄로 간다");
+			open(1);
+			esc($("#event-close")[0]);
+			assert.false(drawer().open, "상세 안");
+			assert.equal(document.activeElement, times()[1]);
+		});
+
+		QUnit.test("폭이 경계를 넘으면 같은 이벤트를 다시 열고, 다시 읽지 않는다", async function (assert) {
+			await three();
+			await open(1).reply(200, detail(2));
+			$("#event-next").trigger("focus");
+			cross(false);
+			assert.true(drawer().matches(":modal"));
+			await later();
+			assert.true(drawer().open, "늦게 온 close 이벤트가 닫지 않는다");
+			assert.true($("#event-body").text().includes("detail2"));
+			assert.deepEqual(marked(), [1]);
+			assert.equal($("#event-position").text(), "2 / 3");
+			assert.equal(document.activeElement.id, "event-next", "상세 안의 focus는 그대로다");
+			cross(true);
+			assert.true(drawer().open);
+			assert.false(drawer().matches(":modal"));
+			await later();
+			assert.true($("#event-body").text().includes("detail2"));
+			assert.equal(document.activeElement.id, "event-next");
+			assert.equal(network.count(), 0);
+
+			times().eq(2).trigger("focus");
+			cross(false);
+			assert.equal(document.activeElement.id, "event-close", "모달 밖에 focus가 남지 않는다");
+			await later();
+		});
+
+		QUnit.test("읽는 중에 폭이 경계를 넘어도 요청이 이어진다", async function (assert) {
+			await three();
+			const request = open(1);
+			cross(false);
+			await later();
+			cross(true);
+			await later();
+			assert.false(request.aborted);
+			await request.reply(200, detail(2));
+			assert.true($("#event-body").text().includes("detail2"));
+
+			// 닫혀 있으면 폭이 바뀌어도 열지 않는다.
+			$("#event-close").trigger("click");
+			cross(false);
+			assert.false(drawer().open);
+		});
+
+		QUnit.test("화면을 떠나면 닫고 폭을 더 듣지 않는다", async function (assert) {
+			await three();
+			const request = open(0);
+			const old = drawer();
+			let removed = 0;
+			wide.removeEventListener = function (type, listener) { removed++; EventTarget.prototype.removeEventListener.call(this, type, listener); };
+			await visit("#/blank");
+			assert.true(request.aborted);
+			assert.false(old.open);
+			assert.equal(removed, 1);
+			cross(false);
+			assert.false(old.open);
 		});
 	});
 });

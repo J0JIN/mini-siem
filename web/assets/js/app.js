@@ -195,6 +195,9 @@
 	MiniSIEM.refresh = reload;
 
 	$(function () {
+		// 고정된 머리글은 문구에 따라 높이가 바뀐다. 그 아래에 붙는 것과 scroll-padding-top이 이 값을 쓴다.
+		const header = $(".app-header")[0];
+		new ResizeObserver(function () { document.documentElement.style.setProperty("--header", header.offsetHeight + "px"); }).observe(header);
 		checkHealth();
 		$(document).on("visibilitychange", pollHealth);
 		setInterval(pollHealth, REFRESH_MS); // 요약의 주기는 화면을 옮길 때마다 다시 재므로 따로 둔다.
