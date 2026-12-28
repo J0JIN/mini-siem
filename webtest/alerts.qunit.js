@@ -1568,7 +1568,7 @@ QUnit.module("alerts.js", function (hooks) {
 			}
 		}
 
-		QUnit.test("상태 변경이 401로 끝나고 다시 로그인하면 focus가 사라지지 않고 실패 안내의 버튼으로 간다", async function (assert) {
+		QUnit.test("상태 변경이 401로 끝나고 다시 로그인하면 focus가 사라지지 않고 상세의 닫기로 간다", async function (assert) {
 			await openDetail();
 			button("조사 중으로 변경").trigger("focus").trigger("click");
 			await take("PATCH /api/v1/alerts/a1/status").reply(401, EXPIRED);
@@ -1577,8 +1577,7 @@ QUnit.module("alerts.js", function (hooks) {
 			const closed = new Promise(function (resolve) { $("#login-dialog").one("close", function () { setTimeout(resolve); }); }); // close 이벤트는 닫힌 뒤에 온다.
 			await signIn();
 			await closed;
-			assert.true(drawer().contains(document.activeElement), document.activeElement.outerHTML.slice(0, 80));
-			assert.notStrictEqual(document.activeElement, document.body);
+			assert.equal(document.activeElement.id, "alert-close", "같은 주소로 다시 읽으면서 옮긴다");
 		});
 
 		QUnit.test("로그인을 받는 동안 주소의 조건이 바뀌어 있으면 상세를 닫을 때 id만 뺀다", async function (assert) {

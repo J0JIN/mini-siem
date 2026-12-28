@@ -1538,7 +1538,7 @@ dialog::backdrop {
 		position: static;
 	}
 
-	#alert-notice {
+	#alert-drawer #alert-notice { /* 위의 규칙보다 명시도가 낮으면 진다. */
 		scroll-margin-top: 0;
 	}
 }

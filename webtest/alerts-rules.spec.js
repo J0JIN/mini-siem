@@ -490,14 +490,17 @@ test("1280px부터 상세는 목록 옆에 열리고, 앞뒤 버튼과 뒤로 �
 	await expect.poll(async () => (await box(drawer(page))).width).toBe(440);
 	await note.fill("쓰던 메모");
 	// 맨 아래까지 내리면 모달에서 보이는 높이가 늘어 스크롤이 끝에 걸린다. 양쪽 폭에서 여유가 있는 자리에서 잰다.
-	await page.locator("#alert-assignee-form").evaluate((el) => el.scrollIntoView({ block: "start" }));
-	expect(await drawer(page).evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+	const room = () => drawer(page).evaluate((el) => [Math.round(el.scrollTop), Math.round(el.scrollHeight - el.clientHeight - el.scrollTop)]); // 위와 아래에 남은 스크롤
+	await drawer(page).evaluate((el) => { el.scrollTop = el.scrollHeight - el.clientHeight - 120; });
+	expect((await room())[0]).toBeGreaterThan(0);
+	expect((await room())[1]).toBeGreaterThan(100);
 	const at = await inside();
 	await page.setViewportSize({ width: 1279, height: 800 });
 	await expect.poll(modal).toBe(true);
 	await expect(drawer(page)).toBeVisible();
 	await expect(position).toHaveText("1 / 3");
 	await expect(note).toBeFocused();
+	for (const left of await room()) expect(left, "모달에서도 스크롤이 끝에 걸리지 않는다").toBeGreaterThan(0);
 	expect(Math.abs(await inside() - at), "모달에서 메모 입력란의 자리").toBeLessThanOrEqual(2);
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await expect.poll(modal).toBe(false);
@@ -555,6 +558,7 @@ for (const [name, viewport, stuck] of [["옆 상세", { width: 1280, height: 600
 		const head = await box(header);
 		if (!stuck) {
 			await expect(notice).not.toBeInViewport();
+			expect(await notice.evaluate((el) => getComputedStyle(el).scrollMarginTop), "붙지 않을 때는 여백을 되돌리지 않는다").toBe("0px");
 			return;
 		}
 		await expect(notice).toBeInViewport();
