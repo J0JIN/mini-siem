@@ -399,6 +399,26 @@ test("결과 요약 줄에서 페이지를 넘기면 스크롤과 focus가 그 �
 	await expect(status(page)).toBeFocused(); // 누른 "이전"은 첫 페이지에서 꺼진다.
 });
 
+test("응답이 온 뒤의 같은 자리를 두 번 누른 둘째 누름으로 다시 눌러도 한 페이지만 넘어간다", async ({ page }) => {
+	await openSearch(page, `source=${source}`);
+	await page.getByLabel("페이지 크기").selectOption("50");
+	await expect(status(page)).toHaveText(/중 1~50번째/);
+	for (const pager of [page.locator("#search-pager"), page.locator(".search-list .pager")]) {
+		const next = pager.getByRole("button", { name: "다음" });
+		await next.scrollIntoViewIfNeeded();
+		const box = await next.boundingBox();
+		const at = [box.x + box.width / 2, box.y + box.height / 2];
+		await page.mouse.click(...at);
+		await expect(status(page)).toHaveText(/중 51~100번째/);
+		// 새로 그린 버튼이 같은 자리에 있으면 둘째 누름이 거기에 닿는다. 아래쪽은 focus가 위로 가며 자리가 달라질 수 있다.
+		await page.mouse.click(...at, { clickCount: 2 });
+		await page.waitForTimeout(500);
+		await expect(status(page)).toHaveText(/중 51~100번째/);
+		await page.locator("#search-pager").getByRole("button", { name: "이전" }).press("Enter");
+		await expect(status(page)).toHaveText(/중 1~50번째/);
+	}
+});
+
 test("위에서 넘기고 응답을 기다리는 동안 친 글자와 스크롤한 자리가 그대로다", async ({ page }) => {
 	await page.setViewportSize({ width: 1280, height: 400 });
 	await openSearch(page, `source=${source}`);

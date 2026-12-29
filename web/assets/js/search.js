@@ -561,7 +561,11 @@
 			$results.append($("<p>").addClass("note picked").append("막대에서 고른 구간입니다. ", total === 0 || !hidden ? "" :
 				(histogram.buckets.length <= 1 ? "구간이 하나뿐이라" : "결과가 1건뿐이라") + " 막대그래프는 숨겼습니다. ",
 			// 두 번 누르면 두 번 돌아간다. 꺼진 버튼은 focus를 잃으므로 결과가 오면 결과 요약으로 보낸다.
-			button("이전 기간으로").on("click", function () { this.disabled = refocus = true; history.back(); })));
+			button("이전 기간으로").on("click", function (event) {
+				if (event.detail > 1) return; // 두 번 누른 둘째가, 돌아가 새로 그린 화면의 이 버튼에 닿았다.
+				this.disabled = refocus = true;
+				history.back();
+			})));
 		}
 		if (total === 0) {
 			$status.text("이벤트 0건" + took);
@@ -607,7 +611,14 @@
 
 	// top은 결과 요약 줄의 것이다.
 	function pager(page, next, top) {
-		const go = function (to) { return function () { topFocus = top ? this.textContent : null; run(to); }; };
+		// 두 번 누른 둘째는 받지 않는다. 응답이 빠르면 새로 그린 같은 자리의 버튼에 닿아 두 페이지를 넘긴다. 키보드의 click은 detail이 0이다.
+		const go = function (to) {
+			return function (event) {
+				if (event.detail > 1) return;
+				topFocus = top ? this.textContent : null;
+				run(to);
+			};
+		};
 		return $("<div>").addClass("pager").append(
 			button("이전").prop("disabled", page === 0).on("click", go(page - 1)),
 			$("<span>").text((page + 1) + "페이지"),

@@ -122,6 +122,7 @@
 	function histogram(pick, hint) {
 		let buckets, width, idle, $slots;
 		let index = -1;
+		let touch = false;  // 마지막 누름이 터치였다.
 		let tapped = false; // 터치에는 가리키기가 없어, 처음 누르면 건수를 보여 주고 다시 누르면 넘어간다.
 
 		const $readout = $("<p>").addClass("histogram-readout");
@@ -171,8 +172,13 @@
 			if (i >= 0) select(i);
 		}).on("mouseleave blur", function () { select(-1); })
 			.on("focus", function () { if (index < 0) select(0); })
-			.on("pointerdown", function (event) { tapped = event.originalEvent.pointerType === "touch" && slotAt(event.target) !== index; })
-			.on("click", function () { if (!tapped) choose(); })
+			.on("pointerdown", function (event) {
+				touch = event.originalEvent.pointerType === "touch";
+				tapped = touch && slotAt(event.target) !== index;
+			})
+			// 마우스로 두 번 누른 둘째는, 그사이 새로 그린 같은 자리의 막대에 닿았을 수 있어 받지 않는다.
+			// 터치는 첫 누름이 건수 보기이고 둘째가 이동이며, 새로 그린 막대의 첫 누름은 다시 건수 보기다.
+			.on("click", function (event) { if (!tapped && (touch || !(event.detail > 1))) choose(); })
 			.on("keydown", function (event) {
 				if (event.key === "Enter") choose();
 				const next = { ArrowLeft: index - 1, ArrowDown: index - 1, ArrowRight: index + 1, ArrowUp: index + 1,

@@ -473,6 +473,59 @@ QUnit.module("search.js", function (hooks) {
 		assert.equal(document.activeElement.id, "search-status");
 	});
 
+	QUnit.test("두 번 누른 둘째 누름은 새로 그린 같은 자리의 버튼과 막대를 움직이지 않는다", async function (assert) {
+		// 응답이 빠르면 둘째 누름 전에 화면이 새로 그려진다. 브라우저는 둘째 click의 detail을 2로 준다.
+		const second = function () { return $.Event("click", { detail: 2 }); };
+		const wait = function (ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); };
+		const pages = { total: 301, next_cursor: "c1" };
+		await (await start("source=sshd")).reply(200, result([event(1), event(2)], pages));
+		topButton("다음").trigger(second());
+		button("다음").trigger(second());
+		assert.equal(network.count(), 0, "페이지를 넘기지 않는다");
+
+		// 마우스로 막대를 두 번 누른 둘째도 같다.
+		const press = function (type, detail) {
+			$(".histogram-bars > div")[1].dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: type }));
+			$(".histogram-bars > div")[1].dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+			$(".histogram-bars > div")[1].dispatchEvent(new PointerEvent("click", { bubbles: true, pointerType: type, detail: detail }));
+		};
+		const here = location.hash;
+		press("mouse", 2);
+		await wait(20);
+		assert.equal(location.hash, here);
+
+		// 터치는 첫 누름이 건수 보기, 둘째가 이동이다. 빠르게 두 번 두드려도 넘어가고, 새로 그린 막대의 첫 누름은 다시 건수 보기다.
+		$(".histogram-bars").trigger("mouseleave"); // 마우스가 가리켜 둔 막대를 푼다.
+		press("touch", 1);
+		await wait(20);
+		assert.equal(location.hash, here);
+		let moved = hashChanged();
+		press("touch", 2);
+		await moved;
+		const narrowed = location.hash;
+		await network.take().reply(200, result([event(1), event(2)], pages));
+		press("touch", 3);
+		await wait(20);
+		assert.equal(location.hash, narrowed, "셋째 누름은 새 막대의 첫 누름이다");
+
+		// "이전 기간으로"의 둘째 누름은 돌아가지 않는다. 첫 누름과 키보드는 돌아간다.
+		button("이전 기간으로").trigger(second());
+		await wait(20);
+		assert.deepEqual([location.hash, button("이전 기간으로").prop("disabled")], [narrowed, false]);
+		moved = hashChanged();
+		button("이전 기간으로").trigger($.Event("click", { detail: 0 }));
+		await moved;
+		assert.equal(location.hash, here);
+		await network.take().reply(200, result([event(1), event(2)], pages));
+
+		// 마우스의 첫 누름과 키보드의 click은 넘긴다.
+		topButton("다음").trigger($.Event("click", { detail: 1 }));
+		await network.take().reply(200, result([event(3)], { total: 301, next_cursor: "c2" }));
+		topButton("다음").trigger($.Event("click", { detail: 0 }));
+		assert.equal(network.take().body.cursor, "c2");
+		await visit("#/blank");
+	});
+
 	// ---- 적용하지 않은 조건 ----
 
 	// 날짜 입력은 0초를 빼고 돌려준다.
