@@ -134,6 +134,34 @@ func TestRuleCRUD(t *testing.T) {
 	if updated.RuleSpec != changed || updated.ID != first.ID || !updated.CreatedAt.Equal(base) || !updated.UpdatedAt.Equal(base.Add(time.Minute)) {
 		t.Errorf("updated = %+v", updated)
 	}
+	// 켜고 끄기만 하면 UpdatedAt이 그대로다. Alert의 관련 검색이 이 시각으로 검색식이 그대로인지 판단한다.
+	// 다른 내용을 함께 바꾸면 바뀐다. 어느 쪽이든 바로 실행 대상이 된다.
+	at := time.Minute
+	for i, tt := range []struct {
+		step   string
+		change func(*RuleSpec)
+		moved  bool
+	}{
+		{"켬", func(r *RuleSpec) { r.Enabled = true }, false},
+		{"그대로", func(*RuleSpec) {}, false},
+		{"끔", func(r *RuleSpec) { r.Enabled = false }, false},
+		{"검색식", func(r *RuleSpec) { r.Query = "severity>=5" }, true},
+		{"켜면서 임계치", func(r *RuleSpec) { r.Enabled, r.Threshold = true, 3 }, true},
+	} {
+		now := time.Duration(i+2) * time.Minute
+		if tt.moved {
+			at = now
+		}
+		tt.change(&changed)
+		updated = must[Rule](t)(s.at(now).UpdateRule(ctx, "tester", first.ID, changed))
+		var next time.Time
+		if err := s.pool.QueryRow(ctx, "SELECT next_run_at FROM rules WHERE id::text = $1", first.ID).Scan(&next); err != nil {
+			t.Fatal(err)
+		}
+		if updated.RuleSpec != changed || !updated.UpdatedAt.Equal(base.Add(at)) || !next.Equal(base.Add(now)) {
+			t.Errorf("%s: %+v, 다음 실행 %v", tt.step, updated, next)
+		}
+	}
 	if got := must[[]Rule](t)(s.ListRules(ctx)); !slices.Equal(got, []Rule{updated, second}) {
 		t.Errorf("ListRules = %+v", got)
 	}

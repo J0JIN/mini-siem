@@ -869,7 +869,7 @@ curl -b .minisiem-cookie -H 'Content-Type: application/json' -d '{"body":"정기
 - 화면과 상단은 30초마다 요청 하나로 함께 갱신한다. 탭이 보이지 않으면 멈추고 돌아오면 바로 갱신한다.
 - 상단의 수집 상태는 마지막 수집이 5분 이내면 "정상", 넘으면 "멈춤"이다. 서버의 시각끼리 비교하므로 브라우저의 시계와 관계없다. 이벤트가 드물게 들어오는 환경에서는 장애가 아니어도 "멈춤"이 될 수 있다.
 - 갱신하지 못하면 이전 값을 두고 언제의 값인지 표시한다. 한 번도 읽지 못한 값은 0이 아니라 "확인 못 함"이다.
-- "최근 15분"을 눌러 여는 검색은 구간을 초에 맞추므로, 경계의 1초 안에 이벤트가 있으면 건수가 조금 다를 수 있다.
+- "최근 15분"을 눌러 여는 검색은 서버가 그 수를 센 구간을 그대로 쓴다. 그 뒤에 수집된 이벤트가 있으면 검색의 건수가 더 많을 수 있다.
 
 아래는 화면이 쓰는 API다.
 
@@ -880,7 +880,8 @@ curl -b .minisiem-cookie 'http://127.0.0.1:8080/api/v1/dashboard/summary?from=20
 # {"from":"2026-12-24T00:00:00Z","to":"2026-12-24T01:00:00Z",
 #  "events":{"total":120,"histogram":{"interval_seconds":60,"buckets":[{"start":"2026-12-24T00:00:00Z","count":2},...]},
 #   "severity":[{"value":3,"count":90},...],"source_type":[...],"src_ip":[{"value":null,"count":70},{"value":"10.0.0.8","count":5},...],
-#   "username":[{"value":"","count":70},...],"last_15m":31,"last_ingested_at":"2026-12-24T01:00:12.345Z","error":null},
+#   "username":[{"value":"","count":70},...],"last_15m":31,"last_15m_from":"2026-12-24T00:45:20.123Z","last_15m_to":"2026-12-24T01:00:20.123Z",
+#   "last_ingested_at":"2026-12-24T01:00:12.345Z","error":null},
 #  "alerts":{"open":3,"severity":[{"value":4,"count":3}],"recent":[{"id":"...",...}],"error":null}}
 ```
 
@@ -889,7 +890,7 @@ curl -b .minisiem-cookie 'http://127.0.0.1:8080/api/v1/dashboard/summary?from=20
 - 분포는 상위 10개다. 값이 없는 이벤트도 한 값으로 세며, `src_ip`는 `null`, `username`은 빈 문자열이다. `src_ip`와 `username`은 원본에서 하나씩 따로 구하므로 그사이 저장된 이벤트가 더 들어갈 수 있다.
 - 보관 기간(30일)보다 오래된 구간은 분 단위 집계와 원본이 지워지는 시점이 달라 `total`이 원본이나 검색의 건수와 다를 수 있다.
 - `events`에서 이벤트를 직접 지워도 분 단위 집계에는 남는다. `events_per_minute`도 함께 정리해야 `total`이 맞는다.
-- `last_15m`은 요청한 구간과 관계없이 발생 시각이 최근 15분인 이벤트 수다. 분에 맞추지 않는다.
+- `last_15m`은 요청한 구간과 관계없이 발생 시각이 최근 15분인 이벤트 수다. 분에 맞추지 않는다. `last_15m_from`(포함)과 `last_15m_to`(포함하지 않음)가 실제로 센 구간이고, 검색의 `from`, `to`에 그대로 넣으면 같은 이벤트를 센다.
 - `last_ingested_at`은 발생 시각과 관계없이 마지막에 저장된 이벤트의 수집 시각이다. 보관 중인 이벤트가 없으면 `null`이다. 동시에 저장된 요청이 있으면 실제보다 그 요청들의 간격만큼 이를 수 있다. `system.parts`를 읽어 구하므로, ClickHouse 계정을 따로 만들어 권한을 줄이면 이 테이블의 `SELECT` 권한을 줘야 한다. 없으면 `events` 전체가 `search_failed`다.
 - `alerts`는 요청한 구간과 관계없는 현재 상태다. `open`과 `severity`는 `open`인 Alert만 세고, `recent`는 모든 상태에서 만든 시각이 늦은 10개다.
 - 이벤트와 Alert는 저장소가 달라 한쪽을 읽지 못해도 200으로 온다. 읽지 못한 쪽에는 `error`(`code`, `message`)만 있고 나머지 필드가 없다. 둘 다 읽지 못해도 200이다.

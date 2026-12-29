@@ -964,6 +964,22 @@ test("좁은 화면에서 끊을 곳이 없는 긴 값의 오류도 옆으로 �
 	await expect(page.locator("#app-reports")).toBeEmpty();
 });
 
+test("규칙을 껐다 켜도 Alert의 관련 검색은 규칙의 검색식을 쓰고, 검색식을 고치면 그룹만 쓴다", async ({ page, request }) => {
+	await send(request, 5, { username: "kim" });
+	const id = await create(request);
+	await request.post(`/api/v1/rules/${id}/run`);
+	const { items: [alert] } = await (await request.get("/api/v1/alerts?rule_id=" + id)).json();
+	for (const enabled of [true, false]) {
+		expect((await request.put("/api/v1/rules/" + id, { data: spec({ enabled }) })).status()).toBe(200);
+	}
+	await page.goto("/#/alerts?id=" + alert.id);
+	await expect(drawer(page)).toContainText("규칙의 검색식과 그룹으로 찾습니다");
+
+	expect((await request.put("/api/v1/rules/" + id, { data: spec({ query: `source=${source} severity>=1` }) })).status()).toBe(200);
+	await page.reload();
+	await expect(drawer(page)).toContainText("Alert를 만든 뒤 규칙이 바뀌어 그룹만으로 찾습니다");
+});
+
 test("목록을 이어 읽고, 조건은 새로고침과 뒤로 가기에서 남는다", async ({ page, request }) => {
 	await send(request, 60, (i) => ({ username: "user" + i }));
 	const id = await create(request, { threshold: 1 });

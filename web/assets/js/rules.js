@@ -107,6 +107,14 @@
 	let notice = "";   // 주소를 바꾼 다음 화면에 보여 줄 알림
 	const drafts = new Map(); // 저장하지 않고 떠난 수정. 새로고침하면 사라진다.
 
+	// 저장하지 않은 수정은 새로고침하거나 창을 닫으면 사라진다. 그 전에 브라우저가 묻게 한다.
+	// 사용자가 바뀌어 페이지를 새로 읽을 때는 login.js가 이 이름으로 푼다.
+	$(window).on("beforeunload.drafts", function (event) {
+		if (!drafts.size && !(editing && dirty())) return;
+		event.preventDefault();
+		if (event.originalEvent) event.originalEvent.returnValue = true; // preventDefault만으로는 묻지 않는 브라우저가 있다.
+	});
+
 	function path(id) { return "/rules/" + encodeURIComponent(id); }
 	function input(name) { return $("#rule-" + name); }
 	function differs(a, b) { return FIELDS.filter(function (name) { return a[name] !== b[name]; }); }
@@ -298,7 +306,9 @@
 		const last = !run ? "실행한 적 없음" :
 			(run.success ? "성공" : "실패: " + (ERROR_CODES[run.error_code] || run.error_code)) + " · " + format.time(run.finished_at).slice(0, 19);
 		if (!rule.enabled) return ["unknown", "꺼짐 · " + (run ? "마지막 실행 " : "") + last];
-		const updated = Date.parse(rule.updated_at), finished = run ? Date.parse(run.finished_at) : 0;
+		// 켜고 끄는 것은 updated_at을 바꾸지 않는다. 방금 켠 규칙은 켠 시각부터 센다.
+		// ponytail: 다시 읽으면 켠 시각을 잃어, 오래 꺼 둔 규칙은 첫 실행까지 "멈춤"으로 보인다. 없애려면 서버가 켠 시각을 줘야 한다.
+		const updated = Math.max(Date.parse(rule.updated_at), rule.turnedOn || 0), finished = run ? Date.parse(run.finished_at) : 0;
 		// window는 적어도 이 길이다. 실행이 이보다 늦으면 어느 평가에도 들어가지 않는 이벤트가 생길 수 있다.
 		const waited = api.now() - Math.max(updated, finished);
 		if (waited > 2 * (rule.schedule_seconds + SLACK_SECONDS) * 1000) {
@@ -354,6 +364,7 @@
 			}
 		}
 		end(rule.id);
+		if (sent && want && saved && saved.enabled) saved.turnedOn = api.now();
 		if (saved) accept(saved);
 		if ($box) signal.aborted ? MiniSIEM.report($box) : $error.empty().append($box);
 		else if (!signal.aborted) $notice.text(message);
@@ -383,6 +394,7 @@
 
 	function edit(id, rule) {
 		const draft = drafts.get(id);
+		drafts.delete(id); // 이제 폼에 있다. 떠날 때 고친 것이 남아 있으면 다시 넣는다.
 		editing = { id: id, rule: rule };
 		clearProblems();
 		$checkStatus.empty();
@@ -603,7 +615,7 @@
 		} else {
 			$checkStatus.text((run ? "실행 결과: " : "미리보기 결과: ") + (data.detections.length ? "임계치를 넘은 그룹 " +
 				format.count(data.detections.length) + "개" + (data.truncated ? " 이상" : "") : "임계치를 넘은 그룹이 없습니다."));
-			// updated_at은 규칙을 고칠 때마다 바뀐다. 평가한 뒤에도 같으면 이 검색식으로 평가한 것이다.
+			// updated_at은 켜고 끄는 것 말고 규칙을 고칠 때마다 바뀐다. 평가한 뒤에도 같으면 이 검색식으로 평가한 것이다.
 			const same = now && now.updated_at === rule.updated_at;
 			$result.append(same ? null : $("<p>").append($("<span>").addClass("state state-warning").text((now ?
 				"화면을 연 뒤 다른 곳에서 규칙이 바뀌었습니다. 지금 내용을 다시 읽었습니다." : "평가한 규칙이 화면의 규칙과 같은지 확인하지 못했습니다.") +

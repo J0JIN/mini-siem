@@ -38,8 +38,14 @@ func TestDashboard(t *testing.T) {
 		insert("default", now.Add(offset), now, 1<<i)
 	}
 	insert("other", now.Add(-time.Minute), now, 8)
-	if d, err := store.Dashboard(ctx, scope, now); err != nil || d.Last15m != 2+4 || d.Total != 1+2+4 {
-		t.Errorf("최근 %d건, 전체 %d건, %v", d.Last15m, d.Total, err)
+	d, err := store.Dashboard(ctx, scope, now.Add(time.Microsecond)) // 밀리초 아래는 버린다.
+	if err != nil || d.Last15m != 2+4 || d.Total != 1+2+4 || !d.Last15mFrom.Equal(now.Add(-recentSpan)) || !d.Last15mTo.Equal(now) {
+		t.Errorf("최근 %d건(%v~%v), 전체 %d건, %v", d.Last15m, d.Last15mFrom, d.Last15mTo, d.Total, err)
+	}
+	// 화면은 이 구간으로 검색을 연다. 양 끝에 든 이벤트까지 같은 수여야 한다.
+	found, err := store.Search(ctx, search.Query{}, search.Scope{TenantID: "default", From: d.Last15mFrom, To: d.Last15mTo}, search.Page{Size: 1})
+	if err != nil || found.Total != d.Last15m {
+		t.Errorf("같은 구간의 검색 %d건, 최근 %d건, %v", found.Total, d.Last15m, err)
 	}
 
 	// 발생 시각이 과거여도 마지막에 저장된 것을 찾고, 병합하거나 다른 tenant가 뒤에 저장해도 같다.
