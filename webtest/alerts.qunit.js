@@ -132,6 +132,57 @@ QUnit.module("alerts.js", function (hooks) {
 		assert.equal($("#alerts-error").children().length, 0);
 	});
 
+	QUnit.test("폼이 목록을 만든 조건과 다르면 알리고, 되돌리거나 다시 조회하면 지운다", async function (assert) {
+		const request = await start("#/alerts?status=open&rule_id=" + RULE);
+		const changed = function () { return $("#alerts-form label.changed").map(function () { return $(this).children(":last").attr("id"); }).get(); };
+		const $stale = $(".search-bar .stale"), $note = $("#alerts-form .unapplied"), $live = $("#alerts-form [role=status]");
+		$("#alerts-severity").val("4").trigger("change");
+		assert.deepEqual(changed(), [], "목록이 오기 전에는 비교할 것이 없다");
+		await request.reply(200, { items: [alert(1)], next_cursor: null });
+		assert.deepEqual(changed(), ["alerts-severity"], "기다리는 동안 고친 것은 목록이 오면 알린다");
+		assert.equal($("#alerts-form label.changed").text().replace(/\s+/g, " ").trim().slice(0, 8), "심각도 · 바뀜");
+		assert.false($note.prop("hidden"));
+		// 규칙의 이름은 목록보다 늦게 와도 지금의 이름으로 적는다.
+		assert.equal($stale.text(), "· 아래는 바꾸기 전의 조건입니다 (상태 " + $("#alerts-status-filter option[value=open]").text() + ", 규칙 " + HTML + ")");
+		assert.equal($stale.find("img").length, 0);
+		assert.equal($live.text(), "바꾼 조건을 아직 적용하지 않았습니다.");
+		$("#alerts-severity").val("").trigger("change");
+		assert.deepEqual([changed(), $note.prop("hidden"), $stale.prop("hidden"), $live.text()], [[], true, true, ""]);
+
+		$("#alerts-range").val("custom").trigger("change");
+		$("#alerts-from").val("2026-12-24T09:00:00").trigger("input");
+		assert.deepEqual(changed(), ["alerts-range", "alerts-from"]);
+		$("#alerts-range").val("").trigger("change");
+		assert.deepEqual(changed(), [], "직접 지정이 아니면 시작과 끝은 조건이 아니다");
+
+		$("#alerts-status-filter").val("").trigger("change");
+		$("#alerts-rule").val("").trigger("change");
+		assert.deepEqual(changed(), ["alerts-status-filter", "alerts-rule"]);
+		const moved = hashChanged();
+		$("#alerts-form").trigger("submit");
+		await moved;
+		assert.deepEqual([changed(), $note.prop("hidden")], [["alerts-status-filter", "alerts-rule"], false], "조회하는 동안에는 그대로다");
+		await take("GET /api/v1/alerts").reply(500, DOWN);
+		assert.deepEqual([changed(), $note.prop("hidden"), $live.text()], [[], true, ""], "실패하면 지운다");
+		$("#alerts-severity").val("4").trigger("change");
+		assert.deepEqual([changed(), $stale.prop("hidden")], [[], true], "읽지 못하면 비교할 목록이 없다");
+		$("#alerts-form").trigger("submit");
+		await hashChanged();
+		await take("GET /api/v1/alerts").reply(200, { items: [], next_cursor: null });
+		$("#alerts-severity").val("").trigger("change");
+		assert.equal($stale.text(), "· 아래는 바꾸기 전의 조건입니다 (심각도 " + $("#alerts-severity option[value=4]").text() + ")");
+		$("#alerts-severity").val("4"); // 주소와 같게 두고 끝낸다.
+		$("#alerts-form").trigger("submit");
+		await take("GET /api/v1/alerts").reply(200, { items: [], next_cursor: null });
+		$("#alerts-severity").val("").trigger("change");
+		const cleared = hashChanged();
+		$("#alerts-form").trigger("submit");
+		await cleared;
+		await take("GET /api/v1/alerts").reply(200, { items: [], next_cursor: null });
+		$("#alerts-status-filter").val("open").trigger("change");
+		assert.equal($stale.text(), "· 아래는 바꾸기 전의 조건입니다 (조건 없음)");
+	});
+
 	QUnit.test("조건이 잘못되면 서버의 이유를 보여 주고 다시 시도는 없다", async function (assert) {
 		await (await start("#/alerts?severity=9")).reply(400, { code: "invalid_filter", message: "m", details: { errors: [{ field: "severity", message: HTML }] }, request_id: "r" });
 		assert.equal($("#alerts-error li").text(), "severity: " + HTML);

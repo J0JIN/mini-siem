@@ -27,7 +27,9 @@ QUnit.module("search.js", function (hooks) {
 		return network.take();
 	}
 
-	function button(text) { return $("#app-root button").filter(function () { return $(this).text() === text; }); }
+	// "이전"과 "다음"은 결과 요약 줄과 결과 아래에 한 벌씩 있다. 아래의 것을 돌려준다. 위의 것은 topButton이다.
+	function button(text) { return $("#app-root button").filter(function () { return $(this).text() === text; }).last(); }
+	function topButton(text) { return $("#search-pager button").filter(function () { return $(this).text() === text; }); }
 	function submit(query) {
 		$("#search-q").val(query);
 		$("#search-form").trigger("submit");
@@ -308,10 +310,10 @@ QUnit.module("search.js", function (hooks) {
 	});
 
 	QUnit.test("히스토그램은 키로 구간을 고른다", async function (assert) {
-		await (await start("")).reply(200, result([event(1)]));
+		await (await start("")).reply(200, result([event(1), event(2)])); // 1건이면 막대그래프를 그리지 않는다.
 		const $bars = $(".histogram-bars");
 		$bars.trigger($.Event("keydown", { key: "End" }));
-		assert.true($(".histogram-readout").text().endsWith(" · 1건"));
+		assert.true($(".histogram-readout").text().endsWith(" · 2건"));
 		assert.equal($bars.attr("aria-valuenow"), "1");
 		$bars.trigger($.Event("keydown", { key: "ArrowRight" }));
 		assert.equal($bars.attr("aria-valuenow"), "1", "끝을 넘지 않는다");
@@ -321,6 +323,172 @@ QUnit.module("search.js", function (hooks) {
 		assert.equal($bars.attr("aria-valuenow"), "1");
 		$bars.trigger($.Event("keydown", { key: "ArrowDown" }));
 		assert.equal($bars.attr("aria-valuenow"), "0");
+	});
+
+	// ---- 막대로 기간 좁히기 ----
+
+	// 기간의 양 끝이 구간의 경계와 어긋난다. 첫 막대와 끝 막대는 30초씩만 센 것이다.
+	const UNEVEN = { from: "2026-12-24T00:00:30.000Z", to: "2026-12-24T00:01:30.000Z" };
+	function key(name) { $(".histogram-bars").trigger($.Event("keydown", { key: name })); }
+	async function pick(name) {
+		const changed = hashChanged();
+		$(".histogram-bars").trigger("focus");
+		key(name);
+		key("Enter");
+		await changed;
+		return network.take();
+	}
+
+	QUnit.test("막대를 고르면 검색식은 두고 그 구간만 찾으며, 양 끝의 구간은 기간 밖으로 나가지 않고, 이전 기간으로 돌아온다", async function (assert) {
+		await visit(MiniSIEM.format.link("search", { q: "source=sshd", ...UNEVEN }));
+		await network.take().reply(200, result([event(1), event(2)]));
+		assert.true($(".histogram-readout").text().endsWith("막대를 누르거나 Enter로 그 구간만 보기"));
+		assert.equal($(".picked").length, 0, "고르기 전에는 돌아갈 곳이 없다");
+
+		const last = await pick("End");
+		assert.deepEqual(last.body, { query: "source=sshd", from: "2026-12-24T00:01:00.000Z", to: UNEVEN.to, page_size: 100 }, "끝 막대는 기간의 끝에서 자른다");
+		assert.equal($("#search-range").val(), "custom");
+		await last.reply(200, result([event(1), event(2)], { histogram: { interval_seconds: 1, buckets: [{ start: "2026-12-24T00:01:00Z", count: 2 }, { start: "2026-12-24T00:01:01Z", count: 0 }] } }));
+		assert.equal(document.activeElement.id, "search-status", "focus는 결과 요약으로 간다");
+		assert.equal($(".picked").text(), "막대에서 고른 구간입니다. 이전 기간으로");
+		assert.true($(".histogram-readout").text().endsWith("구간 1초 · 최대 2건 · 가장 짧은 구간이라 더 좁힐 수 없습니다"));
+		assert.false($(".histogram-bars").hasClass("pickable"));
+		key("Home");
+		key("Enter"); // 1초 구간은 고를 수 없다. 요청이 나가면 afterEach가 잡는다.
+
+		let changed = hashChanged();
+		button("이전 기간으로").trigger("click");
+		await changed;
+		const back = network.take();
+		assert.deepEqual(back.body, { query: "source=sshd", ...UNEVEN, page_size: 100 }, "좁히기 전의 검색이다");
+		await back.reply(200, result([event(1), event(2)]));
+		assert.equal($(".picked").length, 0);
+
+		const first = await pick("Home");
+		assert.deepEqual(first.body, { query: "source=sshd", from: UNEVEN.from, to: "2026-12-24T00:01:00.000Z", page_size: 100 }, "첫 막대는 기간의 시작에서 자른다");
+		const narrowed = location.hash;
+		await first.reply(200, result([]));
+		assert.equal($(".picked").text(), "막대에서 고른 구간입니다. 이전 기간으로", "0건이어도 돌아갈 수 있다");
+
+		// 같은 주소를 직접 열면 돌아갈 곳을 모른다. history의 표시는 막대에서 만든 항목에만 있다.
+		await visit("#/blank");
+		await visit(narrowed);
+		await network.take().reply(200, result([event(1), event(2)]));
+		assert.equal($(".picked").length, 0);
+		assert.equal($(".histogram").length, 1);
+	});
+
+	QUnit.test("결과가 1건 이하이거나 구간이 하나면 막대그래프를 그리지 않고, 좁혀서 그렇게 됐으면 이유를 적는다", async function (assert) {
+		const one = { histogram: { interval_seconds: 1, buckets: [{ start: RANGE.from, count: 2 }] } };
+		await (await start("")).reply(200, result([event(1)]));
+		assert.equal($(".histogram, .picked").length, 0, "1건");
+		await (await start("x")).reply(200, result([event(1), event(2)], one));
+		assert.equal($(".histogram, .picked").length, 0, "구간 하나");
+		assert.equal($("#search-table tbody tr").length, 2, "결과는 그대로 있다");
+
+		await (await start("")).reply(200, result([event(1), event(2)]));
+		await (await pick("End")).reply(200, result([event(1), event(2)], one));
+		assert.equal($(".histogram").length, 0);
+		assert.equal($(".picked").text(), "막대에서 고른 구간입니다. 구간이 하나뿐이라 막대그래프는 숨겼습니다. 이전 기간으로");
+		const changed = hashChanged();
+		button("이전 기간으로").trigger("click");
+		await changed;
+		await network.take().reply(200, result([event(1), event(2)]));
+		await (await pick("End")).reply(200, result([event(1)]));
+		assert.equal($(".picked").text(), "막대에서 고른 구간입니다. 결과가 1건뿐이라 막대그래프는 숨겼습니다. 이전 기간으로");
+	});
+
+	QUnit.test("결과 요약 줄에서도 페이지를 넘기고, 누른 버튼에 focus가 남으며, 한 페이지뿐이면 없다", async function (assert) {
+		await (await start("")).reply(200, result([event(1)]));
+		assert.equal($("#search-pager").children().length, 0, "한 페이지");
+		await (await start("x")).reply(200, result([event(1)], { total: 201, next_cursor: "c1" }));
+		assert.true(topButton("이전").prop("disabled"));
+		assert.equal($("#search-pager").text(), "이전1페이지다음");
+		topButton("다음").trigger("focus").trigger("click");
+		const second = network.take();
+		assert.equal(second.body.cursor, "c1");
+		assert.true($("#search-pager").prop("inert"), "기다리는 동안 다시 누를 수 없다");
+		await second.reply(200, result([event(2)], { total: 201, next_cursor: "c2" }));
+		assert.strictEqual(document.activeElement, topButton("다음")[0], "넘긴 버튼에 그대로 있다");
+		assert.false($("#search-pager").prop("inert"));
+		assert.equal($("#search-pager span").text(), "2페이지");
+		topButton("다음").trigger("click");
+		await network.take().reply(200, result([event(3)], { total: 201 }));
+		assert.true(topButton("다음").prop("disabled"));
+		assert.equal(document.activeElement.id, "search-status", "누른 버튼이 꺼지면 결과 요약으로 간다");
+		topButton("이전").trigger("focus").trigger("click");
+		const failed = network.take();
+		assert.equal(failed.body.cursor, "c1");
+		await failed.reply(500, { code: "internal", message: "실패", details: {}, request_id: "r" });
+		assert.equal($("#search-pager").children().length, 0, "결과가 없으면 넘길 것도 없다");
+		assert.equal(document.activeElement.id, "search-status");
+	});
+
+	// ---- 적용하지 않은 조건 ----
+
+	function type(id, value, event) { $("#" + id).val(value).trigger(event || "input"); }
+	function changed() { return $("#search-form label.changed").map(function () { return $(this).children(":last").attr("id"); }).get(); }
+
+	QUnit.test("폼이 화면의 결과를 만든 조건과 다르면 세 곳에 알리고, 되돌리거나 다시 검색하면 지운다", async function (assert) {
+		await (await start(HTML)).reply(200, result([event(1)]));
+		const $live = $("#search-form [role=status]"), $stale = $(".search-bar .stale"), $note = $("#search-form .unapplied");
+		assert.deepEqual([changed(), $note.prop("hidden"), $stale.prop("hidden"), $live.text()], [[], true, true, ""]);
+
+		type("search-q", " " + HTML + "\n");
+		assert.deepEqual(changed(), [], "앞뒤 공백만 다르면 바뀐 것이 아니다");
+		type("search-q", "b");
+		assert.deepEqual(changed(), ["search-q"]);
+		assert.equal($("#search-form label.changed").text().replace(/\s+/g, " ").trim(), "검색식 · 바뀜");
+		assert.false($note.prop("hidden"));
+		assert.equal($note.text(), "바꾼 조건을 아직 적용하지 않았습니다");
+		assert.equal($stale.text(), "· 아래는 바꾸기 전의 검색식입니다 (" + HTML + ")");
+		assert.equal($stale.find("img").length, 0, "검색식은 글로만 넣는다");
+		assert.equal($live.text(), "바꾼 조건을 아직 적용하지 않았습니다.");
+		type("search-range", "24h", "change");
+		assert.deepEqual(changed(), ["search-q", "search-range"]);
+		assert.equal($("#search-form .changed-mark").length, 2, "표시는 하나씩이다");
+		type("search-q", HTML);
+		type("search-range", "custom", "change");
+		type("search-to", "2026-12-24T09:02:01");
+		assert.deepEqual(changed(), ["search-to"]);
+		type("search-to", MiniSIEM.format.time(RANGE.to).replace(" ", "T"));
+		assert.deepEqual([changed(), $note.prop("hidden"), $stale.prop("hidden"), $stale.text(), $live.text()], [[], true, true, "", ""], "되돌리면 모두 사라진다");
+
+		// 고친 조건으로 검색하는 동안에는 그대로다. 화면에 있는 것은 아직 앞의 결과다. 응답이 오면 새 결과와 비교한다.
+		type("search-q", "b");
+		const moved = hashChanged();
+		$("#search-form").trigger("submit");
+		await moved;
+		assert.deepEqual([changed(), $note.prop("hidden"), $live.text()], [["search-q"], false, "바꾼 조건을 아직 적용하지 않았습니다."]);
+		assert.equal($stale.text(), "· 아래는 바꾸기 전의 검색식입니다 (" + HTML + ")");
+		type("search-q", "c");
+		const request = network.take();
+		await request.reply(200, result([event(1)]));
+		assert.deepEqual(changed(), ["search-q"]);
+		assert.equal($stale.text(), "· 아래는 바꾸기 전의 검색식입니다 (b)");
+		assert.equal($stale.find("code").text(), "b");
+
+		// 검색하지 못하면 앞의 결과가 화면에 없으므로 비교하지 않는다.
+		const again = hashChanged();
+		$("#search-form").trigger("submit");
+		await again;
+		await network.take().reply(500, { code: "internal", message: "실패", details: {}, request_id: "r" });
+		type("search-q", "d");
+		assert.deepEqual([changed(), $note.prop("hidden"), $stale.prop("hidden"), $live.text()], [[], true, true, ""]);
+	});
+
+	QUnit.test("검색식 없이 찾은 결과는 조건 없음이라고 적고, 페이지 크기는 비교하지 않는다", async function (assert) {
+		await (await start("a")).reply(200, result([event(1)]));
+		// 표시가 없을 때 주소가 바뀌면(뒤로 가기, 다른 화면에서 옴) 기다리는 동안에도 표시가 없다.
+		const request = await start("");
+		assert.deepEqual([changed(), $("#search-form [role=status]").text()], [[], ""]);
+		await request.reply(200, result([event(1)]));
+		type("search-q", "a");
+		assert.equal($(".search-bar .stale").text(), "· 아래는 바꾸기 전의 검색식입니다 (조건 없음)");
+		assert.equal($(".search-bar .stale code").length, 0);
+		$("#search-size").val("50").trigger("change");
+		await network.take().reply(200, result([event(1)]));
+		assert.deepEqual(changed(), ["search-q"], "같은 검색의 다른 페이지 크기다");
 	});
 
 	QUnit.test("상세는 시각을 함께 넘기고, 원문의 수를 그대로 보여 준다", async function (assert) {

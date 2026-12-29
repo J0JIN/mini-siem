@@ -58,7 +58,7 @@
 		chart = format.histogram(function (from, to) {
 			// 첫 구간은 요약의 시작보다 앞설 수 있지만 그 앞의 이벤트는 세지 않았다.
 			MiniSIEM.go("search", { q: "", from: iso(Math.max(from, new Date(shownEvents.from))), to: iso(Math.min(to, new Date(shownEvents.to))) });
-		});
+		}, "막대를 누르거나 Enter로 검색");
 		$events.find(".overview-detail").prepend(chart.$el);
 		$events.find(".overview-top").append(TOP_FIELDS.map(function (name) {
 			return $("<section>").append($("<h3>").text(name), $("<ul>").attr("data-field", name));

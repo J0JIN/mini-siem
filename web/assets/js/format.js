@@ -87,10 +87,44 @@
 
 	function link(view, params) { return "#/" + view + "?" + new URLSearchParams(params); }
 
+	// 폼의 값이 화면의 결과를 만든 조건과 다를 때 알린다. 결과는 가리지 않는다.
+	// check()는 비교할 결과가 없으면 null을, 있으면 { ids: 값이 다른 입력란의 id들, text: 알리는 글, before: 결과를 만든 조건, code: 검색식인지 }를 돌려준다.
+	// 돌려주는 $stale을 결과 요약 줄에 넣고, 조건이나 결과가 바뀔 때마다 draw를 부른다. 폼에 입력할 때는 스스로 부른다.
+	function unapplied($form, check) {
+		const TEXT = "바꾼 조건을 아직 적용하지 않았습니다";
+		const $note = $("<span>").addClass("unapplied state state-warning").text(TEXT).prop("hidden", true).appendTo($form);
+		// 글자를 칠 때마다 읽히지 않게, 같음에서 다름으로 넘어갈 때만 여기에 넣는다.
+		const $live = $("<p>").addClass("visually-hidden").attr("role", "status").appendTo($form);
+		const $stale = $("<span>").addClass("stale").prop("hidden", true);
+		let dirty = false;
+
+		function draw() {
+			const { ids, text, before, code } = check() || { ids: [] };
+			$form.find("label").each(function () {
+				const $label = $(this), $input = $label.find("textarea, select, input");
+				const on = ids.includes($input.attr("id"));
+				// 이름표 안에 있어 입력란의 이름으로 함께 읽힌다.
+				if (on && !$label.hasClass("changed")) $input.before($("<span>").addClass("changed-mark").text("· 바뀜"));
+				if (!on) $label.children(".changed-mark").remove();
+				$label.toggleClass("changed", on);
+			});
+			const now = ids.length > 0;
+			$note.prop("hidden", !now);
+			$stale.prop("hidden", !now).empty();
+			// 잘린 글은 title로 다 읽는다.
+			if (now) $stale.attr("title", before).append($("<span>").text(text + " ("), $(code ? "<code>" : "<span>").text(before), $("<span>").text(")"));
+			if (now !== dirty) $live.text(now ? TEXT + "." : "");
+			dirty = now;
+		}
+
+		$form.on("input change", draw);
+		return { $stale: $stale, draw: draw, shown: function () { return dirty; } };
+	}
+
 	// 시간별 건수의 막대. 가리키거나 화살표 키로 옮기면 그 구간의 건수를 글자로 보여 준다.
 	// $el을 화면에 넣고 draw로 그린다. 다시 그려도 focus와 고른 구간이 남는다.
-	// pick(from, to)을 주면 막대를 누르거나 Enter를 쳤을 때 그 구간의 시작과 끝을 밀리초로 넘긴다.
-	function histogram(pick) {
+	// pick(from, to)을 주면 막대를 누르거나 Enter를 쳤을 때 그 구간의 시작과 끝을 밀리초로 넘긴다. hint는 안내 글의 끝에 붙인다.
+	function histogram(pick, hint) {
 		let buckets, width, idle, $slots;
 		let index = -1;
 		let tapped = false; // 터치에는 가리키기가 없어, 처음 누르면 건수를 보여 주고 다시 누르면 넘어간다.
@@ -122,7 +156,7 @@
 			const selected = index < 0 ? null : start(index);
 			const max = Math.max(...data.buckets.map(function (b) { return b.count; }));
 			const seconds = data.interval_seconds;
-			idle = "구간 " + interval(seconds) + " · 최대 " + count(max) + "건" + (pick ? " · 막대를 누르거나 Enter로 검색" : "");
+			idle = "구간 " + interval(seconds) + " · 최대 " + count(max) + "건" + (hint ? " · " + hint : "");
 			buckets = data.buckets;
 			width = seconds * 1000;
 			$slots = buckets.map(function (b) {
@@ -331,7 +365,7 @@
 
 	MiniSIEM.format = {
 		side,
-		time, utcOffset, range, readAt, count, clip, duration, interval, severity, alertStatus, alertState, valueText, errorBox, link, histogram,
+		time, utcOffset, range, readAt, count, clip, duration, interval, severity, alertStatus, alertState, valueText, errorBox, link, unapplied, histogram,
 		prettyJSON, jsonMembers, jsonItems, csvRow, condition, splitQuery, addCondition, markQuery, hashedGroup, groupQuery,
 	};
 })();

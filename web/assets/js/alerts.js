@@ -99,6 +99,8 @@
 	let side;      // 목록 옆에 두는 상세(format.side)
 	let head;      // 상세 머리의 높이를 재는 ResizeObserver. 제목의 줄 수에 따라 달라지고, 안내가 그 아래에 붙는다.
 	let asked;     // 조회를 눌렀다. 조건이 같아도 목록을 다시 읽는다.
+	let base;      // 화면에 있는 목록을 만든 조건. 그때 폼에 있던 값이다. 목록이 없으면 null이다.
+	let unapplied; // 폼이 base와 다르면 알리는 표시(format.unapplied)
 	let from;      // 마우스로 누른 줄의 링크이거나 ∧∨. { el, id }. 상세를 연 뒤 focus를 거기에 둔다.
 	let stay;      // 다시 읽기가 실패하기 전에 담당자와 메모를 보고 있었다. 다시 시도해 본문이 돌아올 때 그 자리를 지킨다.
 	const drafts = new Map(); // Alert마다 저장하지 않은 메모. 상세를 닫거나 화면을 옮겨도 남고, 새로고침하면 사라진다.
@@ -134,8 +136,16 @@
 		$drawer = $("#alert-drawer");
 		$state = $("#alert-state");
 		$body = $("#alert-body");
-		filter = detailId = current = from = null;
+		filter = detailId = current = from = base = null;
 		asked = false;
+		unapplied = format.unapplied($("#alerts-form"), function () {
+			if (!base) return null;
+			const now = formValues();
+			// 시작과 끝은 직접 지정일 때만 조건이다.
+			return { ids: Object.keys(now).filter(function (id) { return now[id] !== base[id] && (now["alerts-range"] === "custom" || !/-(from|to)$/.test(id)); }),
+				text: "· 아래는 바꾸기 전의 조건입니다", before: describe(base) };
+		});
+		$status.after(unapplied.$stale);
 		side = format.side($drawer[0], { list: $list, near: "#alert-drawer, #alerts-list", close: dismiss, closer: $("#alert-close")[0], keep: keepRow,
 			// 폭에 따라 본문의 줄 수가 달라져도 보고 있던 담당자와 메모가 제자리에 있다. 본문을 읽던 중이면 그대로 둔다.
 			anchor: function () {
@@ -203,6 +213,24 @@
 		if (here) history.replaceState(null, "", format.link("alerts", params));
 	}
 
+	const FILTERS = [["상태", "status-filter"], ["심각도", "severity"], ["규칙", "rule"], ["만든 시각", "range"], ["시작", "from"], ["끝", "to"]];
+
+	// 폼에 있는 값. 입력란의 id가 키다.
+	function formValues() {
+		return Object.fromEntries(FILTERS.map(function ([, id]) { return ["alerts-" + id, $("#alerts-" + id).val()]; }));
+	}
+
+	// 폼에 있던 값을 읽을 수 있게 적는다. 규칙의 이름은 늦게 올 수 있어 보여 줄 때 찾는다.
+	function describe(values) {
+		const custom = values["alerts-range"] === "custom";
+		return FILTERS.map(function ([name, id]) {
+			const value = values["alerts-" + id];
+			if (!value || (/^(from|to)$/.test(id) && !custom) || (id === "range" && custom)) return null;
+			const $input = $("#alerts-" + id);
+			return name + " " + ($input.is("select") ? $input.children().filter(function () { return this.value === value; }).text() : value.replace("T", " "));
+		}).filter(Boolean).join(", ") || "조건 없음";
+	}
+
 	function clearInvalid() { $(".alerts-custom input").removeAttr("aria-invalid aria-describedby"); }
 
 	function showCustom() { $(".alerts-custom").toggle($("#alerts-range").val() === "custom"); }
@@ -250,6 +278,11 @@
 		}
 		showCustom();
 		clearInvalid();
+		filter.form = formValues();
+		// 고친 조건으로 조회하는 동안에는 표시를 그대로 둔다. 화면에 있는 것은 아직 앞의 결과다.
+		// 표시가 없었으면 주소만 바뀐 것이므로(뒤로 가기) 기다리는 동안 생기지 않게 한다.
+		if (!unapplied.shown()) base = null;
+		unapplied.draw();
 		const readable = [from, to].every(function (value) { return !value || !isNaN(new Date(value)); });
 		if (from && readable) MiniSIEM.showRange(from, to || api.now());
 		else $("#time-range").empty();
@@ -322,8 +355,11 @@
 		const params = new URLSearchParams(filter.query);
 		params.append("page_size", PAGE_SIZE);
 		if (cursor) params.append("cursor", cursor);
+		const { form } = filter;
 		api.request("GET", "/alerts?" + params, { signal: signal }).then(function (data) {
 			if (signal.aborted) return;
+			base = form;
+			unapplied.draw();
 			const rows = data.items.map(row);
 			if (cursor) $list.append(rows);
 			else $list.empty().append(rows);
@@ -341,7 +377,11 @@
 			if (cursor && rows.length && document.activeElement === $status[0]) rows[0].find("a").trigger("focus");
 		}, function (error) {
 			if (signal.aborted) return;
-			if (!cursor) $list.empty();
+			if (!cursor) {
+				$list.empty();
+				base = null; // 앞의 목록이 화면에 없으므로 비교할 것도 없다.
+				unapplied.draw();
+			}
 			settle();
 			point();
 			$status.text(cursor ? "앞 " + format.count(count) + "건 표시 · 나머지를 읽지 못했습니다." : "목록을 읽지 못했습니다.");
