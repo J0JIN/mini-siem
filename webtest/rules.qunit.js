@@ -963,8 +963,9 @@ QUnit.module("rules.js", function (hooks) {
 	});
 
 	QUnit.test.each("실행 직전에 규칙을 다시 읽어, 창에 적은 규칙이 아니거나 읽지 못하면 실행하지 않는다", {
-		"다른 곳에서 고침": [200, { name: "바뀐 이름", query: "action=blocked", updated_at: ago(1) }, "다른 곳에서 '규칙' 규칙을 고쳤습니다. 실행하지 않고 지금 내용을 다시 읽었습니다. 확인한 뒤 다시 누르세요."],
-		"다시 읽지 못함": [503, null, "'규칙' 규칙을 다시 읽지 못해 실행하지 않았습니다. 잠시 뒤 다시 누르세요."],
+		"다른 곳에서 고침": [200, { name: "바뀐 이름", query: "action=blocked", updated_at: ago(1) }, "다른 곳에서 '규칙' 규칙을 고쳐 실행하지 않았습니다. 지금 내용을 다시 읽었습니다. 확인한 뒤 다시 누르세요."],
+		"다시 읽지 못함": [503, null, "규칙을 다시 읽지 못해 실행하지 않았습니다."],
+		"삭제됨": [404, null, "'규칙' 규칙이 삭제되어 실행하지 않았습니다."],
 	}, async function (assert, [status, fields, want]) {
 		await openRule();
 		$("#rule-run").trigger("click");
@@ -974,6 +975,16 @@ QUnit.module("rules.js", function (hooks) {
 		await take(GET).reply(status, fields ? rule(fields) : DOWN);
 		assert.equal(network.count(), 0, "실행을 보내지 않는다");
 		assert.equal(text("#rule-check-status"), want);
+		// 읽지 못한 이유는 다른 실패처럼 보여 주고, 다시 시도는 확인 창을 거친다.
+		assert.equal(text("#rule-result .error-box p"), status === 503 ? DOWN.message : "");
+		assert.equal($("#rule-result .error-box img").length, 0);
+		assert.equal(button("다시 시도").length, status === 503 ? 1 : 0);
+		if (status === 503) {
+			assert.true(text("#rule-result .error-box").includes("요청 ID r-1"));
+			button("다시 시도").trigger("click");
+			assert.true($("#rule-run-dialog")[0].open);
+			$("#rule-run-cancel").trigger("click");
+		}
 		assert.equal($("#rule-query").val(), fields ? "action=blocked" : "action=failure", "고친 내용을 보여 준다");
 		assert.false($("#rule-run").prop("disabled"));
 		// 새 내용을 보고 다시 누르면 그 규칙을 실행한다.
@@ -995,7 +1006,67 @@ QUnit.module("rules.js", function (hooks) {
 		await visit("#/blank");
 		await read.reply(200, rule({ updated_at: ago(1) }));
 		assert.equal(network.count(), 0);
-		assert.true(reports().includes("'규칙' 규칙을 실행하지 않음"));
+		const said = reports();
+		assert.true(said.includes("'규칙' 규칙을 실행하지 않음") && said.includes("다른 곳에서 '규칙' 규칙을 고쳐 실행하지 않았습니다."), said);
+		assert.false(said.includes("다시 읽었습니다") || said.includes("다시 누르세요"), "떠난 화면의 일은 말하지 않는다");
+
+		// 다시 읽지 못한 이유도 알린다.
+		await openRule();
+		$("#rule-run").trigger("click");
+		await wait(1200);
+		$("#rule-run-confirm")[0].click();
+		const failing = take(GET);
+		await visit("#/blank");
+		await failing.reply(503, DOWN);
+		assert.true(reports().includes("'규칙' 규칙을 다시 읽지 못해 실행하지 않음"));
+	});
+
+	QUnit.test("다시 읽는 동안 폼을 고쳤으면 새 내용을 읽었다고 하지 않는다", async function (assert) {
+		await openRule();
+		$("#rule-run").trigger("click");
+		await wait(1200);
+		$("#rule-run-confirm")[0].click();
+		type("threshold", "7");
+		await take(GET).reply(200, rule({ query: "action=blocked", updated_at: ago(1) }));
+		assert.equal(text("#rule-check-status"), "다른 곳에서 '규칙' 규칙을 고쳐 실행하지 않았습니다.");
+		assert.equal($("#rule-query").val(), "action=failure", "고치던 폼은 그대로다");
+		type("threshold", "5");
+		assert.equal(network.count(), 0);
+		await visit("#/blank");
+		await openRule(); // 초안을 남기지 않는다.
+	});
+
+	QUnit.test("실행이 꺼져 있을 때 누르기 시작해 켜진 뒤에 뗀 누름은 실행하지 않고, 키보드로는 실행한다", async function (assert) {
+		await openRule();
+		const dialog = $("#rule-run-dialog")[0], confirm = $("#rule-run-confirm")[0];
+		const press = function () { confirm.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); };
+		const release = function () { confirm.dispatchEvent(new PointerEvent("click", { bubbles: true, detail: 1 })); };
+		$("#rule-run").trigger("click");
+		press(); // 꺼진 버튼이 이 이벤트를 내지 않는 브라우저에서도 같다. 아래의 둘째 창이 그 경우다.
+		await wait(1200);
+		assert.false(confirm.disabled);
+		release();
+		assert.true(dialog.open);
+		$("#rule-run-cancel").trigger("click");
+
+		$("#rule-run").trigger("click");
+		await wait(1200);
+		release(); // 누르기 시작한 것은 앞 창에서다.
+		assert.true(dialog.open);
+		assert.equal(network.count(), 0);
+		press();
+		release();
+		assert.false(dialog.open, "켜진 뒤에 누르기 시작하면 받는다");
+		await take(GET).reply(200, rule());
+		await take("POST /api/v1/rules/r1/run").reply(200, { ...SPAN, detections: [], truncated: false });
+		await takeSummary();
+		await take(GET).reply(200, rule());
+
+		// Enter를 누르고 있어도 창이 열리고 닫히기를 되풀이하지 않는다.
+		for (const id of ["rule-run", "rule-run-cancel"]) {
+			assert.false($("#" + id)[0].dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true })), id);
+			assert.true($("#" + id)[0].dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })), id);
+		}
 	});
 
 	QUnit.test("실패한 뒤의 다시 시도는 폼을 고쳤거나 다른 작업 중이면 창을 열지 않고 까닭을 알린다", async function (assert) {
@@ -1035,6 +1106,8 @@ QUnit.module("rules.js", function (hooks) {
 		"오래된 멈춤": [{ state: "stalled", age: 12 * 60 * 1000, at: Date.parse("2026-12-24T00:05:00Z"), failed: false, old: true },
 			"마지막으로 확인했을 때(" + format.range(Date.parse("2026-12-24T00:05:00Z")) + ") 수집이 멈춰 있었습니다(마지막 이벤트 12분 전). 평가한 구간의 이벤트가 빠져 결과가 실제보다 적을 수 있습니다."],
 		"오래된 이벤트 없음": [{ state: "empty", age: 0, at: 0, failed: false, old: true }, ""],
+		// 갱신에 계속 실패해 오래된 정상 값이다. 방금 실패한 값("갱신하지 못한 정상")과 다르다.
+		"갱신하지 못한 오래된 정상": [{ state: "ok", age: 4000, at: 0, failed: true, old: true }, "수집 상태를 확인하지 못했습니다. 평가한 구간에 이벤트가 다 들어왔는지 알 수 없습니다."],
 	}, async function (assert, [state, want]) {
 		await openRule();
 		MiniSIEM.ingest = function () { return state; };

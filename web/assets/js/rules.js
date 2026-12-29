@@ -105,6 +105,7 @@
 	let $error, $notice, $status, $list, $title, $state, $checkStatus, $result, $dialog, $runDialog;
 	let asked;         // 실행 확인 창에 이름을 적은 규칙
 	let arming;        // 실행 확인 창의 "실행"을 켜는 타이머
+	let armedAt, pressedAt; // "실행"이 켜진 때와 창 안에서 마지막으로 누르기 시작한 때(performance.now())
 	let reading;       // 지금 주소에서 보낸 요청의 AbortController. 저장, 실행, 삭제는 취소하지 않고 결과만 버린다.
 	let viewing;       // 주소의 id. 목록이면 null이다.
 	let listedAt;      // 목록을 읽은 시각의 글. 읽는 중이거나 읽지 못했으면 비어 있다.
@@ -160,6 +161,9 @@
 		$("#rule-preview").on("click", function () { evaluate("preview"); });
 		$("#rule-run").on("click", askRun);
 		$("#rule-run-cancel").on("click", function () { $runDialog[0].close(); });
+		$runDialog.on("pointerdown", function (event) { pressedAt = event.timeStamp; });
+		// Enter를 누르고 있으면 창이 열리고 닫히기를 되풀이한다.
+		$("#rule-run, #rule-run-cancel").on("keydown", function (event) { if (event.originalEvent.repeat) event.preventDefault(); });
 		$("#rule-run-confirm").on("click", confirmRun);
 		$("#rule-delete").on("click", askDelete);
 		$("#rule-delete-cancel").on("click", function () { $dialog[0].close(); });
@@ -619,13 +623,19 @@
 		// 좁은 화면에서는 "실행"이 방금 누른 버튼의 자리에 뜬다. 두 번 누르면 둘째 누름이 거기에 닿으므로 잠깐 뒤에 켠다.
 		// 앞에 열었던 창의 타이머가 새 창을 일찍 켜지 않게 지운다.
 		clearTimeout(arming);
+		armedAt = Infinity;
 		const $confirm = $("#rule-run-confirm").prop("disabled", true);
 		$runDialog[0].showModal();
-		arming = setTimeout(function () { $confirm.prop("disabled", false); }, MiniSIEM.views.rules.armDelay);
+		arming = setTimeout(function () {
+			armedAt = performance.now();
+			$confirm.prop("disabled", false);
+		}, MiniSIEM.views.rules.armDelay);
 	}
 
-	function confirmRun() {
+	function confirmRun(event) {
 		if (this.disabled || !$runDialog[0].open) return;
+		// 꺼져 있을 때 누르기 시작해 켜진 뒤에 뗀 것은 받지 않는다. 키보드의 click은 detail이 0이다.
+		if (event.detail && !(pressedAt >= armedAt)) return;
 		$runDialog[0].close();
 		if (dirty()) return say("확인 창을 연 뒤 내용이 바뀌어 실행하지 않았습니다. 저장한 뒤 다시 누르세요.");
 		evaluate("run", asked);
@@ -651,15 +661,23 @@
 		let data, failed, now = null;
 		if (run) {
 			// 저장이나 켜기처럼 직전에 다시 읽는다. 다른 곳에서 고쳤으면 창에 적은 규칙이 아니므로 실행하지 않는다.
-			const saved = await api.request("GET", path(rule.id)).catch(function () { return null; });
+			const saved = await api.request("GET", path(rule.id)).catch(function (error) { failed = error; });
 			if (!saved || saved.updated_at !== rule.updated_at) {
 				const quoted = "'" + rule.name + "' 규칙";
-				const message = saved ? "다른 곳에서 " + quoted + "을 고쳤습니다. 실행하지 않고 지금 내용을 다시 읽었습니다. 확인한 뒤 다시 누르세요." :
-					quoted + "을 다시 읽지 못해 실행하지 않았습니다. 잠시 뒤 다시 누르세요.";
 				end(rule.id);
 				if (saved) accept(saved);
-				if (signal.aborted) MiniSIEM.report(problem({ message: message }, quoted + "을 실행하지 않음"));
-				else $checkStatus.text(message);
+				if (saved || failed.status === 404) {
+					// 다시 읽는 동안 폼을 고쳤으면 새 내용은 폼에 없다. 저장할 때 달라진 것을 알린다.
+					const message = !saved ? quoted + "이 삭제되어 실행하지 않았습니다." : "다른 곳에서 " + quoted + "을 고쳐 실행하지 않았습니다." +
+						(signal.aborted || dirty() ? "" : " 지금 내용을 다시 읽었습니다. 확인한 뒤 다시 누르세요.");
+					if (signal.aborted) MiniSIEM.report(problem({ message: message }, quoted + "을 실행하지 않음"));
+					else $checkStatus.text(message);
+				} else if (signal.aborted) {
+					MiniSIEM.report(problem(failed, quoted + "을 다시 읽지 못해 실행하지 않음"));
+				} else {
+					$checkStatus.text("규칙을 다시 읽지 못해 실행하지 않았습니다.");
+					$result.append(format.errorBox(failed, askRun).attr("role", "alert"));
+				}
 				return;
 			}
 		}

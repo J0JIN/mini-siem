@@ -136,6 +136,14 @@ test("이벤트가 많아도 서로 다른 값이 임계치에 못 미치면 탐
 		await page.keyboard.press("Escape");
 		await expect(ask).toBeHidden();
 	}
+	// 꺼져 있을 때 누르기 시작해 켜진 뒤에 떼어도 실행하지 않는다.
+	await page.mouse.click(x, y);
+	await page.mouse.down();
+	await expect(yes).toBeEnabled();
+	await page.mouse.up();
+	await expect(ask).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(ask).toBeHidden();
 	expect(runs).toBe(0);
 	await expect(page.locator("#rule-check-status")).toHaveText("미리보기 결과: 임계치를 넘은 그룹이 없습니다.");
 	// 잠깐 뒤에는 같은 자리의 "실행"이 눌린다.

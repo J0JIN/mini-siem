@@ -127,9 +127,9 @@
 		const last = part.data.last_ingested_at;
 		// 둘 다 서버의 시각이라 브라우저의 시계와 관계없다. Date 헤더는 초 단위라 조금 이를 수 있다.
 		const age = Math.max(0, part.at - new Date(last));
-		// old면 절전이나 탭 숨김으로 갱신이 멈췄던 값이고 새 값을 기다리는 중이다.
+		// old면 읽은 지 오래된 값이다. 절전이나 탭 숨김으로 갱신이 멈췄다가 새 값을 기다리는 중이거나, 갱신에 계속 실패하고 있다.
 		return { state: last === null ? "empty" : age <= INGEST_LIMIT ? "ok" : "stalled", age: age, at: part.at,
-			failed: !!part.error, old: !part.error && api.now() - part.at > OLD_MS };
+			failed: !!part.error, old: api.now() - part.at > OLD_MS };
 	};
 
 	// 띠는 되던 수집이 멈췄을 때만 보인다. 갱신하지 못했거나 오래된 값이어도 마지막으로 읽은 값이 멈춤이면 내리지 않고 언제의 값인지 적는다.

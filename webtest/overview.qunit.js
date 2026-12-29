@@ -497,6 +497,19 @@ QUnit.module("overview.js", function (hooks) {
 		assert.equal(band(), null, "모르는 것을 멈췄다고 하지 않는다");
 		assert.equal(text("#ingest-band-text"), "");
 		assert.deepEqual(MiniSIEM.ingest({ error: {} }), { state: "unknown" }, "한 번도 읽지 못했다");
+		// 갱신에 실패한 값도 90초가 넘으면 오래된 값이다. 띠의 글은 실패가 먼저다.
+		const stale = function (seconds) { return MiniSIEM.ingest({ data: { last_ingested_at: null }, at: MiniSIEM.api.now() - seconds * 1000, error: {} }); };
+		assert.deepEqual([stale(60).failed, stale(60).old, stale(100).failed, stale(100).old], [true, false, true, true]);
+		const now = Date.now;
+		try {
+			await reply(await next(), STALLED);
+			await (await next()).reply(0, "");
+			Date.now = function () { return now() + 10 * 60 * 1000; };
+			await (await next()).reply(0, "");
+			assert.true(text("#ingest-band-text").endsWith(" 갱신 못 함 · " + time(Date.parse(DATE)) + "에 확인한 값"), text("#ingest-band-text"));
+		} finally {
+			Date.now = now;
+		}
 	});
 
 	QUnit.test("오래 멈췄다가 돌아오면 띠는 내리지 않고 언제의 값인지 적으며, 읽는 쪽에도 오래된 값이라고 알린다", async function (assert) {
