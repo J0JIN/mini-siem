@@ -88,18 +88,16 @@
 	function link(view, params) { return "#/" + view + "?" + new URLSearchParams(params); }
 
 	// 폼의 값이 화면의 결과를 만든 조건과 다를 때 알린다. 결과는 가리지 않는다.
-	// check()는 비교할 결과가 없으면 null을, 있으면 { ids: 값이 다른 입력란의 id들, text: 알리는 글, before: 결과를 만든 조건, code: 검색식인지 }를 돌려준다.
+	// check()는 비교할 결과가 없으면 null을, 있으면 { ids: 값이 다른 입력란의 id들, before: 결과를 만든 조건을 적은 글 }을 돌려준다.
 	// 돌려주는 $stale을 결과 요약 줄에 넣고, 조건이나 결과가 바뀔 때마다 draw를 부른다. 폼에 입력할 때는 스스로 부른다.
 	function unapplied($form, check) {
-		const TEXT = "바꾼 조건을 아직 적용하지 않았습니다";
-		const $note = $("<span>").addClass("unapplied state state-warning").text(TEXT).prop("hidden", true).appendTo($form);
 		// 글자를 칠 때마다 읽히지 않게, 같음에서 다름으로 넘어갈 때만 여기에 넣는다.
 		const $live = $("<p>").addClass("visually-hidden").attr("role", "status").appendTo($form);
-		const $stale = $("<span>").addClass("stale").prop("hidden", true);
+		const $stale = $("<span>").addClass("stale state state-warning").text("바꾸기 전 조건의 결과").prop("hidden", true);
 		let dirty = false;
 
 		function draw() {
-			const { ids, text, before, code } = check() || { ids: [] };
+			const { ids, before } = check() || { ids: [] };
 			$form.find("label").each(function () {
 				const $label = $(this), $input = $label.find("textarea, select, input");
 				const on = ids.includes($input.attr("id"));
@@ -109,16 +107,13 @@
 				$label.toggleClass("changed", on);
 			});
 			const now = ids.length > 0;
-			$note.prop("hidden", !now);
-			$stale.prop("hidden", !now).empty();
-			// 잘린 글은 title로 다 읽는다.
-			if (now) $stale.attr("title", before).append($("<span>").text(text + " ("), $(code ? "<code>" : "<span>").text(before), $("<span>").text(")"));
-			if (now !== dirty) $live.text(now ? TEXT + "." : "");
+			$stale.prop("hidden", !now).attr("title", now ? "바꾸기 전: " + before : null);
+			if (now !== dirty) $live.text(now ? "바꾼 조건을 아직 적용하지 않았습니다." : "");
 			dirty = now;
 		}
 
 		$form.on("input change", draw);
-		return { $stale: $stale, draw: draw, shown: function () { return dirty; } };
+		return { $stale: $stale, draw: draw };
 	}
 
 	// 시간별 건수의 막대. 가리키거나 화살표 키로 옮기면 그 구간의 건수를 글자로 보여 준다.

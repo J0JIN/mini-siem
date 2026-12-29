@@ -399,6 +399,45 @@ test("결과 요약 줄에서 페이지를 넘기면 스크롤과 focus가 그 �
 	await expect(status(page)).toBeFocused(); // 누른 "이전"은 첫 페이지에서 꺼진다.
 });
 
+test("위에서 넘기고 응답을 기다리는 동안 친 글자와 스크롤한 자리가 그대로다", async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 400 });
+	await openSearch(page, `source=${source}`);
+	let sent = 0;
+	await page.route("**/api/v1/events/search", async (route) => {
+		sent++;
+		await new Promise((resolve) => setTimeout(resolve, 700));
+		await route.continue();
+	});
+	const next = page.locator("#search-pager").getByRole("button", { name: "다음" });
+	const query = page.getByLabel("검색식");
+
+	// 늦은 응답이 focus를 버튼으로 가져가면 친 글자가 사라지고 공백과 Enter가 "다음"을 누른다.
+	await next.click();
+	await query.click();
+	await page.keyboard.press("End");
+	await page.keyboard.type(" severity>=1 x", { delay: 60 }); // 응답이 오는 때를 넘겨서 친다.
+	await expect(status(page)).toHaveText(/중 101~121번째/);
+	await expect(query).toHaveValue(`source=${source} severity>=1 x`);
+	await expect(query).toBeFocused();
+	expect(sent).toBe(1);
+
+	// 기다리며 스크롤한 자리도 그대로다. focus는 넘긴 버튼이나 결과 요약으로 가되 문서를 끌어올리지 않는다.
+	await query.fill(`source=${source}`);
+	const previous = page.locator("#search-pager").getByRole("button", { name: "이전" });
+	await previous.click();
+	await page.evaluate(() => scrollTo(0, 300));
+	await expect(status(page)).toHaveText(/중 1~100번째/);
+	await expect(next).toBeEnabled();
+	expect(await page.evaluate(() => scrollY)).toBe(300);
+	await next.focus();
+	await next.press("Enter");
+	await page.evaluate(() => scrollTo(0, 300));
+	await expect(status(page)).toHaveText(/중 101~121번째/);
+	await expect(status(page)).toBeFocused(); // 누른 "다음"은 끝 페이지에서 꺼져 결과 요약으로 간다.
+	expect(await page.evaluate(() => scrollY)).toBe(300);
+	expect(sent).toBe(3);
+});
+
 // RFC 4180을 읽는다. 모든 칸이 따옴표 안에 있다.
 function parseCSV(text) {
 	const rows = [[]];

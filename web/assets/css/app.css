@@ -991,32 +991,20 @@ th {
 	box-shadow: inset 2px 0 var(--warn);
 }
 
-.changed-mark,
-.unapplied {
+.changed-mark {
 	color: var(--warn);
 	font-size: 0.75rem;
 	font-weight: 600;
 }
 
-.unapplied {
-	align-self: center;
-}
-
-.stale code {
-	font-size: 0.75rem;
-}
-
-/* 요약이 남는 자리를 나눠 갖지 않게 한다. */
+/* 결과 요약의 바로 뒤에 둔다. 요약이 늘어나던 자리는 이 글의 오른쪽 여백이 가져, 뒤의 것들이 움직이지 않는다. */
 :is(#search-status, .list-status):has(+ .stale:not([hidden])) {
 	flex-grow: 0;
 }
 
-/* 결과 요약 줄의 끝이다. 앞의 조건이 길어도 한 줄에서 자른다. */
 .stale {
-	flex: 1 1 0;
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
+	flex: none;
+	margin-right: auto;
 	white-space: nowrap;
 }
 
@@ -2496,11 +2484,6 @@ button.danger {
 	.status {
 		justify-content: start;
 		margin-left: 0;
-	}
-
-	.unapplied,
-	.stale {
-		flex-basis: 100%;
 	}
 
 	/* 제목 / 심각도·상태 / 시각·건수의 세 줄이다. */

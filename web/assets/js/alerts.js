@@ -143,7 +143,7 @@
 			const now = formValues();
 			// 시작과 끝은 직접 지정일 때만 조건이다.
 			return { ids: Object.keys(now).filter(function (id) { return now[id] !== base[id] && (now["alerts-range"] === "custom" || !/-(from|to)$/.test(id)); }),
-				text: "· 아래는 바꾸기 전의 조건입니다", before: describe(base) };
+				before: describe(base) };
 		});
 		$status.after(unapplied.$stale);
 		side = format.side($drawer[0], { list: $list, near: "#alert-drawer, #alerts-list", close: dismiss, closer: $("#alert-close")[0], keep: keepRow,
@@ -217,7 +217,10 @@
 
 	// 폼에 있는 값. 입력란의 id가 키다.
 	function formValues() {
-		return Object.fromEntries(FILTERS.map(function ([, id]) { return ["alerts-" + id, $("#alerts-" + id).val()]; }));
+		const values = Object.fromEntries(FILTERS.map(function ([, id]) { return ["alerts-" + id, $("#alerts-" + id).val()]; }));
+		// 시작과 끝이 빈 직접 지정은 "전체"와 같은 조건이다.
+		if (values["alerts-range"] === "custom" && !values["alerts-from"] && !values["alerts-to"]) values["alerts-range"] = "";
+		return values;
 	}
 
 	// 폼에 있던 값을 읽을 수 있게 적는다. 규칙의 이름은 늦게 올 수 있어 보여 줄 때 찾는다.
@@ -242,8 +245,8 @@
 		const key = rest.toString();
 		// 상세를 열고 닫을 때는 목록을 그대로 둔다. 같은 주소로 다시 왔으면 다시 읽는다.
 		if (!filter || key !== filter.key || id === detailId || asked) {
-			asked = false;
 			showFilter(params, key);
+			asked = false;
 			load();
 		}
 		if (id) openDetail(id);
@@ -279,9 +282,9 @@
 		showCustom();
 		clearInvalid();
 		filter.form = formValues();
-		// 고친 조건으로 조회하는 동안에는 표시를 그대로 둔다. 화면에 있는 것은 아직 앞의 결과다.
-		// 표시가 없었으면 주소만 바뀐 것이므로(뒤로 가기) 기다리는 동안 생기지 않게 한다.
-		if (!unapplied.shown()) base = null;
+		// 조회를 눌렀으면 목록이 올 때까지 표시를 그대로 둔다. 화면에 있는 것은 아직 앞의 목록이다.
+		// 주소로 조건이 바뀐 것이면(뒤로 가기) 폼이 주소의 값이므로 지운다.
+		if (!asked) base = null;
 		unapplied.draw();
 		const readable = [from, to].every(function (value) { return !value || !isNaN(new Date(value)); });
 		if (from && readable) MiniSIEM.showRange(from, to || api.now());
@@ -331,6 +334,7 @@
 			if (signal.aborted) return;
 			$("#alerts-rule-note").prop("hidden", true);
 			for (const rule of items) addRule(rule.id, rule.name);
+			unapplied.draw(); // 앞의 조건에 적은 규칙의 이름이 바뀐다.
 		}, function () {
 			if (signal.aborted) return;
 			rulesRead = false;

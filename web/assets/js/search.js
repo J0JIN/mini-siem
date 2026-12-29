@@ -109,7 +109,8 @@
 	let $results, $status, $error, $drawer, $saved, $savedStatus, $savedError, $savedDialog, $pager;
 	let base;        // 화면에 있는 결과를 만든 조건. { query, range, from, to }는 그때 폼에 있던 값이다. 결과가 없으면 null이다.
 	let unapplied;   // 폼이 base와 다르면 알리는 표시(format.unapplied)
-	let topFocus;    // 위쪽 페이지 이동에서 누른 버튼의 글. 결과가 와도 그 버튼에 focus를 둔다.
+	let topFocus;    // 위쪽 페이지 이동에서 방금 누른 버튼의 글. 결과가 오면 그 버튼에 focus를 둔다.
+	let applying;    // 폼에서 검색을 눌렀다. 결과가 올 때까지 적용하지 않은 조건의 표시를 둔다.
 	let prefs;
 	let search;      // 지금 주소의 검색. { params, query, from, to }
 	let shown;       // 폼에 넣은 값. 사용자가 고쳤는지 비교한다.
@@ -161,12 +162,13 @@
 			// 앞뒤 공백만 다른 검색식은 바뀐 것이 아니다. 시작과 끝은 직접 지정일 때만 조건이다.
 			const differs = { "search-q": $("#search-q")[0].value.trim() !== base.query.trim(), "search-range": range !== base.range,
 				"search-from": custom && $("#search-from").val() !== base.from, "search-to": custom && $("#search-to").val() !== base.to };
-			const text = base.text.trim();
+			// 기간만 바꿔도 알 수 있게 앞의 기간도 적는다.
 			return { ids: Object.keys(differs).filter(function (id) { return differs[id]; }),
-				text: "· 아래는 바꾸기 전의 검색식입니다", before: text || "조건 없음", code: !!text };
+				before: (base.text.trim() || "조건 없음") + " · 기간 " + (base.range === "custom" ? (base.from + " ~ " + base.to).replaceAll("T", " ") :
+					$("#search-range").children().filter(function () { return this.value === base.range; }).text()) };
 		});
 		$status.after(unapplied.$stale);
-		refocus = false;
+		refocus = applying = false;
 		// click은 open이 바뀌기 전에 온다.
 		$results.on("click", "#search-facets > summary", function () { facetsOpen = !this.parentNode.open; });
 
@@ -298,9 +300,10 @@
 		// textarea와 날짜 입력은 줄바꿈이나 형식을 바꿔 돌려주므로, 넣은 값이 아니라 돌려받은 값을 기억한다.
 		shown = { query: $("#search-q")[0].value, from: $("#search-from").val(), to: $("#search-to").val() };
 		search.form = { ...shown, range: range, text: query };
-		// 고친 조건으로 조회하는 동안에는 표시를 그대로 둔다. 화면에 있는 것은 아직 앞의 결과다.
-		// 표시가 없었으면 주소만 바뀐 것이므로(뒤로 가기) 기다리는 동안 생기지 않게 한다.
-		if (!unapplied.shown()) base = null;
+		// 폼에서 검색을 눌렀으면 결과가 올 때까지 표시를 그대로 둔다. 화면에 있는 것은 아직 앞의 결과다.
+		// 주소로 조건이 바뀐 것이면(뒤로 가기, 막대, 값 누르기) 폼이 주소의 값이므로 지운다.
+		if (!applying) base = null;
+		applying = false;
 		unapplied.draw();
 		MiniSIEM.showRange(from, to);
 
@@ -332,7 +335,9 @@
 
 	function submit() {
 		const params = typedParams();
-		if (params) MiniSIEM.go("search", params);
+		if (!params) return;
+		applying = true;
+		MiniSIEM.go("search", params);
 	}
 
 	function searchFor(query) { MiniSIEM.go("search", { q: query, ...search.params }); }
@@ -340,9 +345,8 @@
 	// 막대에서 고른 구간만 본다. 검색식은 그대로다. 첫 구간과 끝 구간은 지금 기간의 밖으로 나가지 않게 자른다. 그 밖의 이벤트는 막대가 세지 않았다.
 	function narrow(from, to) {
 		const iso = function (at) { return new Date(at).toISOString(); };
-		const next = format.link("search", { q: search.query, from: iso(Math.max(from, new Date(search.from))), to: iso(Math.min(to, new Date(search.to))) });
-		if (location.hash === next) return;
-		location.hash = next;
+		// 같은 막대를 연달아 눌러도 주소가 같아 history 항목은 하나다.
+		location.hash = format.link("search", { q: search.query, from: iso(Math.max(from, new Date(search.from))), to: iso(Math.min(to, new Date(search.to))) });
 		// 방금 만든 history 항목에 표시한다. "이전 기간으로"는 이 표시가 있을 때만 보이므로 history.back()이 좁히기 전의 검색으로 간다.
 		history.replaceState({ picked: true }, "");
 	}
@@ -356,9 +360,17 @@
 		const { signal } = searching = new AbortController();
 		current = null;
 		showExport();
-		topFocus = $pager[0].contains(document.activeElement) ? document.activeElement.textContent : null;
-		refocus = refocus || !!topFocus || $results[0].contains(document.activeElement) || $error[0].contains(document.activeElement);
+		// 위쪽 페이지 이동에서 넘긴 것일 때만 그 버튼으로 돌아간다. 새 검색이면 다른 focus처럼 결과 요약으로 간다.
+		const top = topFocus;
+		topFocus = null;
+		refocus = refocus || [$results[0], $error[0], $pager[0]].some(function (el) { return el.contains(document.activeElement); });
 		$pager.prop("inert", true);
+		// 기다리는 동안 사용자가 옮긴 focus와 스크롤은 건드리지 않는다.
+		const land = function () {
+			if (!top || document.activeElement !== document.body) return;
+			const same = $pager.prop("inert", false).children("button:enabled").filter(function () { return this.textContent === top; })[0];
+			(same || $status[0]).focus({ preventScroll: true });
+		};
 		$error.empty();
 		$("#search-q").removeAttr("aria-invalid");
 		$status.text("검색 중…");
@@ -374,8 +386,7 @@
 				unapplied.draw();
 				render();
 				showExport();
-				// 위에서 넘겼으면 그 버튼에 둔다. 문서는 스크롤하지 않는다. 버튼이 꺼졌으면 settle이 상태 글로 옮긴다.
-				if (topFocus) $pager.prop("inert", false).children("button:enabled").filter(function () { return this.textContent === topFocus; }).trigger("focus");
+				land();
 				settle();
 			}, function (error) {
 				if (signal.aborted) return;
@@ -386,6 +397,7 @@
 				$results.empty();
 				$status.text("검색하지 못했습니다.");
 				showError(error, function () { run(page); });
+				land();
 				settle();
 			});
 	}
@@ -548,8 +560,8 @@
 		if (search.picked) {
 			$results.append($("<p>").addClass("note picked").append("막대에서 고른 구간입니다. ", total === 0 || !hidden ? "" :
 				(histogram.buckets.length <= 1 ? "구간이 하나뿐이라" : "결과가 1건뿐이라") + " 막대그래프는 숨겼습니다. ",
-			// 두 번 누르면 두 번 돌아간다.
-			button("이전 기간으로").on("click", function () { this.disabled = true; history.back(); })));
+			// 두 번 누르면 두 번 돌아간다. 꺼진 버튼은 focus를 잃으므로 결과가 오면 결과 요약으로 보낸다.
+			button("이전 기간으로").on("click", function () { this.disabled = refocus = true; history.back(); })));
 		}
 		if (total === 0) {
 			$status.text("이벤트 0건" + took);
@@ -581,7 +593,7 @@
 		const $list = $("<div>").addClass("search-list").append(table(data));
 		if (page > 0 || data.next_cursor) {
 			$list.append(pager(page, data.next_cursor));
-			$pager.append(pager(page, data.next_cursor).children());
+			$pager.append(pager(page, data.next_cursor, true).children());
 		}
 		if (!hidden) {
 			// 구간이 1초면 더 좁힐 수 없다.
@@ -593,11 +605,13 @@
 		$results.append($("<div>").addClass("search-columns-layout").append($facets, $list));
 	}
 
-	function pager(page, next) {
+	// top은 결과 요약 줄의 것이다.
+	function pager(page, next, top) {
+		const go = function (to) { return function () { topFocus = top ? this.textContent : null; run(to); }; };
 		return $("<div>").addClass("pager").append(
-			button("이전").prop("disabled", page === 0).on("click", function () { run(page - 1); }),
+			button("이전").prop("disabled", page === 0).on("click", go(page - 1)),
 			$("<span>").text((page + 1) + "페이지"),
-			button("다음").prop("disabled", !next).on("click", function () { run(page + 1); }));
+			button("다음").prop("disabled", !next).on("click", go(page + 1)));
 	}
 
 	// 누르면 query로 검색하는 값이다. query가 null이면 조건으로 만들 수 없는 값이라 누를 수 없다.

@@ -356,13 +356,32 @@ QUnit.module("search.js", function (hooks) {
 		key("Home");
 		key("Enter"); // 1초 구간은 고를 수 없다. 요청이 나가면 afterEach가 잡는다.
 
+		// 마우스로 누르면 focus가 버튼에 없다. 꺼진 버튼은 focus를 잃는다.
+		document.activeElement.blur();
 		let changed = hashChanged();
 		button("이전 기간으로").trigger("click");
+		assert.true(button("이전 기간으로").prop("disabled"), "두 번 눌러 두 번 돌아가지 않는다");
 		await changed;
 		const back = network.take();
 		assert.deepEqual(back.body, { query: "source=sshd", ...UNEVEN, page_size: 100 }, "좁히기 전의 검색이다");
 		await back.reply(200, result([event(1), event(2)]));
 		assert.equal($(".picked").length, 0);
+		assert.equal(document.activeElement.id, "search-status", "돌아온 뒤의 focus는 결과 요약이다");
+
+		// 같은 막대를 연달아 눌러도 한 번만 좁힌다. history 항목이 둘이면 "이전 기간으로"가 같은 구간으로 간다.
+		changed = hashChanged();
+		$(".histogram-bars").trigger("focus");
+		key("End");
+		key("Enter");
+		key("Enter");
+		await changed;
+		await network.take().reply(200, result([event(1), event(2)]));
+		changed = hashChanged();
+		button("이전 기간으로").trigger("click");
+		await changed;
+		const again = network.take();
+		assert.equal(again.body.from, UNEVEN.from, "한 번에 좁히기 전으로 돌아온다");
+		await again.reply(200, result([event(1), event(2)]));
 
 		const first = await pick("Home");
 		assert.deepEqual(first.body, { query: "source=sshd", from: UNEVEN.from, to: "2026-12-24T00:01:00.000Z", page_size: 100 }, "첫 막대는 기간의 시작에서 자른다");
@@ -424,49 +443,89 @@ QUnit.module("search.js", function (hooks) {
 		assert.equal(document.activeElement.id, "search-status");
 	});
 
+	QUnit.test("위에서 넘기고 기다리는 동안 옮긴 focus는 가져가지 않고, 새 검색이면 위쪽 버튼으로 돌아가지 않는다", async function (assert) {
+		await (await start("x")).reply(200, result([event(1)], { total: 301, next_cursor: "c1" }));
+		topButton("다음").trigger("focus").trigger("click");
+		$("#search-q").trigger("focus");
+		await network.take().reply(200, result([event(2)], { total: 301, next_cursor: "c2" }));
+		assert.equal(document.activeElement.id, "search-q", "입력하던 곳에 그대로 있다");
+
+		// 오류가 나도 같다.
+		topButton("다음").trigger("focus").trigger("click");
+		$("#search-q").trigger("focus");
+		await network.take().reply(500, { code: "internal", message: "실패", details: {}, request_id: "r" });
+		assert.equal(document.activeElement.id, "search-q");
+
+		// 위쪽 버튼에 focus가 있을 때 주소가 바뀌어 다른 검색이 열리면 결과 요약으로 간다.
+		await (await start("y")).reply(200, result([event(1)], { total: 301, next_cursor: "c1" }));
+		topButton("다음").trigger("focus");
+		const other = await start("z");
+		await other.reply(200, result([event(1)], { total: 301, next_cursor: "c1" }));
+		assert.equal(document.activeElement.id, "search-status");
+
+		// 아래에서 넘긴 뒤에 위쪽 버튼으로 가지 않는다.
+		topButton("다음").trigger("focus").trigger("click");
+		await network.take().reply(200, result([event(2)], { total: 301, next_cursor: "c2" }));
+		assert.strictEqual(document.activeElement, topButton("다음")[0]);
+		button("다음").trigger("focus").trigger("click");
+		await network.take().reply(200, result([event(3)], { total: 401, next_cursor: "c3" }));
+		assert.false(topButton("다음").prop("disabled"));
+		assert.equal(document.activeElement.id, "search-status");
+	});
+
 	// ---- 적용하지 않은 조건 ----
 
+	// 날짜 입력은 0초를 빼고 돌려준다.
+	const PERIOD = " · 기간 " + MiniSIEM.format.time(RANGE.from).slice(0, 16) + " ~ " + MiniSIEM.format.time(RANGE.to).slice(0, 16);
 	function type(id, value, event) { $("#" + id).val(value).trigger(event || "input"); }
 	function changed() { return $("#search-form label.changed").map(function () { return $(this).children(":last").attr("id"); }).get(); }
 
 	QUnit.test("폼이 화면의 결과를 만든 조건과 다르면 세 곳에 알리고, 되돌리거나 다시 검색하면 지운다", async function (assert) {
 		await (await start(HTML)).reply(200, result([event(1)]));
-		const $live = $("#search-form [role=status]"), $stale = $(".search-bar .stale"), $note = $("#search-form .unapplied");
-		assert.deepEqual([changed(), $note.prop("hidden"), $stale.prop("hidden"), $live.text()], [[], true, true, ""]);
+		const $live = $("#search-form [role=status]"), $stale = $(".search-bar .stale");
+		const before = "바꾸기 전: " + HTML + PERIOD;
+		assert.deepEqual([changed(), $stale.prop("hidden"), $live.text()], [[], true, ""]);
+		assert.equal($("#search-form .unapplied").length, 0, "버튼 옆에는 두지 않는다");
 
 		type("search-q", " " + HTML + "\n");
 		assert.deepEqual(changed(), [], "앞뒤 공백만 다르면 바뀐 것이 아니다");
 		type("search-q", "b");
 		assert.deepEqual(changed(), ["search-q"]);
 		assert.equal($("#search-form label.changed").text().replace(/\s+/g, " ").trim(), "검색식 · 바뀜");
-		assert.false($note.prop("hidden"));
-		assert.equal($note.text(), "바꾼 조건을 아직 적용하지 않았습니다");
-		assert.equal($stale.text(), "· 아래는 바꾸기 전의 검색식입니다 (" + HTML + ")");
-		assert.equal($stale.find("img").length, 0, "검색식은 글로만 넣는다");
+		assert.deepEqual([$stale.prop("hidden"), $stale.text(), $stale.attr("title")], [false, "바꾸기 전 조건의 결과", before]);
+		assert.equal($stale.prev()[0].id, "search-status", "결과 요약의 바로 뒤다");
 		assert.equal($live.text(), "바꾼 조건을 아직 적용하지 않았습니다.");
+		// 낭독 글은 같음에서 다름으로 넘어갈 때만 넣는다. 글자를 칠 때마다 다시 넣으면 그때마다 읽힌다.
+		$live.text("한 번만");
+		type("search-q", "bb");
+		assert.equal($live.text(), "한 번만");
+		$live.text("바꾼 조건을 아직 적용하지 않았습니다.");
 		type("search-range", "24h", "change");
 		assert.deepEqual(changed(), ["search-q", "search-range"]);
 		assert.equal($("#search-form .changed-mark").length, 2, "표시는 하나씩이다");
+		// 시작과 끝은 직접 지정일 때만 조건이다. 가려진 입력란의 값은 비교하지 않는다.
+		type("search-from", "2026-12-24T09:00:01");
+		assert.deepEqual(changed(), ["search-q", "search-range"]);
+		type("search-from", MiniSIEM.format.time(RANGE.from).replace(" ", "T"));
 		type("search-q", HTML);
 		type("search-range", "custom", "change");
 		type("search-to", "2026-12-24T09:02:01");
 		assert.deepEqual(changed(), ["search-to"]);
 		type("search-to", MiniSIEM.format.time(RANGE.to).replace(" ", "T"));
-		assert.deepEqual([changed(), $note.prop("hidden"), $stale.prop("hidden"), $stale.text(), $live.text()], [[], true, true, "", ""], "되돌리면 모두 사라진다");
+		assert.deepEqual([changed(), $stale.prop("hidden"), $stale.attr("title"), $live.text()], [[], true, undefined, ""], "되돌리면 모두 사라진다");
 
 		// 고친 조건으로 검색하는 동안에는 그대로다. 화면에 있는 것은 아직 앞의 결과다. 응답이 오면 새 결과와 비교한다.
 		type("search-q", "b");
 		const moved = hashChanged();
 		$("#search-form").trigger("submit");
 		await moved;
-		assert.deepEqual([changed(), $note.prop("hidden"), $live.text()], [["search-q"], false, "바꾼 조건을 아직 적용하지 않았습니다."]);
-		assert.equal($stale.text(), "· 아래는 바꾸기 전의 검색식입니다 (" + HTML + ")");
+		assert.deepEqual([changed(), $stale.prop("hidden"), $live.text()], [["search-q"], false, "바꾼 조건을 아직 적용하지 않았습니다."]);
+		assert.equal($stale.attr("title"), before);
 		type("search-q", "c");
 		const request = network.take();
 		await request.reply(200, result([event(1)]));
 		assert.deepEqual(changed(), ["search-q"]);
-		assert.equal($stale.text(), "· 아래는 바꾸기 전의 검색식입니다 (b)");
-		assert.equal($stale.find("code").text(), "b");
+		assert.equal($stale.attr("title"), "바꾸기 전: b" + PERIOD);
 
 		// 검색하지 못하면 앞의 결과가 화면에 없으므로 비교하지 않는다.
 		const again = hashChanged();
@@ -474,7 +533,17 @@ QUnit.module("search.js", function (hooks) {
 		await again;
 		await network.take().reply(500, { code: "internal", message: "실패", details: {}, request_id: "r" });
 		type("search-q", "d");
-		assert.deepEqual([changed(), $note.prop("hidden"), $stale.prop("hidden"), $live.text()], [[], true, true, ""]);
+		assert.deepEqual([changed(), $stale.prop("hidden"), $live.text()], [[], true, ""]);
+	});
+
+	QUnit.test("고친 채 주소로 다른 검색이 열리면 기다리는 동안에도 표시가 없다", async function (assert) {
+		await (await start("a")).reply(200, result([event(1)]));
+		type("search-q", "b");
+		assert.deepEqual(changed(), ["search-q"]);
+		const request = await start("c"); // 뒤로 가기나 값 누르기처럼 폼을 거치지 않았다.
+		assert.deepEqual([changed(), $(".search-bar .stale").prop("hidden"), $("#search-form [role=status]").text()], [[], true, ""]);
+		await request.reply(200, result([event(1)]));
+		assert.deepEqual(changed(), []);
 	});
 
 	QUnit.test("검색식 없이 찾은 결과는 조건 없음이라고 적고, 페이지 크기는 비교하지 않는다", async function (assert) {
@@ -484,8 +553,15 @@ QUnit.module("search.js", function (hooks) {
 		assert.deepEqual([changed(), $("#search-form [role=status]").text()], [[], ""]);
 		await request.reply(200, result([event(1)]));
 		type("search-q", "a");
-		assert.equal($(".search-bar .stale").text(), "· 아래는 바꾸기 전의 검색식입니다 (조건 없음)");
-		assert.equal($(".search-bar .stale code").length, 0);
+		assert.equal($(".search-bar .stale").attr("title"), "바꾸기 전: 조건 없음" + PERIOD);
+		// 상대 기간은 고른 이름으로 적는다.
+		await visit("#/search?range=24h");
+		await network.take().reply(200, result([event(1)]));
+		type("search-range", "7d", "change");
+		assert.equal($(".search-bar .stale").attr("title"), "바꾸기 전: 조건 없음 · 기간 최근 24시간");
+		type("search-range", "24h", "change");
+		await (await start("")).reply(200, result([event(1)]));
+		type("search-q", "a");
 		$("#search-size").val("50").trigger("change");
 		await network.take().reply(200, result([event(1)]));
 		assert.deepEqual(changed(), ["search-q"], "같은 검색의 다른 페이지 크기다");
