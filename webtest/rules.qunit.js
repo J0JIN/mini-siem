@@ -958,6 +958,30 @@ QUnit.module("rules.js", function (hooks) {
 		assert.equal(text("#rule-result .ingest-note"), want);
 	});
 
+	QUnit.test("결과 아래의 글은 상단이 마지막으로 읽은 수집 상태를 그대로 쓴다", async function (assert) {
+		MiniSIEM.ingest = ingest; // 고정하지 않은 값이다.
+		await openRule();
+		const read = async function (status, seconds) {
+			MiniSIEM.refresh();
+			const request = network.take();
+			if (!request.name.startsWith("GET /api/v1/dashboard/summary?")) throw new Error("요약이 아님: " + request.name);
+			await request.reply(status, { from: ago(900), to: ago(0), events: { last_ingested_at: ago(seconds), error: null }, alerts: { open: 0, error: null } },
+				"Date: " + new Date(MiniSIEM.api.now()).toUTCString());
+		};
+		const note = async function () {
+			$("#rule-preview").trigger("click");
+			await take("POST /api/v1/rules/r1/preview").reply(200, { ...SPAN, detections: [found()], truncated: false });
+			await take(GET).reply(200, rule());
+			return text("#rule-result .ingest-note");
+		};
+		await read(200, 12 * 60 + 30);
+		assert.equal(await note(), "수집이 멈춰 있습니다(마지막 이벤트 12분 전). 평가한 구간의 이벤트가 빠져 결과가 실제보다 적을 수 있습니다.");
+		await read(503, 0);
+		assert.true(/^마지막으로 확인했을 때\(.+\) 수집이 멈춰 있었습니다\(마지막 이벤트 12분 전\)\./.test(await note()), text("#rule-result .ingest-note"));
+		await read(200, 10);
+		assert.equal(await note(), "");
+	});
+
 	QUnit.test("떠나면 미리보기는 취소하고 실행은 취소하지 않는다", async function (assert) {
 		await openRule();
 		$("#rule-preview").trigger("click");
