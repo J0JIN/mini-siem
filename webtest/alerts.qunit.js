@@ -1267,6 +1267,31 @@ QUnit.module("alerts.js", function (hooks) {
 		}
 	});
 
+	QUnit.test("세션이 끝난 뒤 같은 사용자가 다시 로그인하면 적용하지 않은 조건이 남고, 끊긴 조회는 주소의 조건으로 이어진다", async function (assert) {
+		const request = await start("#/alerts?status=open");
+		$("#alerts-severity").val("4").trigger("change");
+		$("#alerts-range").val("custom").trigger("change");
+		$("#alerts-from").val("2026-12-24T09:00:00").trigger("input");
+		await request.reply(401, { code: "unauthenticated", message: "로그인이 필요합니다.", details: null, request_id: "r" });
+		assert.true($("#login-dialog")[0].open);
+		$("#login-password").val("right");
+		$("#login-form").trigger("submit");
+		await take("POST /api/v1/login").reply(200, { username: $("#login-username").val() });
+		let again;
+		while (network.count()) {
+			const next = network.take();
+			if (next.name.startsWith("GET /api/v1/alerts?")) again = next;
+			else await next.reply(503, {});
+		}
+		assert.equal(new URLSearchParams(again.name.split("?")[1]).get("status"), "open");
+		assert.false(again.name.includes("severity"), "끊긴 조회는 주소의 조건이다");
+		assert.deepEqual(["status-filter", "severity", "range", "from"].map(function (id) { return $("#alerts-" + id).val(); }), ["open", "4", "custom", "2026-12-24T09:00"]);
+		assert.true($(".alerts-custom").is(":visible"));
+		await again.reply(200, { items: [alert(1)], next_cursor: null });
+		assert.deepEqual($("#alerts-form label.changed").map(function () { return $(this).children(":last").attr("id"); }).get(), ["alerts-severity", "alerts-range", "alerts-from"]);
+		assert.equal($(".search-bar .stale").attr("title"), "바꾸기 전: 상태 " + $("#alerts-status-filter option[value=open]").text());
+	});
+
 	QUnit.test("세션이 끝난 뒤 같은 사용자가 다시 로그인하면 쓰던 메모와 담당자 입력이 남는다", async function (assert) {
 		await openDetail({ assignee: "김하나" });
 		type("note", "쓰던 메모");
