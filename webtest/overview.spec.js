@@ -273,7 +273,9 @@ test("수집이 멈추면 머리글 아래에 띠가 생기고, 메뉴가 커진
 	await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
 	expect(await page.evaluate(() => scrollY)).toBeGreaterThan(100);
 	const after = await header();
-	expect(after - before).toBeGreaterThan(25);
+	// 머리글의 높이는 문구의 줄 수에 따라 달라 전과 비교하지 않는다. 띠가 머리글의 마지막 줄인지를 본다(아래는 머리글의 선 1px).
+	expect(band.height).toBeGreaterThan(25);
+	expect(Math.round(after - (band.y + band.height))).toBe(1);
 	await expect.poll(async () => Math.round(await page.locator("#app-nav a").first().evaluate((el) => el.getBoundingClientRect().top) - after)).toBe(8);
 	expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
 
