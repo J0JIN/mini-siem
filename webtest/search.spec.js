@@ -411,7 +411,9 @@ test("응답이 온 뒤의 같은 자리를 두 번 누른 둘째 누름으로 �
 		await page.mouse.click(...at);
 		await expect(status(page)).toHaveText(/중 51~100번째/);
 		// 새로 그린 버튼이 같은 자리에 있으면 둘째 누름이 거기에 닿는다. 아래쪽은 focus가 위로 가며 자리가 달라질 수 있다.
-		await page.mouse.click(...at, { clickCount: 2 });
+		// mouse.click의 clickCount는 누름을 그 수만큼 보낸다. 둘째 누름만 보낸다.
+		await page.mouse.down({ clickCount: 2 });
+		await page.mouse.up({ clickCount: 2 });
 		await page.waitForTimeout(500);
 		await expect(status(page)).toHaveText(/중 51~100번째/);
 		await page.locator("#search-pager").getByRole("button", { name: "이전" }).press("Enter");
