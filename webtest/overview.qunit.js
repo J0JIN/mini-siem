@@ -476,20 +476,83 @@ QUnit.module("overview.js", function (hooks) {
 		assert.equal(changes, 0, "알림 영역은 그대로다");
 	});
 
+	const STALLED = { events: events({ last_ingested_at: "2026-12-24T02:47:30Z" }) };
+
+	QUnit.test("갱신하지 못해도 마지막으로 읽은 값이 멈춤이면 띠를 내리지 않고 언제의 값인지 적는다", async function (assert) {
+		const band = function () { return $("#ingest-band").prop("hidden") ? null : text("#ingest-band"); };
+		const said = "수집 멈춤 마지막 이벤트가 12분 전에 들어왔습니다(기준 5분). 최근 구간의 건수와 탐지 결과가 실제보다 적을 수 있습니다.";
+		await visit("#/blank");
+		await reply(await next(), STALLED);
+		assert.equal(band(), said);
+		await (await next()).reply(0, "");
+		assert.equal(text("#ingest-status"), "멈춤 · 갱신 못 함");
+		assert.true($("#ingest-status").hasClass("state-warning"));
+		assert.equal(band(), said + " 갱신 못 함 · " + time(Date.parse(DATE)) + "에 확인한 값");
+		await reply(await next(), STALLED);
+		assert.equal(band(), said);
+
+		await reply(await next());
+		await (await next()).reply(0, "");
+		assert.true(text("#ingest-status").startsWith("갱신 못 함 · " + time(Date.parse(DATE)) + "에 정상"), "정상이던 값은 전처럼 적는다");
+		assert.equal(band(), null, "모르는 것을 멈췄다고 하지 않는다");
+		assert.equal(text("#ingest-band-text"), "");
+		assert.deepEqual(MiniSIEM.ingest({ error: {} }), { state: "unknown" }, "한 번도 읽지 못했다");
+	});
+
+	QUnit.test("수집 상태는 읽은 값이 정상과 멈춤 사이에서 바뀔 때만 알린다", async function (assert) {
+		const said = function () { return text("#ingest-change"); };
+		assert.equal($("#ingest-change").attr("role"), "status");
+		assert.equal($("#ingest-band").closest("[role], [aria-live]").length, 0, "30초마다 바뀌는 띠는 읽히지 않는다");
+		await visit("#/blank");
+		await reply(await next());
+		await reply(await next());
+		assert.equal(said(), "");
+		await reply(await next(), STALLED);
+		assert.equal(said(), "수집이 멈췄습니다.");
+		await reply(await next(), STALLED);
+		assert.equal(said(), "", "같은 값은 다시 알리지 않는다");
+		await (await next()).reply(0, "");
+		assert.equal(said(), "", "읽지 못한 것은 바뀐 것이 아니다");
+		await reply(await next(), STALLED);
+		assert.equal(said(), "", "읽지 못한 뒤 같은 값으로 돌아왔다");
+		await reply(await next());
+		assert.equal(said(), "수집이 다시 정상입니다.");
+		await reply(await next(), { events: events({ last_ingested_at: null }) });
+		await reply(await next(), STALLED);
+		assert.equal(said(), "", "이벤트가 없던 것은 정상이 아니다");
+		await reply(await next());
+	});
+
+	QUnit.test("수집이 멈춘 동안 최근 15분의 이름 옆에 실제보다 적을 수 있다고 알린다", async function (assert) {
+		const mark = function () { return body("events").find(".figures a").first().find("[role=img]"); };
+		await open();
+		assert.equal(mark().length, 0);
+		await reply(await next(), STALLED);
+		assert.equal(mark().attr("aria-label"), "수집이 멈춰 실제보다 적을 수 있습니다");
+		assert.equal(mark().attr("title"), "수집이 멈춰 실제보다 적을 수 있습니다");
+		assert.true(mark().hasClass("state-warning"));
+		assert.true(figures("events")[0].endsWith("31건"), "수는 그대로 보인다");
+		await reply(await next());
+		assert.equal(mark().length, 0);
+	});
+
 	QUnit.test.each("수집 상태는 서버의 시각으로 정한다", {
 		정상: ["2026-12-24T02:59:18.5Z", "정상 · 마지막 11초 전 (기준 5분)", "state-ok"],
 		"기준과 같음": ["2026-12-24T02:54:30Z", "정상 · 마지막 5분 전 (기준 5분)", "state-ok"],
-		"기준을 넘음": ["2026-12-24T02:54:29Z", "멈춤 · 마지막 5분 전 (기준 5분)", "state-warning"],
-		오래전: ["2026-12-20T02:00:00Z", "멈춤 · 마지막 4일 전 (기준 5분)", "state-warning"],
+		"기준을 넘음": ["2026-12-24T02:54:29Z", "멈춤", "state-warning", "마지막 이벤트가 5분 전에 들어왔습니다(기준 5분)."],
+		오래전: ["2026-12-20T02:00:00Z", "멈춤", "state-warning", "마지막 이벤트가 4일 전에 들어왔습니다(기준 5분)."],
 		"초 아래를 버린 Date보다 늦음": ["2026-12-24T02:59:30.9Z", "정상 · 마지막 0초 전 (기준 5분)", "state-ok"],
 		"이벤트 없음": [null, "저장된 이벤트 없음", "state-warning"],
-	}, async function (assert, [at, want, state]) {
+	}, async function (assert, [at, want, state, band]) {
 		await visit("#/blank");
 		const request = await next();
 		assert.equal(spanOf(request), HOUR / 4, "상단은 짧은 구간을 읽는다");
 		await reply(request, { events: events({ last_ingested_at: at }) });
 		assert.equal(text("#ingest-status"), want);
 		assert.true($("#ingest-status").hasClass(state));
+		// 멈춘 동안에는 마지막 이벤트의 때를 띠가 말한다. 정상이거나 이벤트가 없으면 띠가 없다.
+		assert.equal($("#ingest-band").prop("hidden"), !band);
+		assert.equal(text("#ingest-band-text"), band ? band + " 최근 구간의 건수와 탐지 결과가 실제보다 적을 수 있습니다." : "");
 		assert.equal(text("#open-alerts"), "열린 Alert 3건");
 	});
 

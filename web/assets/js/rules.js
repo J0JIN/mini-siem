@@ -76,8 +76,9 @@
 				<p id="rule-dirty" class="note">저장하지 않은 수정이 있습니다. 미리보기와 실행은 저장한 뒤에 할 수 있고, 켜기와 끄기는 저장된 내용에만 적용됩니다.</p>
 				<section id="rule-check">
 					<h3>저장된 규칙 시험</h3>
-					<p class="note">미리보기는 저장된 규칙을 최근 이벤트로 평가할 뿐 아무것도 남기지 않습니다. 지금 실행은 꺼진 규칙도 실행해 Alert와 실행 이력을 남깁니다.</p>
-					<div class="actions"><button type="button" id="rule-preview">미리보기</button><button type="button" id="rule-run">지금 실행</button></div>
+					<p class="note">미리보기는 저장된 규칙을 최근 이벤트로 평가할 뿐 아무것도 남기지 않습니다.</p>
+					<div class="actions"><button type="button" id="rule-preview">미리보기</button><span></span><button type="button" id="rule-run">지금 실행…</button></div>
+					<p class="note"><span class="state state-warning">지금 실행은 꺼진 규칙도 실행하고, 임계치를 넘으면 Alert와 실행 이력을 남깁니다.</span></p>
 					<p id="rule-check-status" class="notice" role="status" tabindex="-1"></p>
 					<div id="rule-result"></div>
 				</section>
@@ -89,13 +90,20 @@
 			<p>실행 이력도 함께 지워지며 되돌릴 수 없습니다. 이미 만든 Alert는 남습니다.</p>
 			<div id="rule-delete-error" role="alert"></div>
 			<div class="actions"><button type="button" id="rule-delete-cancel" autofocus>취소</button><button type="button" id="rule-delete-confirm" class="danger">삭제</button></div>
+		</dialog>
+		<dialog id="rule-run-dialog" aria-labelledby="rule-run-title">
+			<h2 id="rule-run-title">규칙을 지금 실행할까요?</h2>
+			<p id="rule-run-name"></p>
+			<p>임계치를 넘은 그룹이 있으면 Alert를 만들고 실행 이력을 남깁니다. 꺼져 있는 규칙도 실행합니다. 만든 Alert는 지울 수 없습니다.</p>
+			<div class="actions"><button type="button" id="rule-run-cancel" autofocus>취소</button><button type="button" id="rule-run-confirm">실행</button></div>
 		</dialog>`;
 
 	// 규칙의 id마다 진행 중인 작업의 이름. PUT은 전체 교체라 읽고 쓰는 두 작업이 겹치면 이미 성공으로 알린 수정이 되돌아간다.
 	// 요청은 떠나도 계속되므로 화면을 옮겨도 남긴다.
 	const working = new Map();
 
-	let $error, $notice, $status, $list, $title, $state, $checkStatus, $result, $dialog;
+	let $error, $notice, $status, $list, $title, $state, $checkStatus, $result, $dialog, $runDialog;
+	let asked;         // 실행 확인 창에 이름을 적은 규칙
 	let reading;       // 지금 주소에서 보낸 요청의 AbortController. 저장, 실행, 삭제는 취소하지 않고 결과만 버린다.
 	let viewing;       // 주소의 id. 목록이면 null이다.
 	let listedAt;      // 목록을 읽은 시각의 글. 읽는 중이거나 읽지 못했으면 비어 있다.
@@ -136,6 +144,7 @@
 		$checkStatus = $("#rule-check-status");
 		$result = $("#rule-result");
 		$dialog = $("#rule-delete-dialog");
+		$runDialog = $("#rule-run-dialog");
 		reading = new AbortController();
 		editing = null;
 
@@ -148,7 +157,9 @@
 			say("수정을 취소했습니다.");
 		});
 		$("#rule-preview").on("click", function () { evaluate("preview"); });
-		$("#rule-run").on("click", function () { evaluate("run"); });
+		$("#rule-run").on("click", askRun);
+		$("#rule-run-cancel").on("click", function () { $runDialog[0].close(); });
+		$("#rule-run-confirm").on("click", confirmRun);
 		$("#rule-delete").on("click", askDelete);
 		$("#rule-delete-cancel").on("click", function () { $dialog[0].close(); });
 		$("#rule-delete-confirm").on("click", remove);
@@ -157,7 +168,12 @@
 	function close() {
 		reading.abort();
 		keepDraft();
-		if ($dialog[0].open) $dialog[0].close();
+		closeDialogs();
+	}
+
+	// 화면을 떠나거나 주소가 바뀌면 묻던 것을 거둔다. 다시 로그인했을 때도 주소를 다시 읽으므로 여기로 온다.
+	function closeDialogs() {
+		$dialog.add($runDialog).filter("[open]").each(function () { this.close(); });
 	}
 
 	function update(params) {
@@ -167,7 +183,7 @@
 		const inside = $("#app-root")[0].contains(document.activeElement);
 		viewing = id;
 		keepDraft();
-		if ($dialog[0].open) $dialog[0].close();
+		closeDialogs();
 		$error.empty();
 		$("#rules-list-view").prop("hidden", !!id);
 		$("#rule-view").prop("hidden", !id);
@@ -592,6 +608,33 @@
 
 	// ---- 미리보기와 실행 ----
 
+	// 실행은 지울 수 없는 Alert를 만들므로 먼저 묻는다.
+	function askRun() {
+		asked = editing.rule;
+		$("#rule-run-name").text("'" + asked.name + "'");
+		$runDialog[0].showModal();
+	}
+
+	function confirmRun() {
+		if (!$runDialog[0].open) return; // 두 번 눌렀다.
+		$runDialog[0].close();
+		// 창이 떠 있는 동안 다른 작업이 끝나 화면의 규칙이 바뀌었으면 창에 적은 규칙이 아니다.
+		const rule = editing && editing.rule;
+		if (!rule || rule.id !== asked.id || rule.updated_at !== asked.updated_at || dirty()) {
+			return say("확인 창을 연 뒤 규칙이 바뀌어 실행하지 않았습니다. 내용을 확인하고 다시 누르세요.");
+		}
+		evaluate("run");
+	}
+
+	// 평가한 때의 수집 상태다. 나중에 상태가 바뀌어도 이 결과의 글은 그대로 둔다.
+	function ingestNote() {
+		const { state, age, at, failed } = MiniSIEM.ingest();
+		const text = state === "unknown" ? "수집 상태를 확인하지 못했습니다. 평가한 구간에 이벤트가 다 들어왔는지 알 수 없습니다." :
+			state !== "stalled" ? "" : (failed ? "마지막으로 확인했을 때(" + format.range(at) + ") 수집이 멈춰 있었습니다" : "수집이 멈춰 있습니다") +
+				"(마지막 이벤트 " + format.duration(age) + " 전). 평가한 구간의 이벤트가 빠져 결과가 실제보다 적을 수 있습니다.";
+		return text ? $("<p>").addClass("ingest-note").append($("<span>").addClass("state state-warning").text(text)) : null;
+	}
+
 	async function evaluate(action) {
 		const { rule } = editing;
 		const run = action === "run";
@@ -616,7 +659,7 @@
 		}
 		if (failed) {
 			$checkStatus.text(!run ? "미리 보지 못했습니다." : failed.unsure ? "실행한 결과를 받지 못했습니다." : "실행하지 못했습니다.");
-			$result.append(format.errorBox(failed, function () { evaluate(action); }).attr("role", "alert"));
+			$result.append(format.errorBox(failed, run ? askRun : function () { evaluate(action); }).attr("role", "alert"));
 		} else {
 			$checkStatus.text((run ? "실행 결과: " : "미리보기 결과: ") + (data.detections.length ? "임계치를 넘은 그룹 " +
 				format.count(data.detections.length) + "개" + (data.truncated ? " 이상" : "") : "임계치를 넘은 그룹이 없습니다."));
@@ -624,7 +667,7 @@
 			const same = now && now.updated_at === rule.updated_at;
 			$result.append(same ? null : $("<p>").append($("<span>").addClass("state state-warning").text((now ?
 				"화면을 연 뒤 다른 곳에서 규칙이 바뀌었습니다. 지금 내용을 다시 읽었습니다." : "평가한 규칙이 화면의 규칙과 같은지 확인하지 못했습니다.") +
-				" 이 결과가 어느 검색식의 것인지 알 수 없어 검색 링크를 만들지 않았습니다.")), result(same ? rule : null, data, run));
+				" 이 결과가 어느 검색식의 것인지 알 수 없어 검색 링크를 만들지 않았습니다.")), result(same ? rule : null, data, run), ingestNote());
 		}
 	}
 

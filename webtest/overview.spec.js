@@ -248,6 +248,42 @@ test("연결이 끊기면 이전 값과 그 시각을 남기고, 돌아오면 �
 	await expect(page.locator("#ingest-status")).toHaveText(/^정상/);
 });
 
+test("수집이 멈추면 머리글 아래에 띠가 생기고, 메뉴가 커진 머리글을 따라 붙는다", async ({ page, request }) => {
+	await send(request, events(1, {}));
+	await page.setViewportSize({ width: 1000, height: 400 });
+	await openOverview(page);
+	await expect(page.locator("#ingest-band")).toBeHidden();
+	const header = () => page.locator(".app-header").evaluate((el) => el.getBoundingClientRect().bottom);
+	const before = await header();
+	// 응답의 마지막 수집 시각만 12분 전으로 바꾼다.
+	await page.route("**/dashboard/summary?*", async (route) => {
+		const response = await route.fetch();
+		const body = await response.json();
+		body.events.last_ingested_at = new Date(Date.now() - 12 * 60_000).toISOString();
+		await route.fulfill({ response, json: body });
+	});
+	await page.clock.fastForward(30_000);
+	await expect(page.locator("#ingest-status")).toHaveText("멈춤");
+	await expect(page.locator("#ingest-band")).toHaveText(/^수집 멈춤 마지막 이벤트가 1[12]분 전에 들어왔습니다\(기준 5분\)\. 최근 구간의 건수와 탐지 결과가 실제보다 적을 수 있습니다\.$/);
+	await expect(page.locator("#ingest-change")).toHaveText("수집이 멈췄습니다.");
+	await expect(page.locator("#overview-events .figures [role=img]")).toHaveAttribute("aria-label", "수집이 멈춰 실제보다 적을 수 있습니다");
+	// 띠는 머리글의 둘째 줄이고 양 끝까지 간다. 내려가도 메뉴는 그 아래에 붙어 있다.
+	const band = await page.locator("#ingest-band").boundingBox();
+	expect([band.x, band.width]).toEqual([0, await page.evaluate(() => document.documentElement.clientWidth)]);
+	await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+	expect(await page.evaluate(() => scrollY)).toBeGreaterThan(100);
+	const after = await header();
+	expect(after - before).toBeGreaterThan(25);
+	await expect.poll(async () => Math.round(await page.locator("#app-nav a").first().evaluate((el) => el.getBoundingClientRect().top) - after)).toBe(8);
+	expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+
+	await page.unroute("**/dashboard/summary?*");
+	await page.clock.fastForward(30_000);
+	await expect(page.locator("#ingest-band")).toBeHidden();
+	await expect(page.locator("#ingest-change")).toHaveText("수집이 다시 정상입니다.");
+	await expect.poll(header).toBe(before);
+});
+
 test("브라우저의 시계가 이틀 틀려도 지금의 구간과 수집 상태를 보여 준다", async ({ page, request }) => {
 	await send(request, events(1, {}));
 	await openOverview(page);

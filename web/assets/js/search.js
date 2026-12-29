@@ -93,7 +93,7 @@
 		<div id="search-results"></div>
 		<dialog id="event-drawer" class="side" aria-labelledby="event-title">
 			<div class="drawer">
-				<header><h2 id="event-title">이벤트 상세</h2><span id="event-position" role="status"></span><button type="button" id="event-prev" aria-label="앞 이벤트"></button><button type="button" id="event-next" aria-label="다음 이벤트"></button><button type="button" id="event-close">닫기</button></header>
+				<header><h2 id="event-title">이벤트 상세</h2><span id="event-position" role="status"></span><button type="button" id="event-prev" aria-label="앞 이벤트"></button><button type="button" id="event-next" aria-label="다음 이벤트"></button><button type="button" id="event-close">상세 닫기</button></header>
 				<div id="event-body"></div>
 			</div>
 		</dialog>

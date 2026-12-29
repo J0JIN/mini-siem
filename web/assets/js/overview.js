@@ -174,6 +174,8 @@
 		kept.after(...children.slice(i + 1));
 	}
 
+	const STALLED = "수집이 멈춰 실제보다 적을 수 있습니다";
+
 	function row(key, ...cells) { return $("<li>").attr("data-key", key).append(cells)[0]; }
 
 	function figure(key, href, $label, count) {
@@ -211,7 +213,8 @@
 		const { data, from, to } = events;
 		shownEvents = events;
 		fill($events.find(".figures")[0], [
-			figure("recent", format.link("search", { q: "", from: data.last_15m_from, to: data.last_15m_to }), $("<span>").text("최근 15분"), data.last_15m),
+			figure("recent", format.link("search", { q: "", from: data.last_15m_from, to: data.last_15m_to }), $("<span>").text("최근 15분").append(
+				MiniSIEM.ingest(events).state === "stalled" ? [" ", $("<span>").addClass("state state-warning").attr({ role: "img", title: STALLED, "aria-label": STALLED })] : null), data.last_15m),
 			figure("total", format.link("search", { q: "", from: from, to: to }), $("<span>").text("구간 전체"), data.total)]);
 
 		const $detail = $events.find(".overview-detail");
