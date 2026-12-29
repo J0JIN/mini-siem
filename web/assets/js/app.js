@@ -222,6 +222,8 @@
 		const typed = again === true ? $("#search-form, #alerts-form").find("textarea, select, input").map(function () { return { input: this, value: this.value }; }).get() : [];
 		if (view) view.update(new URLSearchParams(query));
 		for (const { input, value } of typed) {
+			// 상대 기간일 때 감춰져 있는 시작과 끝은 넣어 둔 값이 아니다. 방금 다시 조회한 구간을 둔다. 기간은 앞에서 먼저 되돌렸다.
+			if (input.closest(".search-custom, .alerts-custom") && $(input.form).find("[id$=-range]").val() !== "custom") continue;
 			if (input.value === value) continue;
 			input.value = value;
 			$(input).trigger("input").trigger("change"); // 직접 지정의 입력란을 보이고, 적용하지 않은 조건의 표시를 다시 정한다.

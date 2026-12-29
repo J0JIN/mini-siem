@@ -667,6 +667,51 @@ QUnit.module("search.js", function (hooks) {
 		assert.deepEqual(changed(), []);
 	});
 
+	QUnit.test("상대 기간에서 감춰진 시작과 끝은 다시 로그인한 때의 구간이고, 직접 지정으로 바꿔 둔 것은 그때 보이던 값이 남는다", async function (assert) {
+		const now = Date.now, HOURS = 3600 * 1000;
+		const body = async function (range) { // 지금 폼의 기간으로 검색해 나간 구간을 본다.
+			const moved = hashChanged();
+			$("#search-form").trigger("submit");
+			await moved;
+			const request = network.take();
+			await request.reply(200, result([event(1)]));
+			return [request.body.from, request.body.to];
+		};
+		try {
+			// 폼을 고치지 않고 만료됐다. 10시간 뒤에 로그인한다.
+			await visit("#/search?q=a&range=1h");
+			const first = network.take();
+			await first.reply(401, EXPIRED);
+			Date.now = function () { return now() + 10 * HOURS; };
+			await relogin();
+			const second = await takeSearch();
+			assert.true(new Date(second.body.to) - new Date(first.body.to) >= 10 * HOURS - 2000, "끊긴 검색은 지금을 기준으로 다시 잡는다");
+			await second.reply(200, result([event(1)]));
+			assert.deepEqual(changed(), []);
+			type("search-range", "custom", "change");
+			assert.deepEqual(changed(), ["search-range"], "보이는 시작과 끝은 방금 조회한 구간이라 바뀐 것이 아니다");
+			assert.deepEqual(await body(), [second.body.from, second.body.to], "10시간 전의 구간이 나가지 않는다");
+
+			// 상대 기간에서 직접 지정으로 바꿔 두고 만료됐다. 그때 보이던 시작과 끝이 남는다.
+			await visit("#/search?q=b&range=1h");
+			const third = network.take();
+			await third.reply(200, result([event(1)]));
+			type("search-range", "custom", "change");
+			const shownFrom = $("#search-from").val();
+			MiniSIEM.api.request("GET", "/x").catch(function () {});
+			await network.take().reply(401, EXPIRED);
+			Date.now = function () { return now() + 20 * HOURS; };
+			await relogin();
+			await (await takeSearch()).reply(200, result([event(1)]));
+			assert.deepEqual([$("#search-range").val(), $("#search-from").val()], ["custom", shownFrom]);
+			assert.true($(".search-custom").is(":visible"));
+			const [from] = await body();
+			assert.true(Math.abs(new Date(from) - new Date(third.body.from)) < 1000, "넣어 둔 구간으로 검색한다"); // 입력란은 밀리초를 버릴 수 있다.
+		} finally {
+			Date.now = now;
+		}
+	});
+
 	QUnit.test("다시 로그인하기 전에 주소가 바뀌었거나 값을 누른 직후에 끝났으면 폼은 주소의 값이다", async function (assert) {
 		// 분포의 값을 누른 직후에 세션이 끝났다. 폼은 누른 값이 든 새 주소의 것이고 다시 로그인해도 그대로다.
 		await (await start("a")).reply(200, result([event(1)]));
