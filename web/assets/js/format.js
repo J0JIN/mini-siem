@@ -87,12 +87,42 @@
 
 	function link(view, params) { return "#/" + view + "?" + new URLSearchParams(params); }
 
+	// 폼의 값이 화면의 결과를 만든 조건과 다를 때 알린다. 결과는 가리지 않는다.
+	// check()는 비교할 결과가 없으면 null을, 있으면 { ids: 값이 다른 입력란의 id들, before: 결과를 만든 조건을 적은 글 }을 돌려준다.
+	// 돌려주는 $stale을 결과 요약 줄에 넣고, 조건이나 결과가 바뀔 때마다 draw를 부른다. 폼에 입력할 때는 스스로 부른다.
+	function unapplied($form, check) {
+		// 글자를 칠 때마다 읽히지 않게, 같음에서 다름으로 넘어갈 때만 여기에 넣는다.
+		const $live = $("<p>").addClass("visually-hidden").attr("role", "status").appendTo($form);
+		const $stale = $("<span>").addClass("stale state state-warning").text("바꾸기 전 조건의 결과").prop("hidden", true);
+		let dirty = false;
+
+		function draw() {
+			const { ids, before } = check() || { ids: [] };
+			$form.find("label").each(function () {
+				const $label = $(this), $input = $label.find("textarea, select, input");
+				const on = ids.includes($input.attr("id"));
+				// 이름표 안에 있어 입력란의 이름으로 함께 읽힌다.
+				if (on && !$label.hasClass("changed")) $input.before($("<span>").addClass("changed-mark").text("· 바뀜"));
+				if (!on) $label.children(".changed-mark").remove();
+				$label.toggleClass("changed", on);
+			});
+			const now = ids.length > 0;
+			$stale.prop("hidden", !now).attr("title", now ? "바꾸기 전: " + before : null);
+			if (now !== dirty) $live.text(now ? "바꾼 조건을 아직 적용하지 않았습니다." : "");
+			dirty = now;
+		}
+
+		$form.on("input change", draw);
+		return { $stale: $stale, draw: draw };
+	}
+
 	// 시간별 건수의 막대. 가리키거나 화살표 키로 옮기면 그 구간의 건수를 글자로 보여 준다.
 	// $el을 화면에 넣고 draw로 그린다. 다시 그려도 focus와 고른 구간이 남는다.
-	// pick(from, to)을 주면 막대를 누르거나 Enter를 쳤을 때 그 구간의 시작과 끝을 밀리초로 넘긴다.
-	function histogram(pick) {
+	// pick(from, to)을 주면 막대를 누르거나 Enter를 쳤을 때 그 구간의 시작과 끝을 밀리초로 넘긴다. hint는 안내 글의 끝에 붙인다.
+	function histogram(pick, hint) {
 		let buckets, width, idle, $slots;
 		let index = -1;
+		let touch = false;  // 마지막 누름이 터치였다.
 		let tapped = false; // 터치에는 가리키기가 없어, 처음 누르면 건수를 보여 주고 다시 누르면 넘어간다.
 
 		const $readout = $("<p>").addClass("histogram-readout");
@@ -122,7 +152,7 @@
 			const selected = index < 0 ? null : start(index);
 			const max = Math.max(...data.buckets.map(function (b) { return b.count; }));
 			const seconds = data.interval_seconds;
-			idle = "구간 " + interval(seconds) + " · 최대 " + count(max) + "건" + (pick ? " · 막대를 누르거나 Enter로 검색" : "");
+			idle = "구간 " + interval(seconds) + " · 최대 " + count(max) + "건" + (hint ? " · " + hint : "");
 			buckets = data.buckets;
 			width = seconds * 1000;
 			$slots = buckets.map(function (b) {
@@ -142,8 +172,13 @@
 			if (i >= 0) select(i);
 		}).on("mouseleave blur", function () { select(-1); })
 			.on("focus", function () { if (index < 0) select(0); })
-			.on("pointerdown", function (event) { tapped = event.originalEvent.pointerType === "touch" && slotAt(event.target) !== index; })
-			.on("click", function () { if (!tapped) choose(); })
+			.on("pointerdown", function (event) {
+				touch = event.originalEvent.pointerType === "touch";
+				tapped = touch && slotAt(event.target) !== index;
+			})
+			// 마우스로 두 번 누른 둘째는, 그사이 새로 그린 같은 자리의 막대에 닿았을 수 있어 받지 않는다.
+			// 터치는 첫 누름이 건수 보기이고 둘째가 이동이며, 새로 그린 막대의 첫 누름은 다시 건수 보기다.
+			.on("click", function (event) { if (!tapped && (touch || !(event.detail > 1))) choose(); })
 			.on("keydown", function (event) {
 				if (event.key === "Enter") choose();
 				const next = { ArrowLeft: index - 1, ArrowDown: index - 1, ArrowRight: index + 1, ArrowUp: index + 1,
@@ -331,7 +366,7 @@
 
 	MiniSIEM.format = {
 		side,
-		time, utcOffset, range, readAt, count, clip, duration, interval, severity, alertStatus, alertState, valueText, errorBox, link, histogram,
+		time, utcOffset, range, readAt, count, clip, duration, interval, severity, alertStatus, alertState, valueText, errorBox, link, unapplied, histogram,
 		prettyJSON, jsonMembers, jsonItems, csvRow, condition, splitQuery, addCondition, markQuery, hashedGroup, groupQuery,
 	};
 })();

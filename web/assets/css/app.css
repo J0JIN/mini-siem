@@ -112,7 +112,8 @@ body {
 }
 
 /* 보이지 않고 화면 낭독기만 읽는다. */
-#ingest-change {
+#ingest-change,
+.visually-hidden {
 	position: absolute;
 	width: 1px;
 	height: 1px;
@@ -977,6 +978,36 @@ th {
 	background: var(--surface);
 }
 
+/* 적용하지 않은 조건. 폼의 값이 화면의 결과를 만든 조건과 다를 때다. 색만으로 알리지 않고 글과 굵은 선을 함께 쓴다. */
+.filters label.changed {
+	grid-template-columns: max-content minmax(0, 1fr);
+	column-gap: 4px;
+}
+
+/* 테두리를 굵게 하면 입력하는 글자가 밀린다. 안쪽 그림자로 3px을 채운다. */
+.filters label.changed > :is(textarea, select, input) {
+	grid-column: 1 / -1;
+	border-left-color: var(--warn);
+	box-shadow: inset 2px 0 var(--warn);
+}
+
+.changed-mark {
+	color: var(--warn);
+	font-size: 0.75rem;
+	font-weight: 600;
+}
+
+/* 결과 요약의 바로 뒤에 둔다. 요약이 늘어나던 자리는 이 글의 오른쪽 여백이 가져, 뒤의 것들이 움직이지 않는다. */
+:is(#search-status, .list-status):has(+ .stale:not([hidden])) {
+	flex-grow: 0;
+}
+
+.stale {
+	flex: none;
+	margin-right: auto;
+	white-space: nowrap;
+}
+
 .filters .search-query {
 	flex: 1 1 22rem;
 	min-width: 0;
@@ -1280,6 +1311,19 @@ th {
 	justify-content: end;
 	gap: 0.75rem;
 	margin-top: 0.5rem;
+}
+
+/* 결과 요약 줄의 것이다. 아래의 것과 같은 버튼이다. */
+#search-pager {
+	margin: 0;
+}
+
+#search-pager:empty {
+	display: none;
+}
+
+.picked {
+	margin: 0 0 8px;
 }
 
 dialog.side {
@@ -2342,6 +2386,11 @@ button.danger {
 
 	#ingest-band {
 		border-top: 2px solid CanvasText;
+	}
+
+	.filters label.changed > :is(textarea, select, input) {
+		border-left: 4px solid CanvasText;
+		box-shadow: none;
 	}
 
 	/* 채움, 굵은 테두리, 가는 테두리, 없음으로 구분된다. 3의 테두리는 브라우저가 바꿔 준다. */

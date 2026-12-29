@@ -53,6 +53,9 @@ async function openSearch(page, query, params = {}) {
 	await expect(status(page)).toHaveText(/^이벤트 [\d,]+건/);
 }
 
+// 페이지 이동은 결과 요약 줄과 결과 아래에 한 벌씩 있다. 아래의 것이다.
+const pagerButton = (page, name) => page.locator(".search-list .pager").getByRole("button", { name });
+
 async function search(page, query) {
 	await page.getByLabel("검색식").fill(query);
 	await page.getByRole("button", { name: "검색", exact: true }).click();
@@ -83,12 +86,12 @@ for (const [name, viewport] of Object.entries({
 			await expect(page.locator(".histogram-bars > div")).not.toHaveCount(0);
 			await expectNoSideScroll(page);
 
-			await page.getByRole("button", { name: "다음" }).click();
+			await pagerButton(page, "다음").click();
 			await expect(status(page)).toHaveText(/중 101~121번째/);
 			await expect(status(page)).toBeFocused();
 			await expect(rows(page)).toHaveCount(21);
-			await expect(page.getByRole("button", { name: "다음" })).toBeDisabled();
-			await page.getByRole("button", { name: "이전" }).click();
+			await expect(pagerButton(page, "다음")).toBeDisabled();
+			await pagerButton(page, "이전").click();
 			await expect(status(page)).toHaveText(/중 1~100번째/);
 
 			await rows(page).first().locator(".time").click();
@@ -172,7 +175,7 @@ test("같은 시각의 이벤트가 페이지 경계에서 빠지거나 겹치�
 
 	const ids = [];
 	for (const range of ["1~50", "51~100", "101~121"]) {
-		if (range !== "1~50") await page.getByRole("button", { name: "다음" }).click();
+		if (range !== "1~50") await pagerButton(page, "다음").click();
 		await expect(status(page)).toHaveText(new RegExp(`중 ${range}번째`));
 		ids.push(...await page.locator("#search-table .cell-id").allTextContents());
 	}
@@ -311,10 +314,150 @@ test("키보드만으로 검색, 상세, 히스토그램, 페이지 이동을 �
 	await expect(drawer).toBeHidden();
 	await expect(first).toBeFocused();
 
-	await tabTo(page.getByRole("button", { name: "다음" }));
+	await tabTo(pagerButton(page, "다음"));
 	await page.keyboard.press("Enter");
 	await expect(status(page)).toHaveText(/중 101~121번째/);
 	await expect(status(page)).toBeFocused();
+});
+
+// 검색을 열고, 건수가 있는 막대를 돌려준다. index는 막대의 순서다.
+async function openBars(page, params) {
+	const answered = page.waitForResponse((res) => res.url().endsWith("/search"));
+	await openSearch(page, `source=${source}`, params);
+	const { buckets } = (await (await answered).json()).histogram;
+	const filled = buckets.map((bucket, index) => ({ ...bucket, index })).filter((bucket) => bucket.count > 0);
+	expect(filled.reduce((sum, bucket) => sum + bucket.count, 0)).toBe(121);
+	return filled;
+}
+
+async function pickBar(page, bucket) {
+	await page.getByRole("slider").focus();
+	await page.keyboard.press("Home");
+	for (let i = 0; i < bucket.index; i++) await page.keyboard.press("ArrowRight");
+	await expect(page.locator(".histogram-readout")).toHaveText(new RegExp(` · ${bucket.count}건$`));
+	await page.keyboard.press("Enter");
+	// 경계의 이벤트가 빠지거나 두 번 세이면 건수가 막대와 달라진다.
+	await expect(status(page)).toHaveText(new RegExp(`^이벤트 ${bucket.count}건`));
+	await expect(status(page)).toBeFocused();
+	await expect(page.getByLabel("기간")).toHaveValue("custom");
+	await expect(page.getByLabel("검색식")).toHaveValue(`source=${source}`);
+}
+
+test("막대에서 고른 구간의 건수는 그 막대의 건수와 같고, 이전 기간으로 돌아온다", async ({ page }) => {
+	const back = page.getByRole("button", { name: "이전 기간으로" });
+	// 기간의 양 끝이 구간의 경계와 어긋나고, 끝은 이벤트가 있는 구간을 자른다.
+	for (const range of [
+		{ from: new Date(at.getTime() - 3600 * 1000 + 500).toISOString(), to: new Date(at.getTime() + 61 * 1000).toISOString() },
+		{ from: new Date(at.getTime() - 7 * 3600 * 1000 - 1).toISOString(), to: new Date(at.getTime() + 1001).toISOString() },
+		{ from: at.toISOString(), to: new Date(at.getTime() + 2 * 24 * 3600 * 1000).toISOString() },
+	]) {
+		for (const bucket of await openBars(page, range)) {
+			await expect(back).toHaveCount(0);
+			await pickBar(page, bucket);
+			await back.click();
+			await expect(status(page)).toHaveText(/^이벤트 121건/);
+		}
+	}
+});
+
+test("좁힌 뒤에 새로고침하거나 뒤로·앞으로 가도 돌아갈 곳이 맞고, 주소를 직접 열면 돌아가기가 없다", async ({ page }) => {
+	const back = page.getByRole("button", { name: "이전 기간으로" });
+	const [bucket] = await openBars(page, { range: "4h" });
+	await pickBar(page, bucket);
+	const narrowed = new RegExp(`^이벤트 ${bucket.count}건`);
+	await page.reload();
+	await expect(status(page)).toHaveText(narrowed);
+	await back.click();
+	await expect(status(page)).toHaveText(/^이벤트 121건/);
+	await expect(page.getByLabel("기간")).toHaveValue("4h"); // "최근 4시간"으로 돌아온다.
+	await expect(back).toHaveCount(0);
+	await page.goForward();
+	await expect(status(page)).toHaveText(narrowed);
+	await expect(back).toBeVisible();
+	await page.goBack();
+	await expect(status(page)).toHaveText(/^이벤트 121건/);
+	await page.goForward();
+	await expect(status(page)).toHaveText(narrowed);
+
+	const url = page.url();
+	await page.goto("about:blank");
+	await page.goto(url);
+	await expect(status(page)).toHaveText(narrowed);
+	await expect(back).toHaveCount(0);
+});
+
+test("결과 요약 줄에서 페이지를 넘기면 스크롤과 focus가 그 자리에 있다", async ({ page }) => {
+	await openSearch(page, `source=${source}`);
+	const next = page.locator("#search-pager").getByRole("button", { name: "다음" });
+	await next.click();
+	await expect(status(page)).toHaveText(/중 101~121번째/);
+	await expect(next).toBeDisabled();
+	expect(await page.evaluate(() => scrollY)).toBe(0);
+	const previous = page.locator("#search-pager").getByRole("button", { name: "이전" });
+	await previous.click();
+	await expect(status(page)).toHaveText(/중 1~100번째/);
+	await expect(status(page)).toBeFocused(); // 누른 "이전"은 첫 페이지에서 꺼진다.
+});
+
+test("응답이 온 뒤의 같은 자리를 두 번 누른 둘째 누름으로 다시 눌러도 한 페이지만 넘어간다", async ({ page }) => {
+	await openSearch(page, `source=${source}`);
+	await page.getByLabel("페이지 크기").selectOption("50");
+	await expect(status(page)).toHaveText(/중 1~50번째/);
+	for (const pager of [page.locator("#search-pager"), page.locator(".search-list .pager")]) {
+		const next = pager.getByRole("button", { name: "다음" });
+		await next.scrollIntoViewIfNeeded();
+		const box = await next.boundingBox();
+		const at = [box.x + box.width / 2, box.y + box.height / 2];
+		await page.mouse.click(...at);
+		await expect(status(page)).toHaveText(/중 51~100번째/);
+		// 새로 그린 버튼이 같은 자리에 있으면 둘째 누름이 거기에 닿는다. 아래쪽은 focus가 위로 가며 자리가 달라질 수 있다.
+		// mouse.click의 clickCount는 누름을 그 수만큼 보낸다. 둘째 누름만 보낸다.
+		await page.mouse.down({ clickCount: 2 });
+		await page.mouse.up({ clickCount: 2 });
+		await page.waitForTimeout(500);
+		await expect(status(page)).toHaveText(/중 51~100번째/);
+		await page.locator("#search-pager").getByRole("button", { name: "이전" }).press("Enter");
+		await expect(status(page)).toHaveText(/중 1~50번째/);
+	}
+});
+
+test("위에서 넘기고 응답을 기다리는 동안 친 글자와 스크롤한 자리가 그대로다", async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 400 });
+	await openSearch(page, `source=${source}`);
+	let sent = 0;
+	await page.route("**/api/v1/events/search", async (route) => {
+		sent++;
+		await new Promise((resolve) => setTimeout(resolve, 700));
+		await route.continue();
+	});
+	const next = page.locator("#search-pager").getByRole("button", { name: "다음" });
+	const query = page.getByLabel("검색식");
+
+	// 늦은 응답이 focus를 버튼으로 가져가면 친 글자가 사라지고 공백과 Enter가 "다음"을 누른다.
+	await next.click();
+	await query.click();
+	await page.keyboard.press("End");
+	await page.keyboard.type(" severity>=1 x", { delay: 60 }); // 응답이 오는 때를 넘겨서 친다.
+	await expect(status(page)).toHaveText(/중 101~121번째/);
+	await expect(query).toHaveValue(`source=${source} severity>=1 x`);
+	await expect(query).toBeFocused();
+	expect(sent).toBe(1);
+
+	// 기다리며 스크롤한 자리도 그대로다. focus는 넘긴 버튼이나 결과 요약으로 가되 문서를 끌어올리지 않는다.
+	await query.fill(`source=${source}`);
+	const previous = page.locator("#search-pager").getByRole("button", { name: "이전" });
+	await previous.click();
+	await page.evaluate(() => scrollTo(0, 300));
+	await expect(status(page)).toHaveText(/중 1~100번째/);
+	await expect(next).toBeEnabled();
+	expect(await page.evaluate(() => scrollY)).toBe(300);
+	await next.focus();
+	await next.press("Enter");
+	await page.evaluate(() => scrollTo(0, 300));
+	await expect(status(page)).toHaveText(/중 101~121번째/);
+	await expect(status(page)).toBeFocused(); // 누른 "다음"은 끝 페이지에서 꺼져 결과 요약으로 간다.
+	expect(await page.evaluate(() => scrollY)).toBe(300);
+	expect(sent).toBe(3);
 });
 
 // RFC 4180을 읽는다. 모든 칸이 따옴표 안에 있다.
@@ -396,7 +539,7 @@ test("직접 지정한 기간은 다음 페이지와 새로고침에서 그대�
 	await page.goto("/#/search?" + new URLSearchParams({ q: `source=${source}`, ...range }));
 	await expect(status(page)).toHaveText(/^이벤트 120건/); // 1초 뒤의 이벤트는 빠진다.
 	await expect(page.getByLabel("기간")).toHaveValue("custom");
-	await page.getByRole("button", { name: "다음" }).click();
+	await pagerButton(page, "다음").click();
 	await expect(status(page)).toHaveText(/중 101~120번째/);
 	await page.getByRole("button", { name: "검색", exact: true }).click();
 	await expect(status(page)).toHaveText(/중 1~100번째/);
