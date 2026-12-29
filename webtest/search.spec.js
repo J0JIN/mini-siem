@@ -460,6 +460,124 @@ test("위에서 넘기고 응답을 기다리는 동안 친 글자와 스크롤�
 	expect(sent).toBe(3);
 });
 
+// 붙은 열 이름과 머리글, focus가 있는 요소의 자리
+const sticky = (page) => page.evaluate(() => {
+	const wrap = document.querySelector("#search-table"), th = wrap.querySelector("th").getBoundingClientRect();
+	const active = document.activeElement.getBoundingClientRect(), facets = document.querySelector("#search-facets");
+	const over = document.elementFromPoint(th.left + 20, th.top + 10);
+	return {
+		fits: wrap.classList.contains("fits"), header: document.querySelector(".app-header").getBoundingClientRect().bottom, thTop: th.top, thBottom: th.bottom,
+		over: over && (over.closest("th") ? "th" : over.closest(".app-header") ? "header" : "other"), activeTop: active.top, inRows: !!document.activeElement.closest("#search-table tbody"),
+		facetsTop: facets.getBoundingClientRect().top, facetsBottom: facets.getBoundingClientRect().bottom, facetsScroll: facets.scrollHeight - facets.clientHeight,
+		side: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+	};
+});
+
+test("표가 자리에 다 들어오면 열 이름이 머리글 아래에 붙고, 넘치면 붙지 않고 표만 가로로 스크롤한다", async ({ page }) => {
+	await page.setViewportSize({ width: 1600, height: 600 });
+	await openSearch(page, `source=${source}`);
+	await expect(page.locator("#search-table.fits")).toHaveCount(1);
+	await page.evaluate(() => scrollTo(0, 1200));
+	let at = await sticky(page);
+	expect(Math.abs(at.thTop - at.header)).toBeLessThan(1); // 머리글 바로 아래다.
+	expect(at.over).toBe("th"); // 줄이 열 이름 위에 그려지지 않는다.
+	expect(Math.abs(at.facetsTop - at.header - 8)).toBeLessThan(1); // 분포도 옆에 붙는다.
+	expect(at.facetsBottom).toBeLessThanOrEqual(600);
+
+	// 열을 모두 고르면 표가 넘친다. 붙이면 문서가 가로로 밀리므로 붙이지 않는다.
+	await page.evaluate(() => { for (const box of document.querySelectorAll("#search-columns input:not(:checked)")) box.click(); });
+	await expect(page.locator("#search-table.fits")).toHaveCount(0);
+	await page.evaluate(() => scrollTo(0, 1200));
+	at = await sticky(page);
+	expect(at.thBottom).toBeLessThan(at.header);
+	expect(at.side).toBe(0);
+	expect(await page.locator("#search-table").evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+
+	// 열을 줄이면 다시 붙는다. 창을 좁혀 넘치면 다시 풀린다.
+	await page.evaluate(() => { Array.from(document.querySelectorAll("#search-columns input:checked")).slice(2).forEach((box) => box.click()); });
+	await expect(page.locator("#search-table.fits")).toHaveCount(1);
+	at = await sticky(page);
+	expect(Math.abs(at.thTop - at.header)).toBeLessThan(1);
+	await page.evaluate(() => { for (const box of document.querySelectorAll("#search-columns input:not(:checked)")) box.click(); });
+	await page.evaluate(() => { Array.from(document.querySelectorAll("#search-columns input:checked")).slice(6).forEach((box) => box.click()); });
+	await page.setViewportSize({ width: 800, height: 600 });
+	await expect(page.locator("#search-table.fits")).toHaveCount(0);
+	expect((await sticky(page)).side).toBe(0);
+	await page.setViewportSize({ width: 1600, height: 600 });
+	await expect(page.locator("#search-table.fits")).toHaveCount(1);
+
+	// 720px 이하에서는 머리글이 붙지 않으므로 표가 들어와도 붙이지 않는다.
+	await page.evaluate(() => { Array.from(document.querySelectorAll("#search-columns input:checked")).forEach((box) => box.click()); });
+	await page.setViewportSize({ width: 720, height: 600 });
+	await expect(page.locator("#search-table.fits")).toHaveCount(0);
+	expect(await page.locator("#search-table").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true); // 넘쳐서가 아니다.
+	await page.setViewportSize({ width: 721, height: 600 });
+	await expect(page.locator("#search-table.fits")).toHaveCount(1);
+});
+
+test("알림은 붙은 열 이름의 위에 있어 닫을 수 있고, 분포는 낮은 창에서 안에서 스크롤한다", async ({ page }) => {
+	await page.setViewportSize({ width: 1600, height: 400 });
+	await openSearch(page, `source=${source}`);
+	await expect(page.locator("#search-table.fits")).toHaveCount(1);
+	// 오른쪽 아래에 뜨는 알림의 닫기가 열 이름의 줄 위에 오게 문서를 맞춘다.
+	const gap = await page.evaluate(() => {
+		MiniSIEM.report($("<p>").text("알림 시험 ".repeat(8)));
+		const head = document.querySelector("#search-table thead").getBoundingClientRect(), button = document.querySelector("#app-reports button").getBoundingClientRect();
+		return Math.round(head.top - button.top + 4);
+	});
+	// 열 이름이 아래에 있으면 문서를 올리고, 위에 있으면 창을 낮춰 알림을 올린다.
+	if (gap >= 0) await page.evaluate((y) => scrollBy(0, y), gap);
+	else await page.setViewportSize({ width: 1600, height: 400 + gap });
+	const close = page.locator("#app-reports button");
+	expect(await close.evaluate((button) => {
+		const at = button.getBoundingClientRect();
+		const under = document.elementsFromPoint(at.left + at.width / 2, at.top + at.height / 2);
+		return { overTh: under.some((el) => el.matches("#search-table th")), hit: under[0] === button };
+	})).toEqual({ overTh: true, hit: true });
+	await close.click({ timeout: 3000 });
+	await expect(close).toHaveCount(0);
+
+	// 분포가 창보다 길면 붙은 채로 안에서 끝까지 본다.
+	await page.setViewportSize({ width: 1600, height: 240 });
+	await page.evaluate(() => scrollTo(0, 900));
+	const facets = await page.locator("#search-facets").evaluate((el) => {
+		el.scrollTop = el.scrollHeight;
+		const box = el.getBoundingClientRect(), last = el.querySelector("section:last-of-type li:last-child").getBoundingClientRect();
+		return { top: box.top - document.querySelector(".app-header").getBoundingClientRect().bottom, bottom: box.bottom, scrolls: el.scrollHeight > el.clientHeight, lastBottom: last.bottom, window: innerHeight };
+	});
+	expect(facets.scrolls).toBe(true);
+	expect(Math.abs(facets.top - 8)).toBeLessThan(1);
+	expect(facets.bottom).toBeLessThanOrEqual(facets.window);
+	expect(facets.lastBottom).toBeLessThanOrEqual(facets.bottom); // 마지막 값까지 보인다.
+	expect(await page.locator("#search-facets > summary").evaluate((el) => getComputedStyle(el).outlineOffset)).toBe("-2px"); // 스크롤 상자가 테두리를 자르지 않게 안쪽에 그린다.
+});
+
+test("키보드로 줄을 오르내려도 focus가 붙은 열 이름과 머리글에 가리지 않는다", async ({ page }) => {
+	await page.setViewportSize({ width: 1600, height: 500 });
+	await openSearch(page, `source=${source}`);
+	await expect(page.locator("#search-table.fits")).toHaveCount(1);
+	await rows(page).first().locator(".time").focus();
+	for (const key of [...Array(45).fill("Tab"), ...Array(40).fill("Shift+Tab")]) {
+		await page.keyboard.press(key);
+		const at = await sticky(page);
+		if (at.inRows) expect(at.activeTop, key).toBeGreaterThanOrEqual(at.thBottom - 0.5);
+	}
+	expect((await sticky(page)).inRows).toBe(true);
+
+	// 옆 상세의 앞뒤 이벤트로 옮겨도 연 줄이 열 이름 밑으로 들어가지 않는다.
+	await page.evaluate(() => scrollTo(0, 900));
+	await rows(page).nth(30).locator(".time").click();
+	await expect(page.locator("#event-drawer")).toBeVisible();
+	const opened = () => page.evaluate(() => {
+		const row = document.querySelector("#search-table tr:has([aria-current])").getBoundingClientRect();
+		return row.top - document.querySelector("#search-table th").getBoundingClientRect().bottom;
+	});
+	for (let i = 0; i < 25; i++) {
+		await page.locator("#event-prev").click();
+		expect(await opened(), "앞 이벤트 " + i).toBeGreaterThanOrEqual(-0.5);
+	}
+});
+
 // RFC 4180을 읽는다. 모든 칸이 따옴표 안에 있다.
 function parseCSV(text) {
 	const rows = [[]];

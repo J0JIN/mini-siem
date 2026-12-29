@@ -110,6 +110,7 @@
 	let base;        // 화면에 있는 결과를 만든 조건. { query, range, from, to }는 그때 폼에 있던 값이다. 결과가 없으면 null이다.
 	let unapplied;   // 폼이 base와 다르면 알리는 표시(format.unapplied)
 	let topFocus;    // 위쪽 페이지 이동에서 방금 누른 버튼의 글. 결과가 오면 그 버튼에 focus를 둔다.
+	let fitting;     // 표가 자리에 다 들어오는지 보는 ResizeObserver
 	let applying;    // 폼에서 검색을 눌렀다. 결과가 올 때까지 적용하지 않은 조건의 표시를 둔다.
 	let prefs;
 	let search;      // 지금 주소의 검색. { params, query, from, to }
@@ -169,6 +170,13 @@
 		});
 		$status.after(unapplied.$stale);
 		refocus = applying = false;
+		// 표가 넘쳐 가로로 스크롤되면 열 이름을 문서에 붙일 수 없다(스크롤 상자 안의 sticky는 그 상자에 붙는다). 다 들어올 때만 CSS가 붙인다.
+		// 바깥 상자만 보면 긴 값이 들어와 표만 넓어질 때를 놓친다. 표도 함께 본다. 열 선택, 옆 상세, 창 폭이 모두 둘 중 하나의 크기를 바꾼다.
+		const narrow = matchMedia("(max-width: 720px)");
+		fitting = new ResizeObserver(function () {
+			const wrap = $("#search-table")[0];
+			if (wrap) wrap.classList.toggle("fits", !narrow.matches && wrap.firstChild.scrollWidth <= wrap.clientWidth);
+		});
 		// click은 open이 바뀌기 전에 온다.
 		$results.on("click", "#search-facets > summary", function () { facetsOpen = !this.parentNode.open; });
 
@@ -227,6 +235,7 @@
 
 	function close() {
 		side.stop();
+		fitting.disconnect();
 		searching.abort();
 		if (exporting) exporting.abort();
 		if (listing) listing.abort();
@@ -669,11 +678,15 @@
 		}
 		// 화면보다 긴 영역은 focus가 와도 브라우저가 스크롤하지 않는다. 윗변이 고정된 머리글 뒤에 있으면 꺼낸다. 마우스로 누른 것은 옮기지 않는다.
 		// 다른 창에 다녀와 focus가 다시 온 것(relatedTarget 없음)도 옮기지 않는다. 읽던 자리를 잃는다.
-		return $("<div>").attr({ id: "search-table", role: "region", "aria-label": "검색 결과", tabindex: 0 }).on("focus", function (event) {
+		const $wrap = $("<div>").attr({ id: "search-table", role: "region", "aria-label": "검색 결과", tabindex: 0 }).on("focus", function (event) {
 			if (event.relatedTarget && this.matches(":focus-visible") && this.getBoundingClientRect().top < $(".app-header")[0].getBoundingClientRect().bottom) this.scrollIntoView();
 		}).append(
 			$("<table>").append($("<thead>").append($("<tr>").append(head.map(function ($th) { return $th.attr("scope", "col"); }))),
 				$("<tbody>").append(rows)));
+		fitting.disconnect(); // 앞의 표는 버린다.
+		fitting.observe($wrap[0]);
+		fitting.observe($wrap[0].firstChild);
+		return $wrap;
 	}
 
 	function eventRow(event) {
