@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="ko" data-t="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UI-GLOBAL-007 시안 둘째 묶음 (6, 7) - MiniSIEM</title>
+<!-- 격리된 시안이다. 제품 코드가 아니고 데이터는 모두 합성이다.
+     # 뒤로 고른다: t=light|dark, s=filters|buttons, v=before|after,
+     filters: st=clean|dirty|loading|failed|zero, out=ok|fail(조회를 눌렀을 때의 결과)
+     buttons: w=now|short|paren(문구), run=style|confirm(지금 실행), dlg=1(확인 창을 연 채로) -->
+<style>
+:root {
+	color-scheme: light;
+	--bg: #f3f4f6; --surface: #ffffff; --sunken: #f7f8fa; --hover: #eef0f7; --selected: #e4e8fa;
+	--text: #1a1f26; --text-2: #454e5a; --muted: #5d6773; --border: #d8dce2; --control: #78828d;
+	--accent: #3a4fc0; --on-accent: #ffffff; --error: #b3121d; --ok: #1a6e37; --warn: #a84300;
+	--stale-bg: #fff4e5; --stale-line: #b85a00;
+	--sev4-bg: #f0a04b; --sev4-fg: #1a1f26; --sev4-line: #b85a00; --sev3-fg: #6f4e00; --sev3-line: #8a6500;
+	--radius: 4px;
+	--sans: "Pretendard Variable", Pretendard, "Segoe UI", system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
+	--mono: ui-monospace, "SF Mono", Consolas, "Cascadia Mono", "D2Coding", monospace;
+}
+html[data-t="dark"] {
+	color-scheme: dark;
+	--bg: #0f1215; --surface: #1b2026; --sunken: #161a1f; --hover: #232a36; --selected: #2a3150;
+	--text: #e3e6ea; --text-2: #bcc3cb; --muted: #98a2ad; --border: #363e48; --control: #7d8792;
+	--accent: #98a8ff; --on-accent: #10141a; --error: #ff8b8b; --ok: #6cc788; --warn: #f59a5c;
+	--stale-bg: #33260f; --stale-line: #e8904a;
+	--sev4-bg: #e8904a; --sev4-fg: #14171b; --sev4-line: #e8904a; --sev3-fg: #e0b34d; --sev3-line: #e0b34d;
+}
+* { box-sizing: border-box; }
+html { font: 13px/1.45 var(--sans); background: var(--bg); color: var(--text); }
+body { margin: 0; }
+button, select, input, textarea { font: inherit; color: inherit; }
+button, select, input { min-height: 28px; padding: 0 10px; border: 1px solid var(--control); border-radius: var(--radius); background: var(--surface); }
+button { cursor: pointer; }
+button:disabled { color: var(--muted); border-color: var(--border); cursor: default; }
+button.primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 600; }
+button.primary:disabled { background: var(--surface); color: var(--muted); border-color: var(--border); }
+button.danger { border-color: var(--error); color: var(--error); }
+button.caution { border-color: var(--warn); color: var(--warn); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.note { color: var(--muted); font-size: 12px; margin: 4px 0; }
+.mono { font-family: var(--mono); font-size: 0.96em; }
+.panel { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+h2 { font-size: 14px; margin: 20px 0 6px; }
+h3 { font-size: 13px; margin: 0 0 6px; }
+main { padding: 12px 16px 48px; max-width: 1280px; }
+#ctl { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; padding: 6px 12px; background: #20242b; color: #e3e6ea; font-size: 12px; }
+#ctl b { font-weight: 600; margin-right: 2px; }
+#ctl a { color: #c9d1ff; margin-right: 6px; text-decoration: none; padding: 1px 4px; border-radius: 2px; }
+#ctl a[aria-current] { background: #c9d1ff; color: #14171b; }
+.sev { display: inline-block; height: 18px; line-height: 18px; padding: 0 7px; border-radius: 2px; font-size: 12px; }
+.sev-4 { background: var(--sev4-bg); color: var(--sev4-fg); font-weight: 600; box-shadow: inset 0 0 0 1px var(--sev4-line); }
+.sev-3 { padding: 0 6px; line-height: 16px; border: 1px solid var(--sev3-line); color: var(--sev3-fg); }
+
+/* ---- 6: 적용하지 않은 조건 ---- */
+.filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; padding: 8px 12px; }
+.filters label { display: grid; gap: 2px; font-size: 12px; color: var(--muted); }
+.filters label > span { display: flex; gap: 4px; }
+.filters select, .filters textarea { color: var(--text); font-size: 13px; }
+.filters textarea { min-height: 28px; height: 28px; padding: 4px 10px; border: 1px solid var(--control); border-radius: var(--radius); background: var(--surface); font-family: var(--mono); resize: none; }
+.filters .grow { flex: 1 1 16rem; }
+/* 바뀐 입력란: 이름 옆의 "바뀜" 글자와 왼쪽의 굵은 선. 색만으로 알리지 않는다. */
+.changed-tag { display: none; color: var(--warn); font-weight: 600; }
+label.changed .changed-tag { display: inline; }
+label.changed :is(select, textarea) { border-left: 3px solid var(--warn); }
+.pending { display: none; align-self: center; margin: 0; color: var(--warn); font-size: 12px; font-weight: 600; }
+.is-dirty .pending { display: block; }
+.list-status { display: flex; flex-wrap: wrap; gap: 2px 8px; margin: 12px 0 8px; font-weight: 600; }
+.list-status { min-width: 0; }
+.list-status > span:first-child { flex: none; }
+.list-status .stale { display: none; flex: 1 1 12rem; min-width: 0; font-weight: 400; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.is-dirty .list-status .stale { display: block; }
+.error-box { display: none; margin: 8px 0; padding: 8px 12px; border: 1px solid var(--border); border-left: 3px solid var(--error); border-radius: var(--radius); background: var(--surface); }
+.error-box b { color: var(--error); }
+.is-failed .error-box { display: block; }
+ul.rows { list-style: none; margin: 0; padding: 0; }
+ul.rows li { display: grid; grid-template-columns: 10.5rem 5rem minmax(0, 1fr) 5rem 5.5rem; gap: 0 12px; align-items: baseline; padding: 5px 12px; border-top: 1px solid var(--border); }
+ul.rows li:first-child { border-top: 0; }
+ul.rows .t { font: 12px var(--mono); color: var(--muted); }
+ul.rows .num { text-align: right; }
+.is-loading ul.rows, .is-loading #tbl2 { opacity: 0.5; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.empty { padding: 12px; color: var(--muted); }
+
+/* ---- 7: 버튼 문구 ---- */
+.cmp { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr)); gap: 12px; align-items: start; }
+.drawer-head { display: flex; align-items: start; gap: 8px; padding: 10px 12px 8px; }
+.drawer-head h3 { flex: 1; margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+.statebar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 0 12px 10px; border-bottom: 1px solid var(--border); }
+.testbox { padding: 10px 12px; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+.actions .sep { width: 1px; align-self: stretch; background: var(--border); margin: 0 8px; }
+.cap { font-size: 12px; color: var(--muted); }
+dialog { width: min(28rem, calc(100vw - 2rem)); padding: 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); }
+dialog::backdrop { background: rgb(0 0 0 / 0.4); }
+dialog h3 { font-size: 14px; }
+table.names { border-collapse: collapse; margin: 6px 0; }
+table.names :is(th, td) { padding: 4px 10px; border: 1px solid var(--border); text-align: left; font-weight: 400; }
+table.names th { background: var(--sunken); color: var(--muted); font-size: 12px; }
+
+@media (max-width: 720px) {
+	main { padding: 8px 8px 40px; }
+	.filters label:not(.grow) { flex: 1 1 8rem; }
+	.filters .pending { flex-basis: 100%; }
+	ul.rows li { grid-template-columns: auto 1fr auto; }
+	ul.rows li > a { grid-column: 1 / -1; grid-row: 1; }
+	ul.rows .t { grid-column: 1 / -1; }
+}
+@media (forced-colors: active) {
+	label.changed :is(select, textarea) { border-left: 4px solid CanvasText; }
+}
+</style>
+</head>
+<body>
+<div id="ctl"></div>
+<main id="main"></main>
+<p class="sr" role="status" id="live"></p>
+<dialog id="run-dialog" aria-labelledby="run-title">
+	<h3 id="run-title">규칙을 지금 실행할까요?</h3>
+	<p>'반복 로그인 실패'</p>
+	<p>임계치를 넘은 그룹이 있으면 Alert를 만들고 실행 이력을 남깁니다. 꺼져 있는 규칙도 실행합니다. 만든 Alert는 지울 수 없습니다.</p>
+	<div class="actions"><button type="button" id="run-cancel">취소</button><button type="button" class="caution" id="run-ok">실행</button></div>
+</dialog>
+<script>
+"use strict";
+const DEF = { t: "light", s: "filters", v: "after", st: "clean", out: "ok", w: "short", run: "confirm", dlg: "" };
+function state() { return { ...DEF, ...Object.fromEntries(new URLSearchParams(location.hash.slice(1))) }; }
+function go(change) { history.replaceState(null, "", "#" + new URLSearchParams({ ...state(), ...change })); render(); }
+addEventListener("hashchange", render);
+
+const APPLIED = { status: "", severity: "", rule: "0697", range: "" };
+const NAMES = { status: { "": "전체", open: "열림", investigating: "조사 중", closed: "닫힘" }, severity: { "": "전체", 5: "5 치명", 4: "4 높음", 3: "3 보통", 2: "2 낮음", 1: "1 정보" }, rule: { "": "전체", "0697": "반복 로그인 실패", "1ef2": "여러 IP에서 같은 계정 사용 (예제)" }, range: { "": "전체", "1h": "최근 1시간", "24h": "최근 24시간" } };
+const LABEL = { status: "상태", severity: "심각도", rule: "규칙", range: "만든 시각" };
+let applied = { ...APPLIED }, form = { ...APPLIED };
+let appliedQ = "source_type=auth severity>=3", formQ = appliedQ;
+let wasDirty = false;
+
+function ctl(s) {
+	const link = (k, v, text) => `<a href="#" data-k="${k}" data-val="${v}"${s[k] === v ? ' aria-current="true"' : ""}>${text}</a>`;
+	document.getElementById("ctl").innerHTML =
+		`<span><b>화면</b>${link("s", "filters", "6 적용하지 않은 조건")}${link("s", "buttons", "7 버튼 문구")}</span>` +
+		`<span><b>테마</b>${link("t", "light", "밝게")}${link("t", "dark", "어둡게")}</span>` +
+		`<span><b>보기</b>${link("v", "before", "전")}${link("v", "after", "후")}</span>` +
+		(s.s === "filters" ? `<span><b>상태</b>${link("st", "clean", "같음")}${link("st", "dirty", "고침")}${link("st", "loading", "조회 중")}${link("st", "failed", "실패")}${link("st", "zero", "0건")}</span><span><b>조회를 누르면</b>${link("out", "ok", "성공")}${link("out", "fail", "실패")}</span>`
+			: `<span><b>문구</b>${link("w", "now", "지금")}${link("w", "short", "짧게(추천)")}${link("w", "paren", "괄호")}</span><span><b>지금 실행</b>${link("run", "style", "모양으로만")}${link("run", "confirm", "확인 창(추천)")}</span>`);
+}
+
+// ---- 6 ----
+function renderFilters(s, main) {
+	const after = s.v === "after";
+	// 시안의 상태 고르기: 폼의 값을 그 상태에 맞게 놓는다.
+	if (s.st === "clean") { form = { ...applied }; formQ = appliedQ; }
+	if ((s.st === "dirty" || s.st === "loading") && same()) { form.severity = "5"; formQ = "source_type=auth severity>=4"; }
+	if (s.st === "zero") { applied = { ...APPLIED, severity: "5" }; form = { ...applied }; } else if (applied.severity === "5" && s.st === "clean") { applied = { ...APPLIED }; form = { ...applied }; }
+	const dirtyA = Object.keys(form).some(k => form[k] !== applied[k]), dirtyQ = formQ !== appliedQ;
+	const loading = s.st === "loading", failed = s.st === "failed", zero = s.st === "zero";
+	const mark = after && !failed; // 실패하면 표시를 지운다
+	const sel = k => `<label class="${mark && form[k] !== applied[k] ? "changed" : ""}${k === "rule" ? " grow" : ""}"><span>${LABEL[k]}<span class="changed-tag">· 바뀜</span></span><select data-f="${k}"${loading ? " disabled" : ""}>${Object.entries(NAMES[k]).map(([v, n]) => `<option value="${v}"${form[k] === v ? " selected" : ""}>${n}</option>`).join("")}</select></label>`;
+	const cond = Object.keys(applied).filter(k => applied[k]).map(k => LABEL[k] + " " + NAMES[k][applied[k]]).join(", ") || "조건 없음";
+	main.innerHTML = `<p class="note">고친 조건과 지금 결과의 기준이 다를 때의 표시다. 선택 상자를 바꾸고, 원래 값으로 되돌리고, 조회를 눌러 보라. 맨 위의 "조회를 누르면"으로 성공과 실패를 고른다.</p>
+		<h2>Alerts</h2>
+		<section class="${mark && dirtyA ? "is-dirty" : ""}${loading ? " is-loading" : ""}${failed ? " is-failed" : ""}">
+			<form class="panel filters" id="fa" novalidate>${["status", "severity", "rule", "range"].map(sel).join("")}
+				<button type="submit" class="primary"${loading ? " disabled" : ""}>조회</button>
+				<p class="pending">⚠ 바꾼 조건을 아직 적용하지 않았습니다</p></form>
+			<div class="error-box"><b>Alert 목록을 불러오지 못함</b><br>API에 연결하지 못했거나 응답이 중간에 끊겼습니다.</div>
+			<p class="list-status"><span>${failed ? "" : loading ? "Alert를 불러오는 중…" : zero ? "Alert 0건 · 2026-12-30 00:19:02 기준 (UTC+09:00)" : "Alert 17건 · 2026-12-30 00:17:44 기준 (UTC+09:00)"}</span><span class="stale">· 아래는 바꾸기 전의 조건입니다 (${cond})</span></p>
+			${failed ? "" : `<div class="panel">${zero ? '<p class="empty">조건에 맞는 Alert가 없습니다.</p>' : `<ul class="rows">${[80, 37, 217, 169, 139].map(n => `<li><span class="t">2026-12-30 00:04:53</span><span><span class="sev sev-4">4 높음</span></span><a href="#" onclick="return false" style="color:inherit">반복 로그인 실패: src_ip=203.0.113.${n}</a><span>◉ 열림</span><span class="num">이벤트 8건</span></li>`).join("")}</ul>`}</div>`}
+		</section>
+		<h2>Search</h2>
+		<section class="${mark && dirtyQ ? "is-dirty" : ""}${loading ? " is-loading" : ""}">
+			<form class="panel filters" id="fs" novalidate>
+				<label class="grow${mark && dirtyQ ? " changed" : ""}"><span>검색식<span class="changed-tag">· 바뀜</span></span><textarea spellcheck="false" data-q${loading ? " disabled" : ""}>${formQ}</textarea></label>
+				<label><span>기간</span><select${loading ? " disabled" : ""}><option>최근 1시간</option></select></label>
+				<button type="submit" class="primary"${loading ? " disabled" : ""}>검색</button>
+				<p class="pending">⚠ 바꾼 조건을 아직 적용하지 않았습니다</p></form>
+			<p class="list-status"><span>${failed ? "" : loading ? "검색하는 중…" : "이벤트 281건 중 1~100번째 · 58ms"}</span><span class="stale">· 아래는 바꾸기 전의 검색식입니다 (<span class="mono">${appliedQ}</span>)</span></p>
+			${failed ? `<div class="error-box" style="display:block"><b>검색하지 못함</b><br>API에 연결하지 못했거나 응답이 중간에 끊겼습니다.</div>` : ""}<div class="panel" id="tbl2"${failed ? " hidden" : ""}><ul class="rows">${[["bastion-03", "user0377", "203.0.113.108"], ["bastion-02", "user1685", "203.0.113.37"], ["bastion-03", "user1394", "198.51.100.125"]].map(r => `<li><span class="t">2026-12-30 00:04:5${r[1].at(-1)}</span><span><span class="sev sev-3">3 보통</span></span><span>failed password for ${r[1]} from ${r[2]}</span><span>${r[0]}</span><span class="num">failure</span></li>`).join("")}</ul></div>
+		</section>`;
+	// 낭독기에는 표시가 생길 때와 사라질 때 한 번씩만 알린다.
+	const dirty = mark && (dirtyA || dirtyQ);
+	if (dirty !== wasDirty) document.getElementById("live").textContent = dirty ? "바꾼 조건을 아직 적용하지 않았습니다." : "";
+	wasDirty = dirty;
+	main.querySelectorAll("select[data-f]").forEach(el => el.onchange = () => { form[el.dataset.f] = el.value; go({ st: same() ? "clean" : "dirty" }); });
+	const q = main.querySelector("[data-q]"); q.oninput = () => { formQ = q.value; const pos = q.selectionStart; go({ st: same() ? "clean" : "dirty" }); const n = document.querySelector("[data-q]"); n.focus(); n.setSelectionRange(pos, pos); };
+	main.querySelectorAll("form").forEach(f => f.onsubmit = e => { e.preventDefault(); go({ st: "loading" }); setTimeout(() => { if (state().out === "fail") { applied = { ...form }; appliedQ = formQ; return go({ st: "failed" }); } /* 실패해도 주소는 새 조건이 된다 */ applied = { ...form }; appliedQ = formQ; go({ st: applied.severity === "5" ? "zero" : "clean" }); }, 900); });
+}
+function same() { return Object.keys(form).every(k => form[k] === applied[k]) && formQ === appliedQ; }
+
+// ---- 7 ----
+const W = {
+	now: { close: "닫기", start: "조사 중으로 변경", shut: "닫힘으로 변경", reopen: "조사 중으로 변경", preview: "미리보기", run: "지금 실행" },
+	short: { close: "상세 닫기", start: "조사 중으로 변경", shut: "닫힘으로 변경", reopen: "조사 중으로 변경", preview: "미리보기", run: "지금 실행" },
+	paren: { close: "상세 닫기", start: "조사 중으로 변경", shut: "닫힘으로 변경", reopen: "조사 중으로 변경", preview: "미리보기 (남기지 않음)", run: "지금 실행 (Alert를 만듦)" },
+};
+function renderButtons(s, main) {
+	const w = s.v === "before" ? W.now : W[s.w] || W.short, after = s.v === "after";
+	const drawer = (status, name, btns) => `<section class="panel"><div class="drawer-head"><h3>반복 로그인 실패: src_ip=203.0.113.80</h3><span class="note mono">1 / 18</span><button>⌃</button><button>⌄</button><button>${w.close}</button></div>
+		<div class="statebar"><span>상태 ◉ <b>${name}</b></span>${btns.map(b => `<button>${b}</button>`).join("")}</div><p class="note" style="padding:6px 12px">심각도 <span class="sev sev-4">4 높음</span> · 규칙 반복 로그인 실패 · 이벤트 8건</p></section>`;
+	const styled = after && s.run === "style", confirm = after && s.run === "confirm";
+	main.innerHTML = `<p class="note">맨 위에서 문구와 "지금 실행"의 방식을 고른다. "전"은 지금 화면의 글 그대로다.</p>
+		<h2>Alert 상세: 창을 닫는 버튼과 상태를 바꾸는 버튼</h2>
+		<div class="cmp">${drawer("open", "열림", [w.start, w.shut])}${drawer("investigating", "조사 중", [w.shut])}${drawer("closed", "닫힘", [w.reopen])}</div>
+		<h2>규칙 편집: 저장된 규칙 시험</h2>
+		<div class="cmp"><section class="panel testbox"><h3>저장된 규칙 시험</h3>
+			${after ? `<p class="note">미리보기는 저장된 규칙을 최근 이벤트로 평가할 뿐 아무것도 남기지 않습니다.</p>` : `<p class="note">미리보기는 저장된 규칙을 최근 이벤트로 평가할 뿐 아무것도 남기지 않습니다. 지금 실행은 꺼진 규칙도 실행해 Alert와 실행 이력을 남깁니다.</p>`}
+			<div class="actions"><button id="pv">${w.preview}</button>${after ? '<span class="sep"></span>' : ""}<button id="rn" class="${after ? "caution" : ""}">${w.run}${confirm ? "…" : ""}</button></div>
+			${after ? `<p class="note" style="margin-top:8px"><b style="color:var(--warn)">⚠</b> 지금 실행은 꺼진 규칙도 실행하고, 임계치를 넘으면 Alert와 실행 이력을 남깁니다.</p>` : ""}
+			<p id="res" class="note" role="status"></p></section></div>`;
+	const dlg = document.getElementById("run-dialog"), res = main.querySelector("#res");
+	main.querySelector("#pv").onclick = () => res.textContent = "미리보기 결과: 임계치를 넘은 그룹이 없습니다. Alert는 만들지 않았습니다.";
+	main.querySelector("#rn").onclick = () => confirm ? dlg.showModal() : res.textContent = "실행 결과: 임계치를 넘은 그룹 1개. Alert 1건을 만들었습니다.";
+	document.getElementById("run-cancel").onclick = () => dlg.close();
+	document.getElementById("run-ok").onclick = () => { dlg.close(); res.textContent = "실행 결과: 임계치를 넘은 그룹 1개. Alert 1건을 만들었습니다."; };
+	if (s.dlg === "1" && confirm && !dlg.open) dlg.showModal();
+	if (!(s.dlg === "1" && confirm) && dlg.open) dlg.close();
+}
+
+function render() {
+	const s = state();
+	document.documentElement.dataset.t = s.t;
+	ctl(s);
+	const dlg0 = document.getElementById("run-dialog"); if (s.s !== "buttons" && dlg0.open) dlg0.close();
+	(s.s === "buttons" ? renderButtons : renderFilters)(s, document.getElementById("main"));
+	document.documentElement.dataset.overflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+}
+document.getElementById("ctl").addEventListener("click", e => { const a = e.target.closest("a"); if (!a) return; e.preventDefault(); go({ [a.dataset.k]: a.dataset.val }); });
+render();
+</script>
+</body>
+</html>

@@ -1,0 +1,445 @@
+<!doctype html>
+<html lang="ko" data-v="after" data-t="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UI-GLOBAL-007 시안 - MiniSIEM</title>
+<!-- 격리된 시안이다. 제품 코드가 아니고 데이터는 모두 합성이다(RFC 5737 주소, example 도메인).
+     주소의 # 뒤로 상태를 고른다: v=before|after|both, t=light|dark, s=search|overview|places, d=spike|even, ing=ok|stalled|held(멈춤을 읽은 뒤 갱신 못 함)|none|unknown, cols=many, one=1 -->
+<style>
+:root {
+	color-scheme: light;
+	--bg: #f3f4f6; --surface: #ffffff; --sunken: #f7f8fa; --hover: #eef0f7; --selected: #e4e8fa;
+	--text: #1a1f26; --text-2: #454e5a; --muted: #5d6773; --border: #d8dce2; --control: #78828d;
+	--accent: #3a4fc0; --on-accent: #ffffff; --bar: #5a6cab; --error: #b3121d; --ok: #1a6e37; --warn: #a84300;
+	--severity-1: #5d6773; --severity-2: #1f6d9c; --severity-3: #7d5600; --severity-4: #a84300; --severity-5: #b3121d;
+	/* 후: 심각도 표시 */
+	--sev5-bg: #b3121d; --sev5-fg: #ffffff;
+	--sev4-bg: #f0a04b; --sev4-fg: #1a1f26; --sev4-line: #b85a00;
+	--sev3-fg: #6f4e00; --sev3-line: #8a6500;
+	/* 후: 수집 멈춤 띠 */
+	--stale-bg: #fff4e5; --stale-line: #b85a00;
+	--radius: 4px;
+	--sans: "Pretendard Variable", Pretendard, "Segoe UI", system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
+	--mono: ui-monospace, "SF Mono", Consolas, "Cascadia Mono", "D2Coding", monospace;
+}
+/* 어두운 테마: 전(지금의 값) */
+html[data-t="dark"] {
+	color-scheme: dark;
+	--bg: #13161a; --surface: #1a1e23; --sunken: #161a1e; --hover: #232a36; --selected: #2a3150;
+	--text: #e3e6ea; --text-2: #bcc3cb; --muted: #98a2ad; --border: #2e353d; --control: #77818c;
+	--accent: #98a8ff; --on-accent: #10141a; --bar: #7486cc; --error: #ff8b8b; --ok: #6cc788; --warn: #f59a5c;
+	--severity-1: #98a2ad; --severity-2: #74b9e6; --severity-3: #e0b34d; --severity-4: #f59a5c; --severity-5: #ff8b8b;
+	--sev5-bg: #cf2f38; --sev5-fg: #ffffff;
+	--sev4-bg: #e8904a; --sev4-fg: #14171b; --sev4-line: #e8904a;
+	--sev3-fg: #e0b34d; --sev3-line: #e0b34d;
+	--stale-bg: #33260f; --stale-line: #e8904a;
+}
+/* 어두운 테마: 후(바탕, 패널, 테두리, 입력란 테두리만 바뀐다) */
+html[data-t="dark"][data-v="after"] {
+	--bg: #0f1215; --surface: #1b2026; --sunken: #161a1f; --border: #363e48; --control: #7d8792;
+}
+* { box-sizing: border-box; }
+html { font: 13px/1.45 var(--sans); background: var(--bg); color: var(--text); }
+body { margin: 0; }
+button, select, input, textarea { font: inherit; color: inherit; }
+button, select, input { min-height: 28px; padding: 0 10px; border: 1px solid var(--control); border-radius: var(--radius); background: var(--surface); }
+button { cursor: pointer; }
+button:disabled { color: var(--muted); border-color: var(--border); cursor: default; }
+button.primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 600; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.mono { font-family: var(--mono); font-size: 0.96em; }
+.muted { color: var(--muted); }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.val { text-align: left; justify-self: start; text-decoration: underline solid 1px; text-decoration-color: color-mix(in srgb, currentColor 49%, transparent); text-underline-offset: 3px; color: inherit; background: none; border: 0; padding: 0; min-height: 0; cursor: pointer; }
+.val:is(:hover, :focus-visible) { text-decoration-color: currentColor; }
+
+/* ---- 시안 조작 줄 ---- */
+#ctl { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; padding: 6px 12px; background: #20242b; color: #e3e6ea; font-size: 12px; }
+#ctl b { font-weight: 600; margin-right: 2px; }
+#ctl a { color: #c9d1ff; margin-right: 6px; text-decoration: none; padding: 1px 4px; border-radius: 2px; }
+#ctl a[aria-current] { background: #c9d1ff; color: #14171b; }
+html[data-embed] #ctl { display: none; }
+#both { display: none; grid-template-columns: 1fr 1fr; height: calc(100dvh - 34px); }
+#both iframe { width: 100%; height: 100%; border: 0; border-right: 2px solid #20242b; }
+html[data-v="both"] #both { display: grid; }
+html[data-v="both"] #shell { display: none; }
+
+/* ---- 공통 틀 ---- */
+#shell { display: grid; grid-template: "header header" auto "nav main" 1fr / 11rem minmax(0, 1fr); min-height: 100dvh; }
+.app-header { grid-area: header; background: var(--surface); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 3; }
+.app-header .row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; min-height: 43px; padding: 4px 16px; }
+.app-header h1 { margin: 0; font-size: 14px; }
+.app-header .status { margin-left: auto; display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; color: var(--text-2); }
+.state-ok { color: var(--ok); } .state-warn { color: var(--warn); font-weight: 600; }
+.pill { border: 1px solid var(--text); border-radius: 999px; padding: 1px 9px; font-weight: 600; color: var(--text); }
+#nav { grid-area: nav; background: var(--surface); border-right: 1px solid var(--border); padding-top: 8px; }
+#nav a { display: block; padding: 8px 19px; color: var(--text-2); text-decoration: none; }
+#nav a[aria-current] { background: var(--selected); color: var(--text); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
+main { grid-area: main; padding: 12px 16px 48px; min-width: 0; }
+.panel { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.panel > h2, .panel > h3 { margin: 0; padding: 8px 12px; font-size: 14px; border-bottom: 1px solid var(--border); }
+h2.sec { font-size: 14px; margin: 20px 0 6px; }
+.note { color: var(--muted); font-size: 12px; margin: 4px 0; }
+
+/* 후 9: 왼쪽 메뉴를 머리글 아래에 붙인다(721px 이상). 바탕과 오른쪽 선은 nav가 끝까지 갖고, 안의 묶음만 붙는다. */
+@media (min-width: 721px) {
+	html[data-v="after"] #nav > div { position: sticky; top: calc(var(--header, 44px) + 8px); }
+}
+
+/* 후 5: 수집 멈춤 띠. 머리글 안의 둘째 줄이라 머리글 높이 변수에 함께 잡힌다. */
+#stale { display: none; align-items: baseline; gap: 8px; padding: 6px 16px; background: var(--stale-bg); border-top: 1px solid var(--stale-line); color: var(--text); }
+#stale b { color: var(--warn); white-space: nowrap; }
+html[data-v="after"]:is([data-ing="stalled"], [data-ing="held"]) #stale { display: flex; flex-wrap: wrap; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.stale-mark { color: var(--warn); font-weight: 600; cursor: help; }
+
+/* ---- 심각도: 전(다섯 칸 막대 + 색 글자) ---- */
+.sev { white-space: nowrap; color: var(--text-2); }
+.sev svg { width: 16px; height: 12px; margin-right: 6px; vertical-align: -1px; fill: var(--muted); }
+html[data-v="before"] .sev-1 svg { fill: var(--severity-1); }
+html[data-v="before"] .sev-2 svg { fill: var(--severity-2); }
+html[data-v="before"] .sev-3 svg { fill: var(--severity-3); }
+html[data-v="before"] .sev-4 { color: var(--severity-4); font-weight: 600; } html[data-v="before"] .sev-4 svg { fill: var(--severity-4); }
+html[data-v="before"] .sev-5 { color: var(--severity-5); font-weight: 600; } html[data-v="before"] .sev-5 svg { fill: var(--severity-5); }
+
+/* ---- 심각도: 후 ----
+   5와 4는 채운 표시, 3은 테두리, 2와 1은 글자뿐. 모든 단계가 같은 상자 크기라 숫자의 자리가 줄마다 같다. */
+html[data-v="after"] .sev { display: inline-block; min-height: 18px; line-height: 18px; padding: 0 7px; border-radius: 2px; font-size: 12px; font-variant-numeric: tabular-nums; }
+html[data-v="after"] .sev-5 { background: var(--sev5-bg); color: var(--sev5-fg); font-weight: 600; }
+html[data-v="after"] .sev-4 { background: var(--sev4-bg); color: var(--sev4-fg); font-weight: 600; box-shadow: inset 0 0 0 1px var(--sev4-line); }
+html[data-v="after"] .sev-3 { padding: 0 6px; line-height: 16px; border: 1px solid var(--sev3-line); color: var(--sev3-fg); }
+html[data-v="after"] .sev-2 { color: var(--text-2); }
+html[data-v="after"] .sev-1 { color: var(--muted); }
+/* 0건인 단계는 어느 단계든 조용하게. */
+html[data-v="after"] .sev.zero { background: none; box-shadow: none; border: 0; padding: 0 7px; line-height: 18px; color: var(--muted); font-weight: 400; }
+/* 누를 수 있는 심각도는 글자에 밑줄(값의 공통 규칙). 누를 수 없는 것은 밑줄이 없다. */
+:is(a, button) > .sev, a.sev { text-decoration: underline solid 1px; text-underline-offset: 3px; } /* 상자 안의 밑줄은 100%: 49%는 채운 바탕 위에서 흐리다 */
+:is(a, button):is(:hover, :focus-visible) > .sev { text-decoration-color: currentColor; }
+@media (forced-colors: active) {
+	html[data-v="after"] .sev-5 { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+	html[data-v="after"] .sev-4 { box-shadow: none; border: 2px solid CanvasText; padding: 0 5px; line-height: 14px; }
+	html[data-v="after"] .sev-3 { border: 1px solid CanvasText; }
+	#stale { border-top: 2px solid CanvasText; }
+}
+
+/* ---- Search ---- */
+.qbar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: end; padding: 8px 12px; }
+.qbar label { display: grid; gap: 2px; font-size: 12px; color: var(--muted); }
+.qbar textarea { height: 28px; padding: 4px 10px; border: 1px solid var(--control); border-radius: var(--radius); background: var(--surface); font: 13px var(--mono); resize: none; }
+.custom { display: flex; gap: 8px; padding: 0 12px 8px; font-size: 12px; color: var(--muted); align-items: center; flex-wrap: wrap; }
+.custom input { font: 12px var(--mono); }
+.sbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 12px 0 8px; }
+.sbar .st { font-weight: 600; margin-right: auto; }
+.pager { display: flex; align-items: center; gap: 8px; }
+.pager.bottom { justify-content: flex-end; margin-top: 8px; }
+html[data-v="before"] .pager.top { display: none; }
+.histogram { margin-bottom: 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.histogram-readout, .histogram-axis { margin: 0; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.histogram-axis { display: flex; justify-content: space-between; }
+.histogram-bars { display: flex; height: 48px; margin: 4px 0; border-bottom: 1px solid var(--control); }
+.histogram-bars.tall { height: 132px; }
+.histogram-bars > div { flex: 1 1 0; min-width: 0; display: flex; align-items: end; padding-right: 1px; position: relative; }
+.histogram-bars > div > div { width: 100%; border-radius: 2px 2px 0 0; background: var(--bar); }
+.histogram-bars.pickable { cursor: pointer; }
+.histogram-bars > .selected { background: var(--hover); }
+.histogram-bars > .selected > div { background: var(--text); }
+.histogram-bars > .selected::after { content: ""; position: absolute; inset: auto 1px 0 0; border-bottom: 2px solid var(--text); }
+.zoomed { display: flex; gap: 8px; align-items: center; margin: 0 0 6px; font-size: 12px; color: var(--text-2); }
+.zoomed button { min-height: 22px; padding: 0 8px; font-size: 12px; }
+.cols { display: grid; grid-template-columns: 184px minmax(0, 1fr); gap: 12px; align-items: start; }
+#facets { padding-bottom: 8px; }
+#facets h3 { margin: 0; padding: 6px 12px; font-size: 13px; border-bottom: 1px solid var(--border); }
+#facets h4 { margin: 0; padding: 8px 12px 2px; color: var(--muted); font: 600 12px var(--mono); }
+#facets ul { margin: 0; padding: 0; list-style: none; }
+#facets li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; padding: 2px 12px; align-items: baseline; }
+#tbl { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+table { border-collapse: collapse; width: 100%; }
+#tbl :is(th, td) { padding: calc((28px - 1.45em) / 2) 8px; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--border); vertical-align: baseline; }
+#tbl th { background: var(--sunken); font-size: 12px; color: var(--muted); font-weight: 600; }
+#tbl td.msg { width: 100%; min-width: 10rem; max-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#tbl tr:hover td { background: var(--hover); }
+#tbl tr[aria-selected] td { background: var(--selected); }
+#tbl tr[aria-selected] td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+
+/* 후 3: 표가 칸 안에 다 들어오면(.fits) 표의 스크롤 상자를 풀어 열 이름이 문서 스크롤에 붙는다.
+   들어오지 않으면 지금처럼 표 안에서 가로로 움직이고 열 이름은 붙지 않는다. */
+@media (min-width: 721px) {
+	html[data-v="after"] #tbl.fits { overflow: visible; }
+	html[data-v="after"] #tbl.fits th { position: sticky; top: var(--header, 44px); z-index: 1; box-shadow: 0 1px 0 var(--border); }
+	html[data-v="after"] #tbl.fits th:first-child { border-top-left-radius: 3px; }
+	html[data-v="after"] #tbl.fits th:last-child { border-top-right-radius: 3px; }
+	html[data-v="after"] #facets { position: sticky; top: calc(var(--header, 44px) + 8px); max-height: calc(100dvh - var(--header, 44px) - 32px); overflow-y: auto; }
+	html[data-v="after"]:has(#tbl.fits) { scroll-padding-top: calc(var(--header, 44px) + 8px + 29px); }
+	html { scroll-padding-top: calc(var(--header, 44px) + 8px); }
+}
+
+/* ---- Overview와 자리 모음 ---- */
+.grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 12px; align-items: start; }
+.figs { display: flex; flex-wrap: wrap; gap: 6px 20px; align-items: baseline; padding: 10px 12px; }
+.figs .big { font-size: 28px; font-weight: 600; line-height: 1.1; }
+.figs a { color: inherit; text-decoration: none; }
+.figs b { font-variant-numeric: tabular-nums; margin-left: 4px; }
+ul.rows { list-style: none; margin: 0; padding: 0; }
+/* 시안의 목록은 두 줄 배치로 둔다(제목 / 심각도·상태·시각·건수). 실제 화면의 열 배치는 바꾸지 않는다. */
+ul.rows li { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; gap: 2px 12px; align-items: baseline; padding: 5px 12px; border-top: 1px solid var(--border); }
+ul.rows li > :is(a, .name) { grid-column: 1 / -1; grid-row: 1; justify-self: start; overflow-wrap: anywhere; }
+ul.rows li > :not(a, .name) { grid-row: 2; }
+ul.rows li .t { font: 12px var(--mono); color: var(--muted); }
+ul.rows li.ev { grid-template-columns: auto auto 1fr; } ul.rows li.ev > * { grid-row: 1; grid-column: auto; }
+dl.fields { display: grid; grid-template-columns: 6rem minmax(0, 1fr); gap: 4px 12px; margin: 0; padding: 10px 12px; }
+dl.fields dt { color: var(--muted); } dl.fields dd { margin: 0; }
+.places { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 12px; align-items: start; }
+.preview { padding: 10px 12px; }
+.preview .warnline { margin: 6px 0 0; padding: 6px 8px; border-left: 3px solid var(--stale-line); background: var(--stale-bg); }
+html[data-v="before"] .preview .warnline, html:not([data-ing="stalled"]):not([data-ing="unknown"]):not([data-ing="held"]) .preview .warnline { display: none; }
+.fbar { height: 3px; background: var(--border); grid-column: 1 / -1; margin-top: 1px; } .fbar > i { display: block; height: 100%; background: var(--bar); }
+
+@media (max-width: 1279px) { .grid2 { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 720px) {
+	#shell { grid-template: "header" auto "nav" auto "main" 1fr / minmax(0, 1fr); }
+	.app-header { position: static; }
+	#nav { border-right: 0; border-bottom: 1px solid var(--border); padding: 0; }
+	#nav > div { display: flex; } #nav a { flex: 1; text-align: center; padding: 8px 4px; }
+	#nav a[aria-current] { box-shadow: inset 0 -3px 0 var(--accent); }
+	main { padding: 8px 8px 40px; }
+	.qbar { grid-template-columns: minmax(0, 1fr) auto; } .qbar label:first-child { grid-column: 1 / -1; }
+	.cols { grid-template-columns: minmax(0, 1fr); }
+	ul.rows li:not(.ev) > .t { grid-column: 1 / -1; grid-row: 3; }
+	ul.rows li > .muted { grid-column: 1 / -1; grid-row: 3; }
+}
+</style>
+</head>
+<body>
+<div id="ctl"></div>
+<div id="both"><iframe title="전"></iframe><iframe title="후"></iframe></div>
+<div id="shell">
+	<header class="app-header">
+		<div class="row">
+			<h1>MiniSIEM</h1>
+			<div class="status">
+				<span>수집 <span id="ingest"></span></span>
+				<span class="pill">열린 Alert 18건</span>
+				<span>API <span class="state-ok">✓ 정상</span></span>
+				<span><b>analyst</b> 로그아웃</span>
+			</div>
+		</div>
+		<div id="stale"></div>
+		<p class="sr" role="status" id="stale-live"></p>
+	</header>
+	<nav id="nav" aria-label="화면"><div>
+		<a href="#" data-s="overview">Overview</a><a href="#" data-s="search">Search</a><a href="#" data-s="places">Alerts · Rules (자리 모음)</a>
+	</div></nav>
+	<main id="main"></main>
+</div>
+<script>
+"use strict";
+// ---- 상태: 주소의 # 뒤 ----
+const DEF = { v: "after", t: "light", s: "search", d: "spike", ing: "stalled", cols: "", one: "", from: "", to: "" };
+function state() { return { ...DEF, ...Object.fromEntries(new URLSearchParams(location.hash.slice(1))) }; }
+function go(change, replace) {
+	const next = { ...state(), ...change };
+	const hash = "#" + new URLSearchParams(Object.entries(next).filter(([k, v]) => v !== "" && v !== DEF[k] || k === "v" || k === "t"));
+	if (replace) history.replaceState(null, "", hash), render(); else location.hash = hash;
+}
+addEventListener("hashchange", render);
+
+// ---- 합성 데이터 ----
+function rng(seed) { let a = seed; return () => (a = (a * 1664525 + 1013904223) >>> 0) / 4294967296; }
+const SEV = { 1: "정보", 2: "낮음", 3: "보통", 4: "높음", 5: "치명" };
+const pad = (n, w = 2) => String(n).padStart(w, "0");
+function tstr(ms, withMs) { const d = new Date(ms); return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds()) + (withMs ? "." + pad(d.getMilliseconds(), 3) : ""); }
+const cnt = n => Number(n).toLocaleString("ko-KR");
+const END = new Date(2026, 11, 30, 0, 17, 0).getTime();
+const STEPS = [1, 5, 10, 30, 60, 300, 600, 1800, 3600];
+function stepFor(span) { return STEPS.find(s => span <= 120 * s * 1000) || 3600; }
+function stepName(s) { return s >= 3600 ? s / 3600 + "시간" : s >= 60 ? s / 60 + "분" : s + "초"; }
+
+function sev(n, opt = {}) {
+	const s = state();
+	const icon = s.v === "before" ? '<svg viewBox="0 0 15.25 12" aria-hidden="true">' + [0, 1, 2, 3, 4].map(i => `<rect x="${i * 3.25}" y="${8 - i * 2}" width="2.25" height="${4 + i * 2}"${i < n ? "" : ' fill-opacity=".28"'}/>`).join("") + "</svg>" : "";
+	return `<span class="sev sev-${n}${opt.zero ? " zero" : ""}">${icon}${n} ${SEV[n]}</span>`;
+}
+
+function rows(count, seed) {
+	const r = rng(seed), out = [];
+	for (let i = 0; i < count; i++) {
+		const x = r(); let o;
+		const t = END - 728000 - i * 160 - Math.floor(r() * 60);
+		if (i === 3) o = { sev: 5, st: "endpoint", host: "ws-0412", act: "detected", ip: "10.20.4.12", user: "user0412", msg: "ransomware behavior detected: Test.Sample.R in backup.exe" };
+		else if (i === 41) o = { sev: 5, st: "auth", host: "bastion-01", act: "success", ip: "203.0.113.80", user: "root", msg: "accepted password for root from 203.0.113.80 port 51022 after 8 failures" };
+		else if (x < 0.02) o = { sev: 4, st: "endpoint", host: "ws-" + pad(Math.floor(r() * 2000), 4), act: "blocked", ip: "10.20.0." + Math.floor(r() * 250), user: "user" + pad(Math.floor(r() * 2000), 4), msg: "malware blocked: Test.Sample.A in sample.exe" };
+		else if (x < 0.1) { const u = "user" + pad(Math.floor(r() * 2000), 4), ip = (r() < 0.5 ? "203.0.113." : "198.51.100.") + Math.floor(r() * 250); o = { sev: 3, st: "auth", host: "bastion-0" + (1 + Math.floor(r() * 3)), act: "failure", ip, user: u, msg: `failed password for ${u} from ${ip} port ${50000 + Math.floor(r() * 15000)}` }; }
+		else if (x < 0.18) { const ip = "198.51.100." + Math.floor(r() * 250); o = { sev: 2, st: "network", host: "fw-0" + (1 + Math.floor(r() * 4)), act: "blocked", ip, user: "", msg: `blocked inbound tcp connection from ${ip} to 10.20.250.${Math.floor(r() * 50)} port 445` }; }
+		else if (x < 0.5) { const ip = "10.20." + Math.floor(r() * 8) + "." + Math.floor(r() * 250); o = { sev: 1, st: "network", host: "fw-0" + (1 + Math.floor(r() * 4)), act: "allowed", ip, user: "", msg: `allowed outbound tcp connection from ${ip} to ${["www", "cdn", "api", "mail"][Math.floor(r() * 4)]}.example.${["com", "net", "org"][Math.floor(r() * 3)]} port 443` }; }
+		else if (x < 0.8) { const u = "user" + pad(Math.floor(r() * 2000), 4), ip = "10.20." + Math.floor(r() * 8) + "." + Math.floor(r() * 250); o = { sev: 1, st: "auth", host: "app-" + (10 + Math.floor(r() * 20)), act: "success", ip, user: u, msg: `accepted password for ${u} from ${ip} port ${50000 + Math.floor(r() * 15000)}` }; }
+		else { const n = pad(Math.floor(r() * 2000), 4); o = { sev: 1, st: "endpoint", host: "ws-" + n, act: "started", ip: "10.20." + Math.floor(r() * 8) + "." + Math.floor(r() * 250), user: "user" + n, msg: "process started: " + ["updater", "browser", "mail", "editor"][Math.floor(r() * 4)] + ".exe" }; }
+		o.t = t; out.push(o);
+	}
+	return out;
+}
+
+function buckets(from, to, kind, seed) {
+	const step = stepFor(to - from), r = rng(seed + step), out = [];
+	const n = Math.max(1, Math.ceil((to - from) / (step * 1000)));
+	for (let i = 0; i < n; i++) {
+		let c;
+		if (kind === "spike") c = i >= n - 34 && i < n - 25 ? 300 + Math.floor(r() * 90) : (r() < 0.06 ? 1 : 0);
+		else c = Math.round(60 + 35 * Math.sin(i / 9) + r() * 40 + (i > n * 0.6 && i < n * 0.68 ? 90 : 0));
+		out.push({ start: from + i * step * 1000, count: c });
+	}
+	return { step, buckets: out };
+}
+
+// ---- 막대그래프: 제품의 format.histogram과 같은 조작(화살표, Home·End, Enter, 누르기) ----
+function histogram(data, pick, tall) {
+	const max = Math.max(...data.buckets.map(b => b.count)), width = data.step * 1000;
+	const idle = "구간 " + stepName(data.step) + " · 최대 " + cnt(max) + "건" + (pick ? " · 막대를 누르거나 Enter로 그 구간만 보기" : state().v === "after" && data.step === 1 ? " · 가장 짧은 구간이라 더 좁힐 수 없습니다" : "");
+	const sec = document.createElement("section"); sec.className = "histogram";
+	sec.innerHTML = `<p class="histogram-readout"></p><div class="histogram-bars${tall ? " tall" : ""}${pick ? " pickable" : ""}" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="${data.buckets.length - 1}" aria-label="시간별 이벤트 수, ${idle}"></div><div class="histogram-axis"><span>${tstr(data.buckets[0].start)}</span><span>${tstr(data.buckets.at(-1).start + width)}</span></div>`;
+	const [readout, bars] = sec.children; let index = -1;
+	const slots = data.buckets.map(b => { const d = document.createElement("div"); d.innerHTML = `<div style="height:${b.count ? Math.max(3, b.count / max * 100) : 0}%"></div>`; bars.append(d); return d; });
+	const label = i => tstr(data.buckets[i].start) + " ~ " + tstr(data.buckets[i].start + width) + " · " + cnt(data.buckets[i].count) + "건";
+	function select(i) { if (index >= 0) slots[index].classList.remove("selected"); index = i; readout.textContent = i < 0 ? idle : label(i); if (i >= 0) { slots[i].classList.add("selected"); bars.setAttribute("aria-valuenow", i); bars.setAttribute("aria-valuetext", label(i)); } }
+	const choose = () => { if (pick && index >= 0) pick(data.buckets[index].start, data.buckets[index].start + width); };
+	bars.addEventListener("mouseover", e => { const i = slots.findIndex(s => s.contains(e.target)); if (i >= 0) select(i); });
+	bars.addEventListener("mouseleave", () => select(-1)); bars.addEventListener("blur", () => select(-1));
+	bars.addEventListener("focus", () => { if (index < 0) select(0); });
+	bars.addEventListener("click", choose);
+	bars.addEventListener("keydown", e => {
+		if (e.key === "Enter") return choose();
+		const next = { ArrowLeft: index - 1, ArrowDown: index - 1, ArrowRight: index + 1, ArrowUp: index + 1, Home: 0, End: slots.length - 1 }[e.key];
+		if (next === undefined) return; e.preventDefault(); select(Math.min(Math.max(next, 0), slots.length - 1));
+	});
+	select(-1); return sec;
+}
+
+// ---- 화면 ----
+const INGEST = {
+	ok: ['<span class="state-ok">✓ 정상 · 마지막 4초 전 (기준 5분)</span>', '<span class="state-ok">✓ 정상 · 마지막 4초 전 (기준 5분)</span>'],
+	stalled: ['<span class="state-warn">⚠ 멈춤 · 마지막 12분 전 (기준 5분)</span>', '<span class="state-warn">⚠ 멈춤</span>'],
+	none: ['○ 저장된 이벤트 없음', '○ 저장된 이벤트 없음'],
+	unknown: ['○ 상태 확인 실패', '○ 상태 확인 실패'],
+	held: ['○ 상태 확인 실패', '<span class="state-warn">⚠ 멈춤 · 갱신 못 함</span>'],
+};
+let lastIng = null;
+function chrome(s) {
+	document.documentElement.dataset.v = s.v; document.documentElement.dataset.t = s.t; document.documentElement.dataset.ing = s.ing;
+	const link = (k, v, text) => `<a href="#" data-k="${k}" data-val="${v}"${s[k] === v ? ' aria-current="true"' : ""}>${text}</a>`;
+	document.getElementById("ctl").innerHTML =
+		`<span><b>보기</b>${link("v", "before", "전")}${link("v", "after", "후")}${link("v", "both", "나란히")}</span>` +
+		`<span><b>테마</b>${link("t", "light", "밝게")}${link("t", "dark", "어둡게")}</span>` +
+		`<span><b>화면</b>${link("s", "search", "Search")}${link("s", "overview", "Overview")}${link("s", "places", "쓰이는 자리 모음")}</span>` +
+		`<span><b>막대</b>${link("d", "spike", "한 곳이 솟음")}${link("d", "even", "고름")}</span>` +
+		`<span><b>수집</b>${link("ing", "ok", "정상")}${link("ing", "stalled", "멈춤")}${link("ing", "held", "멈춤 뒤 갱신 못 함")}${link("ing", "none", "이벤트 없음")}${link("ing", "unknown", "확인 못 함")}</span>` +
+		`<span><b>Search</b>${link("cols", "", "기본 열")}${link("cols", "many", "열이 많아 넘침")}${link("one", "", "여러 건")}${link("one", "1", "한 건")}</span>`;
+	document.getElementById("ingest").innerHTML = INGEST[s.ing][s.v === "after" ? 1 : 0];
+	document.getElementById("stale").innerHTML = "<b>⚠ 수집 멈춤</b><span>마지막 이벤트가 12분 전에 들어왔습니다(기준 5분). 최근 구간의 건수와 탐지 결과가 실제보다 적을 수 있습니다.</span>" + (s.ing === "held" ? "<span class=\"muted\">갱신 못 함 · 00:17:44에 확인한 값</span>" : "");
+	// 낭독기에는 상태가 바뀔 때만 한 번 알린다. 30초마다 바뀌는 "12분 전"은 읽히지 않는다.
+	// 낭독은 읽은 값이 정상과 멈춤 사이에서 실제로 바뀔 때만. 갱신 못 함, 이벤트 없음, 확인 못 함은 알리지 않고 기억도 바꾸지 않는다.
+	const known = s.ing === "ok" || s.ing === "stalled" ? s.ing : null;
+	if (known && lastIng && lastIng !== known && s.v === "after") document.getElementById("stale-live").textContent = known === "stalled" ? "수집이 멈췄습니다." : "수집이 다시 정상입니다.";
+	if (known) lastIng = known;
+	document.querySelectorAll("#nav a").forEach(a => a.toggleAttribute("aria-current", a.dataset.s === s.s));
+}
+
+function renderSearch(s, main) {
+	const zoomed = !!(s.from && s.to);
+	const from = zoomed ? +s.from : END - 3600000, to = zoomed ? +s.to : END;
+	const one = s.one === "1";
+	const data = buckets(from, to, zoomed ? "even" : s.d, 7);
+	const total = one ? 1 : data.buckets.reduce((a, b) => a + b.count, 0);
+	const list = rows(one ? 1 : Math.min(100, Math.max(total, 0)), 11);
+	const many = s.cols === "many";
+	const after = s.v === "after";
+	main.innerHTML = `
+		<div class="panel"><div class="qbar">
+			<label>검색식<textarea spellcheck="false">${one ? 'id="80ffa208-0c5c-8a7a-81ce-f05e0bd86698"' : ""}</textarea></label>
+			<label>기간<select id="range"><option${zoomed ? "" : " selected"}>최근 1시간</option><option>최근 24시간</option><option${zoomed ? " selected" : ""}>직접 지정</option></select></label>
+			<button class="primary">검색</button></div>
+			${zoomed ? `<div class="custom">시작 <input value="${tstr(from)}" size="19"> 끝 <input value="${tstr(to)}" size="19"></div>` : ""}
+		</div>
+		<div class="sbar"><span class="st">이벤트 ${cnt(total)}건${total > 100 ? " 중 1~100번째" : ""} · 58ms</span>
+			${total > 100 ? '<span class="pager top"><button disabled>이전</button><span>1페이지</span><button>다음</button></span>' : ""}
+			<span>페이지 크기 <select><option>100건</option></select></span><button>CSV 받기</button><button>JSON 받기</button></div>
+		<div id="chart"></div>
+		<div class="cols"><aside class="panel" id="facets"><h3>분포</h3>
+			<h4>severity</h4><ul>${[5, 4, 3, 2, 1].map(n => { const c = { 5: one ? 0 : 2, 4: one ? 0 : 28, 3: one ? 1 : 253, 2: one ? 0 : 245, 1: one ? 0 : 2667 }[n]; return c ? `<li><button class="val" style="text-decoration:none">${sev(n)}</button><span class="num">${cnt(c)}</span></li>` : ""; }).join("")}</ul>
+			<h4>source_type</h4><ul><li><button class="val">auth</button><span class="num">1,357</span></li><li><button class="val">network</button><span class="num">1,231</span></li><li><button class="val">endpoint</button><span class="num">605</span></li></ul>
+			<h4>action</h4><ul>${["success 1,104", "allowed 986", "started 577", "blocked 273", "failure 253"].map(x => `<li><button class="val">${x.split(" ")[0]}</button><span class="num">${x.split(" ")[1]}</span></li>`).join("")}</ul>
+			<h4>host</h4><ul>${["fw-03 412", "fw-02 398", "fw-01 221", "fw-04 200", "bastion-03 96", "bastion-01 88", "bastion-02 69", "app-25 61", "app-20 58", "app-11 55"].map(x => `<li><button class="val">${x.split(" ")[0]}</button><span class="num">${x.split(" ")[1]}</span></li>`).join("")}</ul>
+		</aside>
+		<div><div id="tbl" role="region" aria-label="검색 결과" tabindex="0"><table><thead><tr><th>timestamp (UTC+09:00)</th><th>severity</th><th>source_type</th><th>host</th><th>action</th><th>src_ip</th><th>username</th>${many ? "<th>dst_ip</th><th>process_name</th><th>category</th><th>event_code</th><th>tags</th><th>ingested_at</th><th>id</th>" : ""}<th>message</th></tr></thead>
+			<tbody>${list.map((o, i) => `<tr${i === 5 ? ' aria-selected="true"' : ""}><td><button class="val mono">${tstr(o.t, true)}</button></td><td>${sev(o.sev)}</td><td>${o.st}</td><td>${o.host}</td><td>${o.act}</td><td>${o.ip}</td><td>${o.user}</td>${many ? `<td>10.20.250.${i % 50}</td><td>sshd</td><td>authentication</td><td>4625</td><td>ssh external</td><td class="mono">${tstr(o.t + 10, true)}</td><td class="mono">80ffa208-0c5c-8a7a-81ce-f05e0bd8${pad(i, 4)}</td>` : ""}<td class="msg">${o.msg}</td></tr>`).join("")}</tbody></table></div>
+			${total > 100 ? '<div class="pager bottom"><button disabled>이전</button><span>1페이지</span><button>다음</button></div>' : ""}
+		</div></div>`;
+	// 8: 결과가 한 건 이하이거나 구간이 하나뿐이면 막대그래프를 그리지 않는다(후).
+	const chart = main.querySelector("#chart");
+	const hide = after && (total <= 1 || data.buckets.length <= 1);
+	if (!hide) {
+		if (after && zoomed) { const z = document.createElement("p"); z.className = "zoomed"; z.innerHTML = '<span>막대에서 고른 구간입니다.</span><button type="button">이전 기간으로</button>'; z.querySelector("button").onclick = () => history.back(); chart.append(z); }
+		// 2: 후에서는 Search의 막대도 고를 수 있다. 구간이 1초(가장 짧음)면 고를 수 없다.
+		const pick = after && data.step > 1 ? (a, b) => go({ from: a, to: b }) : null;
+		chart.append(histogram(data, pick));
+	} else if (zoomed) { const z = document.createElement("p"); z.className = "zoomed"; z.innerHTML = '<span>막대에서 고른 구간입니다. 구간이 하나뿐이라 막대그래프는 숨겼습니다.</span><button type="button">이전 기간으로</button>'; z.querySelector("button").onclick = () => history.back(); chart.append(z); }
+	const wrap = main.querySelector("#tbl");
+	const fit = () => wrap.classList.toggle("fits", wrap.querySelector("table").scrollWidth <= wrap.clientWidth);
+	new ResizeObserver(fit).observe(wrap); fit();
+}
+
+const ALERTS = [[5, "치명 이벤트: host=ws-0412", "00:05:10", "열림", 1], [4, "반복 로그인 실패: src_ip=203.0.113.80", "00:04:53", "열림", 8], [4, "반복 로그인 실패: src_ip=203.0.113.37", "00:04:53", "조사 중", 8], [4, "같은 호스트의 반복 악성코드 차단: host=ws-0235", "00:04:41", "열림", 3], [3, "여러 IP에서 같은 계정 사용 (예제): username=\"user1488\"", "00:04:53", "열림", 5], [4, "반복 로그인 실패: src_ip=198.51.100.64", "00:04:53", "열림", 8], [2, "드문 프로세스 시작 (예제): host=ws-1072", "00:03:12", "닫힘", 2]];
+const alertRows = () => ALERTS.map(a => `<li><a class="val" href="#" onclick="return false">${a[1]}</a><span>${sev(a[0])}</span><span>◉ ${a[3]}</span><span class="t">2026-12-30 ${a[2]}</span><span class="num">이벤트 ${a[4]}건</span></li>`).join("");
+
+function renderOverview(s, main) {
+	const data = buckets(END - 86400000, END, s.d, 3);
+	const stale = s.v === "after" && (s.ing === "stalled" || s.ing === "held") ? ' <span class="stale-mark" title="수집이 멈춰 실제보다 적을 수 있습니다">⚠</span>' : "";
+	const counts = { 5: 1, 4: 15, 3: 1, 2: 0, 1: 0 };
+	main.innerHTML = `<p class="note">구간 최근 24시간 · 2026-12-30 00:16:41 기준 · 30초마다 갱신</p>
+		<div class="grid2"><section class="panel"><h2>Alert</h2>
+			<div class="figs"><span><span class="muted">열린 Alert</span><br><span class="big">17건</span></span>
+				${[5, 4, 3, 2, 1].map(n => `<a href="#" onclick="return false">${sev(n, { zero: !counts[n] })}<b${counts[n] ? "" : ' class="muted" style="font-weight:400"'}>${counts[n]}건</b></a>`).join("")}</div>
+			<p class="note" style="padding:0 12px">최근 Alert (만든 시각)</p><ul class="rows">${alertRows()}</ul></section>
+		<section class="panel"><h2>이벤트</h2>
+			<div class="figs"><span><span class="muted">최근 15분${stale}</span><br><b style="font-size:20px;margin:0">2,376건</b></span><span><span class="muted">구간 전체</span><br><b style="font-size:20px;margin:0">8,000건</b></span></div>
+			<div style="padding:0 12px" id="ochart"></div>
+			<div style="padding:0 12px 10px;max-width:280px"><p class="note"><b>severity</b></p><ul style="list-style:none;margin:0;padding:0">${[[5, 2], [4, 81], [3, 633], [2, 579], [1, 6705]].map(([n, c]) => `<li style="display:grid;grid-template-columns:1fr auto;padding:2px 0"><button class="val" style="text-decoration:none;text-align:left">${sev(n)}</button><span class="num">${cnt(c)}</span><span class="fbar"><i style="width:${Math.max(1, c / 6705 * 100)}%"></i></span></li>`).join("")}</ul></div>
+		</section></div>`;
+	const h = histogram(data, () => go({ s: "search" }), true); h.style.border = 0; h.style.padding = "0"; main.querySelector("#ochart").append(h);
+}
+
+function renderPlaces(s, main) {
+	const ing = s.ing === "unknown" ? "수집 상태를 확인하지 못했습니다. 평가한 구간에 이벤트가 다 들어왔는지 알 수 없습니다." : (s.ing === "held" ? "마지막으로 확인했을 때(00:17:44) " : "") + "수집이 멈춰 있습니다(마지막 이벤트 12분 전). 평가한 구간의 이벤트가 빠져 결과가 실제보다 적을 수 있습니다.";
+	main.innerHTML = `<p class="note">심각도가 쓰이는 자리를 한 화면에 모았다. 실제 화면의 배치가 아니라 표시의 모양을 보는 용도다.</p>
+		<div class="places">
+		<section class="panel"><h2>Alerts 목록 (누를 수 없는 표시)</h2><ul class="rows" style="border-top:0">${alertRows()}</ul></section>
+		<section class="panel"><h2>Alert 상세의 사실과 근거 이벤트</h2><dl class="fields"><dt>심각도</dt><dd>${sev(5)}</dd><dt>규칙</dt><dd>치명 이벤트</dd><dt>그룹</dt><dd class="mono">host=ws-0412</dd></dl>
+			<p class="note" style="padding:0 12px">근거 이벤트 — Alert의 심각도와 이벤트의 심각도는 다를 수 있다</p>
+			<ul class="rows"><li class="ev"><button class="val mono">2026-12-30 00:05:09.412</button>${sev(5)}<span></span></li><li class="ev"><button class="val mono">2026-12-30 00:04:19.983</button>${sev(3)}<span></span></li><li class="ev"><button class="val mono">2026-12-30 00:04:09.983</button>${sev(1)}<span></span></li></ul></section>
+		<section class="panel"><h2>Rules 목록</h2><ul class="rows" style="border-top:0">${[[4, "반복 로그인 실패", "✓ 성공 · 00:18:02"], [3, "여러 IP에서 같은 계정 사용 (예제)", "✓ 성공 · 00:17:52"], [5, "치명 이벤트", "✓ 성공 · 00:17:52"], [2, "드문 프로세스 시작 (예제)", "○ 꺼짐 · 실행한 적 없음"], [1, "설정 변경", "✓ 성공 · 00:17:52"]].map(r => `<li><a class="val" href="#" onclick="return false">${r[1]}</a><span>${sev(r[0])}</span><span>◉ 켜짐</span><span class="muted">${r[2]}</span><span></span></li>`).join("")}</ul></section>
+		<section class="panel"><h2>Search 상세의 값 (누르면 조건에 더함)</h2><dl class="fields"><dt>severity</dt><dd><button class="val" style="text-decoration:none">${sev(4)}</button></dd><dt>severity</dt><dd><button class="val" style="text-decoration:none">${sev(3)}</button></dd><dt>severity</dt><dd><button class="val" style="text-decoration:none">${sev(1)}</button></dd><dt>host</dt><dd><button class="val">ws-0235</button></dd></dl></section>
+		<section class="panel"><h2>단계 전체와 0건</h2><dl class="fields"><dt>단계</dt><dd style="display:flex;gap:8px;flex-wrap:wrap">${[5, 4, 3, 2, 1].map(n => sev(n)).join("")}</dd><dt>0건</dt><dd style="display:flex;gap:8px;flex-wrap:wrap">${[5, 4, 3].map(n => sev(n, { zero: true })).join("")}</dd><dt>고른 줄 위</dt><dd style="background:var(--selected);padding:4px;display:flex;gap:8px;flex-wrap:wrap">${[5, 4, 3, 2, 1].map(n => sev(n)).join("")}</dd><dt>가리킨 줄 위</dt><dd style="background:var(--hover);padding:4px;display:flex;gap:8px;flex-wrap:wrap">${[5, 4, 3, 2, 1].map(n => sev(n)).join("")}</dd></dl></section>
+		<section class="panel"><h2>규칙 미리보기 결과 (수집 상태에 따라)</h2><div class="preview"><b>미리보기 결과: 임계치를 넘은 그룹이 없습니다.</b><p class="note">2026-12-30 00:13:34 ~ 00:18:34의 이벤트를 저장된 규칙으로 평가했습니다. Alert는 만들지 않았습니다.</p><p class="warnline"><b style="color:var(--warn)">⚠</b> ${ing}</p></div></section>
+		</div>`;
+}
+
+function render() {
+	const s = state();
+	if (window !== window.top) document.documentElement.dataset.embed = "1";
+	chrome(s);
+	if (s.v === "both") {
+		const frames = document.querySelectorAll("#both iframe");
+		["before", "after"].forEach((v, i) => { const h = "#" + new URLSearchParams({ ...s, v }); if (!frames[i].src.endsWith(h)) frames[i].src = location.pathname + h; });
+		return;
+	}
+	const main = document.getElementById("main");
+	({ search: renderSearch, overview: renderOverview, places: renderPlaces }[s.s] || renderSearch)(s, main);
+	document.documentElement.dataset.overflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+}
+document.getElementById("ctl").addEventListener("click", e => { const a = e.target.closest("a"); if (!a) return; e.preventDefault(); go({ [a.dataset.k]: a.dataset.val, ...(a.dataset.k === "s" || a.dataset.k === "one" ? { from: "", to: "" } : {}) }, true); });
+document.getElementById("nav").addEventListener("click", e => { const a = e.target.closest("a"); if (!a) return; e.preventDefault(); go({ s: a.dataset.s, from: "", to: "" }, true); });
+const header = document.querySelector(".app-header");
+new ResizeObserver(() => document.documentElement.style.setProperty("--header", header.offsetHeight + "px")).observe(header);
+render();
+</script>
+</body>
+</html>
