@@ -5,7 +5,6 @@
 	const HOUR = 3600 * 1000;
 	const SPANS = { "1h": HOUR, "4h": 4 * HOUR, "24h": 24 * HOUR, "7d": 7 * 24 * HOUR, "30d": 30 * 24 * HOUR };
 	const DEFAULT_RANGE = "24h";
-	const RECENT_SPAN = HOUR / 4; // API의 last_15m
 	const TOP_FIELDS = ["severity", "source_type", "src_ip", "username"];
 
 	// 고정된 틀이다. 값은 넣지 않고, 아래에서 모두 텍스트로 채운다.
@@ -208,11 +207,10 @@
 	function iso(at) { return new Date(at).toISOString(); }
 
 	function drawEvents(events) {
-		const { data, at, from, to } = events;
+		const { data, from, to } = events;
 		shownEvents = events;
-		const now = at + 1000; // at은 초 아래를 버린 값이다.
 		fill($events.find(".figures")[0], [
-			figure("recent", format.link("search", { q: "", from: iso(now - RECENT_SPAN), to: iso(now) }), $("<span>").text("최근 15분"), data.last_15m),
+			figure("recent", format.link("search", { q: "", from: data.last_15m_from, to: data.last_15m_to }), $("<span>").text("최근 15분"), data.last_15m),
 			figure("total", format.link("search", { q: "", from: from, to: to }), $("<span>").text("구간 전체"), data.total)]);
 
 		const $detail = $events.find(".overview-detail");

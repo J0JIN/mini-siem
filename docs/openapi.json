@@ -1926,7 +1926,7 @@
           "cooldown_seconds": {"type": "integer", "minimum": 62, "maximum": 2592000, "description": "`window_seconds` 이상"},
           "schedule_seconds": {"type": "integer", "minimum": 1, "maximum": 43170},
           "created_at": {"type": "string", "format": "date-time"},
-          "updated_at": {"type": "string", "format": "date-time"},
+          "updated_at": {"type": "string", "format": "date-time", "description": "`enabled` 말고 다른 내용을 마지막으로 고친 시각. 켜고 끄기만 하면 바뀌지 않는다."},
           "last_run": {
             "type": ["object", "null"],
             "required": ["started_at", "finished_at", "success", "error_code"],
@@ -2045,6 +2045,8 @@
               "src_ip": {"type": "array", "items": {"$ref": "#/components/schemas/FacetValue"}},
               "username": {"type": "array", "items": {"$ref": "#/components/schemas/FacetValue"}},
               "last_15m": {"type": "integer"},
+              "last_15m_from": {"type": "string", "format": "date-time", "description": "`last_15m`을 센 구간의 시작. 포함한다."},
+              "last_15m_to": {"type": "string", "format": "date-time", "description": "`last_15m`을 센 구간의 끝. 포함하지 않는다."},
               "last_ingested_at": {"type": ["string", "null"], "format": "date-time"},
               "error": {"$ref": "#/components/schemas/PartError"}
             },

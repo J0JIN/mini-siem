@@ -369,3 +369,28 @@ test("다른 탭의 알림을 받지 못해도 앞 사용자의 요청을 보내
 	await expect(page).toHaveURL(/#\/overview$/);
 	expect(notes).toEqual(["먼저 보낸 메모"]);
 });
+
+test("고치던 규칙이 있으면 새로고침할 때 묻고, 다른 사용자로 넘어갈 때는 묻지 않는다", async ({ page, context }) => {
+	const asked = []; // 떠나기 전에 브라우저가 물은 횟수
+	page.on("dialog", (shown) => { asked.push(shown.type()); shown.accept(); });
+	const input = page.locator("#rule-name");
+	await page.goto("/#/rules?id=new");
+	await page.reload();
+	expect(asked, "고친 것이 없으면 묻지 않는다").toEqual([]);
+	await input.fill("쓰던 규칙");
+	await page.reload();
+	await expect(input).toHaveValue("");
+	expect(asked).toEqual(["beforeunload"]);
+
+	await input.fill("쓰던 규칙");
+	await context.clearCookies();
+	await page.evaluate(() => { MiniSIEM.api.request("GET", "/me").catch(() => {}); });
+	await expect(dialog(page)).toBeVisible();
+	await context.route("**/api/v1/login", (route) => route.fulfill({ json: { username: "next-user" } }));
+	await context.route("**/api/v1/me", (route) => route.fulfill({ json: { username: "next-user" } }));
+	await context.route("**/api/v1/dashboard/summary?*", (route) => route.fulfill({ status: 503, json: { code: "search_failed", message: "m", details: null, request_id: "r" } }));
+	await login(page, "next-user");
+	await expect(page.locator("#user-name")).toHaveText("next-user");
+	await expect(page).toHaveURL(/#\/overview$/);
+	expect(asked, "사용자가 바뀔 때는 묻지 않는다").toEqual(["beforeunload"]);
+});

@@ -29,7 +29,7 @@ QUnit.module("overview.js", function (hooks) {
 
 	function events(fields) {
 		return {
-			total: 1234, last_15m: 31, last_ingested_at: "2026-12-24T02:59:18.5Z",
+			total: 1234, last_15m: 31, last_15m_from: "2026-12-24T02:44:30.123Z", last_15m_to: "2026-12-24T02:59:30.123Z", last_ingested_at: "2026-12-24T02:59:18.5Z",
 			histogram: { interval_seconds: 43200, buckets: [
 				{ start: "2026-12-23T00:00:00Z", count: 1000 }, { start: "2026-12-23T12:00:00Z", count: 0 }, { start: "2026-12-24T00:00:00Z", count: 234 }] },
 			severity: [{ value: 2, count: 1200 }, { value: 5, count: 34 }], source_type: [{ value: "auth", count: 1234 }],
@@ -115,7 +115,7 @@ QUnit.module("overview.js", function (hooks) {
 		assert.deepEqual(target(field("src_ip").find("a")[0]), ["#/search", { q: 'src_ip=""', from: FROM, to: TO }]);
 		assert.deepEqual(target(field("username").find("a")[1]), ["#/search", { q: 'username="' + HTML + '"', from: FROM, to: TO }]);
 		const [recent, total] = body("events").find(".figures a").get();
-		assert.deepEqual(target(recent), ["#/search", { q: "", from: "2026-12-24T02:44:31.000Z", to: "2026-12-24T02:59:31.000Z" }]);
+		assert.deepEqual(target(recent), ["#/search", { q: "", from: "2026-12-24T02:44:30.123Z", to: "2026-12-24T02:59:30.123Z" }], "서버가 센 구간 그대로");
 		assert.deepEqual(target(total), ["#/search", { q: "", from: FROM, to: TO }]);
 		assert.deepEqual(target(body("alerts").find(".figures a")[1]), ["#/alerts", { status: "open", severity: "5" }]);
 		assert.deepEqual(target($(".recent-alerts a")[0]), ["#/alerts", { id: "a1" }]);

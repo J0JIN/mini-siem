@@ -22,15 +22,19 @@ type Dashboard struct {
 	SourceType []FacetValue `json:"source_type"`
 	SrcIP      []FacetValue `json:"src_ip"`
 	Username   []FacetValue `json:"username"`
-	// 아래 둘은 조회 구간과 관계없다.
-	Last15m        uint64     `json:"last_15m"`
+	// 아래는 조회 구간과 관계없다.
+	Last15m uint64 `json:"last_15m"`
+	// Last15m을 센 구간이다. 검색에 그대로 넣으면 같은 이벤트를 센다.
+	Last15mFrom    time.Time  `json:"last_15m_from"`
+	Last15mTo      time.Time  `json:"last_15m_to"`
 	LastIngestedAt *time.Time `json:"last_ingested_at"` // 보관 중인 이벤트가 없으면 nil이다.
 }
 
 // Dashboard는 now까지의 상태와 scope의 요약을 쿼리를 하나씩 실행해 구한다. 집계가 분 단위라 scope의 양 끝은 분이어야 한다.
 // 상한과 오류는 Search와 같다.
 func (s *Store) Dashboard(ctx context.Context, scope search.Scope, now time.Time) (Dashboard, error) {
-	d := Dashboard{Severity: []FacetValue{}, SourceType: []FacetValue{}}
+	now = now.UTC().Truncate(time.Millisecond) // 검색이 쓰는 정밀도
+	d := Dashboard{Severity: []FacetValue{}, SourceType: []FacetValue{}, Last15mFrom: now.Add(-recentSpan), Last15mTo: now}
 	err := s.readMinutes(ctx, &d, scope)
 	if err == nil {
 		d.SrcIP, err = s.readTop(ctx, "src_ip", scope)
@@ -39,7 +43,7 @@ func (s *Store) Dashboard(ctx context.Context, scope search.Scope, now time.Time
 		d.Username, err = s.readTop(ctx, "username", scope)
 	}
 	if err == nil {
-		d.Last15m, err = s.countEvents(ctx, search.Scope{TenantID: scope.TenantID, From: now.Add(-recentSpan), To: now})
+		d.Last15m, err = s.countEvents(ctx, search.Scope{TenantID: scope.TenantID, From: d.Last15mFrom, To: d.Last15mTo})
 	}
 	if err == nil {
 		d.LastIngestedAt, err = s.lastIngested(ctx, scope.TenantID)

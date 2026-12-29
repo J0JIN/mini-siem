@@ -153,7 +153,8 @@ func (s *Store) ListRules(ctx context.Context) ([]Rule, error) {
 
 // UpdateRule은 규칙의 내용을 모두 바꾸고 바로 실행 대상으로 만든다. 규칙이 없으면 ErrNotFound를 반환한다.
 // 실행 중이던 평가는 이전 내용으로 계산한 것이므로 lease를 없애 그 결과를 버린다.
-// 내용이 그대로면 감사 로그에 적지 않는다.
+// 내용이 그대로면 감사 로그에 적지 않는다. UpdatedAt은 켜고 끄는 것 말고 다른 내용이 달라졌을 때만 바뀐다.
+// Alert의 관련 검색이 이 시각으로 탐지할 때의 검색식이 지금과 같은지 판단한다.
 func (s *Store) UpdateRule(ctx context.Context, by Actor, id string, spec RuleSpec) (Rule, error) {
 	if err := spec.Validate(); err != nil {
 		return Rule{}, err
@@ -167,11 +168,14 @@ func (s *Store) UpdateRule(ctx context.Context, by Actor, id string, spec RuleSp
 		if err != nil {
 			return err
 		}
+		content := before.RuleSpec
+		content.Enabled = spec.Enabled
+		args["touch"] = content != spec
 		rule, err = readRule(ctx, tx, `
 		UPDATE rules SET name = @name, description = @description, enabled = @enabled, query = @query,
 			window_seconds = @window_seconds, threshold = @threshold, group_by = @group_by, distinct_field = @distinct_field, severity = @severity,
 			cooldown_seconds = @cooldown_seconds, schedule_seconds = @schedule_seconds,
-			next_run_at = `+s.clock+`, updated_at = `+s.clock+`, lease_token = NULL, lease_expires_at = NULL
+			next_run_at = `+s.clock+`, updated_at = CASE WHEN @touch THEN `+s.clock+` ELSE updated_at END, lease_token = NULL, lease_expires_at = NULL
 		WHERE id = @id RETURNING `+ruleColumns+lastRunColumn, args)
 		if err != nil {
 			return err

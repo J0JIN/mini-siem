@@ -9,6 +9,13 @@ QUnit.module("rules.js", function (hooks) {
 		assert.equal(reports(), "", "확인하지 않은 알림이 없음");
 	});
 
+	// 새로고침하거나 창을 닫을 때 브라우저가 물을지
+	function asksBeforeLeaving() {
+		const event = new Event("beforeunload", { cancelable: true });
+		window.dispatchEvent(event);
+		return event.defaultPrevented;
+	}
+
 	function ago(seconds) { return new Date(MiniSIEM.api.now() - seconds * 1000).toISOString(); }
 
 	function run(seconds, code) { return { started_at: ago(seconds + 1), finished_at: ago(seconds), success: !code, error_code: code || "" }; }
@@ -119,6 +126,43 @@ QUnit.module("rules.js", function (hooks) {
 		assert.equal($("#rules-list [role=switch]").attr("aria-checked"), "true");
 		assert.equal(document.activeElement, $("#rules-list [role=switch]")[0]);
 		assert.equal(text("#rules-notice"), "'규칙' 규칙을 켰습니다.");
+	});
+
+	// 서버는 켜고 끌 때 updated_at을 바꾸지 않는다. Alert의 관련 검색이 그 시각으로 검색식이 그대로인지 판단한다.
+	QUnit.test("오래 꺼 둔 규칙을 켜면 멈춘 것이 아니라 실행을 기다리는 것으로 보인다", async function (assert) {
+		await list(rule({ last_run: run(3600) }));
+		toggleButton().trigger("click");
+		await take(GET).reply(200, rule({ last_run: run(3600) }));
+		await take(PUT).reply(200, rule({ enabled: true, last_run: run(3600) }));
+		assert.true(/^저장한 뒤 실행 대기 중 · 이전 실행 성공/.test(text("#rules-list li > .state")), text("#rules-list li > .state"));
+		// 목록을 다시 읽거나 편집 화면에서 미리 봐도 켠 시각을 잊지 않는다.
+		$("#rules-refresh").trigger("click");
+		await take(LIST).reply(200, { items: [rule({ enabled: true, last_run: run(3600) })] });
+		assert.true(/^저장한 뒤 실행 대기 중/.test(text("#rules-list li > .state")), text("#rules-list li > .state"));
+		await openRule({ enabled: true, last_run: run(3600) });
+		$("#rule-preview").trigger("click");
+		await take("POST /api/v1/rules/r1/preview").reply(200, { ...SPAN, detections: [], truncated: false });
+		await take(GET).reply(200, rule({ enabled: true, last_run: run(3600) }));
+		assert.true(/^저장한 뒤 실행 대기 중/.test(text("#rule-state .actions > .state")), text("#rule-state .actions > .state"));
+		// 켠 뒤 1초 안에 끝난 실행도 켠 뒤의 것이다.
+		$("#rule-preview").trigger("click");
+		await take("POST /api/v1/rules/r1/preview").reply(200, { ...SPAN, detections: [], truncated: false });
+		await take(GET).reply(200, rule({ enabled: true, last_run: run(0) }));
+		assert.true(/^성공/.test(text("#rule-state .actions > .state")), text("#rule-state .actions > .state"));
+	});
+
+	QUnit.test("켜기의 응답을 받지 못한 사이 끝난 첫 실행은 켠 뒤의 실행이다", async function (assert) {
+		await list(rule());
+		toggleButton().trigger("click");
+		await take(GET).reply(200, rule());
+		const put = take(PUT), finished = run(0); // 보낸 뒤에 실행이 끝났다.
+		const now = MiniSIEM.api.now;
+		MiniSIEM.api.now = function () { return now() + 5000; }; // 답을 5초 기다렸다.
+		try {
+			await put.reply(0, "");
+			await take(GET).reply(200, rule({ enabled: true, last_run: finished }));
+		} finally { MiniSIEM.api.now = now; }
+		assert.true(/^성공/.test(text("#rules-list li > .state")), text("#rules-list li > .state"));
 	});
 
 	QUnit.test("그사이 다른 곳에서 고친 규칙은 켜지 않고 바뀐 내용을 보여 준다", async function (assert) {
@@ -335,6 +379,44 @@ QUnit.module("rules.js", function (hooks) {
 		await openRule();
 		assert.equal($("#rule-query").val(), "action=failure");
 		assert.equal(text("#rules-notice"), "");
+	});
+
+	QUnit.test("저장하지 않은 수정이 있으면 새로고침하기 전에 묻는다", async function (assert) {
+		await openRule();
+		assert.false(asksBeforeLeaving(), "고친 것이 없으면 묻지 않는다");
+		type("query", "action=blocked");
+		assert.true(asksBeforeLeaving(), "폼의 수정");
+		$("#rule-revert").trigger("click");
+		assert.false(asksBeforeLeaving(), "수정을 취소한 뒤");
+
+		type("query", "action=blocked");
+		await list(rule());
+		assert.true(asksBeforeLeaving(), "떠난 규칙의 수정");
+		await visit("#/rules?id=new");
+		type("name", "새 규칙");
+		await visit("#/blank");
+		assert.true(asksBeforeLeaving(), "다른 화면에서도");
+
+		// 저장하면 남지 않는다.
+		await visit("#/rules?id=new");
+		$("#rule-revert").trigger("click");
+		await openRule();
+		assert.true(asksBeforeLeaving());
+		submit();
+		await take(GET).reply(200, rule());
+		await take(PUT).reply(200, rule({ query: "action=blocked" }));
+		assert.false(asksBeforeLeaving(), "저장한 뒤");
+
+		// 지운 규칙의 수정도 남지 않는다.
+		type("threshold", "7");
+		assert.true(asksBeforeLeaving());
+		$("#rule-delete").trigger("click");
+		$("#rule-delete-confirm").trigger("click");
+		const changed = hashChanged();
+		await take("DELETE /api/v1/rules/r1").reply(204);
+		await changed;
+		await take(LIST).reply(200, { items: [] });
+		assert.false(asksBeforeLeaving(), "삭제한 뒤");
 	});
 
 	QUnit.test("떠난 사이 서버에 같은 내용이 저장됐으면 되살리지 않는다", async function (assert) {
@@ -605,6 +687,17 @@ QUnit.module("rules.js", function (hooks) {
 		await take(GET).reply(404, { code: "rule_not_found", message: "없음", details: {}, request_id: "r" });
 		assert.equal(text("#rules-error p"), "없음");
 		assert.true($("#rule-body").prop("hidden"));
+	});
+
+	QUnit.test("고치던 규칙을 다른 곳에서 지웠으면 볼 수 없는 수정 때문에 묻지 않는다", async function (assert) {
+		await openRule();
+		type("query", "action=blocked");
+		await list();
+		assert.true(asksBeforeLeaving());
+		await visit("#/rules?id=r1");
+		await take(GET).reply(404, { code: "rule_not_found", message: "없음", details: {}, request_id: "r" });
+		assert.true($("#rule-body").prop("hidden"));
+		assert.false(asksBeforeLeaving());
 	});
 
 	// ---- 겹친 변경 ----

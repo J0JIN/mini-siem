@@ -230,6 +230,8 @@ type dashboardReply struct {
 		SrcIP      []eventstore.FacetValue `json:"src_ip"`
 		Username   []eventstore.FacetValue
 		Last15m    int        `json:"last_15m"`
+		RecentFrom time.Time  `json:"last_15m_from"`
+		RecentTo   time.Time  `json:"last_15m_to"`
 		LastIngest *time.Time `json:"last_ingested_at"`
 		Error      *partError
 	}
@@ -385,8 +387,13 @@ func TestDashboardMatchesEvents(t *testing.T) {
 	}
 	// 최근 건수는 조회한 구간과 관계없다.
 	env.ingest(t, fields{}, fields{})
-	if got := mustDashboard(t, env, base, base.Add(time.Minute)).Events.Last15m; got != 2 {
-		t.Errorf("최근 15분 = %d", got)
+	recent := mustDashboard(t, env, base, base.Add(time.Minute)).Events
+	if recent.Last15m != 2 || recent.RecentTo.Sub(recent.RecentFrom) != 15*time.Minute || time.Since(recent.RecentTo) > time.Minute {
+		t.Errorf("최근 15분 = %d, %v~%v", recent.Last15m, recent.RecentFrom, recent.RecentTo)
+	}
+	// 응답의 구간을 그대로 검색에 넣으면 같은 수다.
+	if found := mustSearch(t, env, fields{"from": recent.RecentFrom.Format(time.RFC3339Nano), "to": recent.RecentTo.Format(time.RFC3339Nano)}); found.Total != recent.Last15m {
+		t.Errorf("검색 %d건, 최근 15분 %d건", found.Total, recent.Last15m)
 	}
 }
 
