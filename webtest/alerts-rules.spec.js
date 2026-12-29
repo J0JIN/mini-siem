@@ -109,16 +109,43 @@ test("이벤트가 많아도 서로 다른 값이 임계치에 못 미치면 탐
 
 	await send(request, 1, { username: "distinct", src_ip: "192.0.2.3" });
 	// 실행은 먼저 묻는다. 열리면 취소에 있고, Esc로 닫으면 누른 버튼으로 돌아오며 실행하지 않는다.
-	await page.getByRole("button", { name: "지금 실행…" }).click();
+	const runButton = page.getByRole("button", { name: "지금 실행…" }), yes = page.getByRole("button", { name: "실행", exact: true });
 	const ask = page.getByRole("dialog", { name: "규칙을 지금 실행할까요?" });
+	let runs = 0;
+	page.on("request", (sent) => { if (sent.method() === "POST" && sent.url().endsWith("/run")) runs++; });
+	// 좁은 폭에서는 "실행"이 방금 누른 버튼의 자리에 뜬다. 같은 자리를 두 번 눌러도 둘째 누름이 실행하지 않는다.
+	const viewport = page.viewportSize();
+	await page.setViewportSize({ width: 900, height: 320 });
+	await runButton.click();
 	await expect(ask.getByRole("button", { name: "취소" })).toBeFocused();
+	const target = await yes.boundingBox();
 	await page.keyboard.press("Escape");
 	await expect(ask).toBeHidden();
-	await expect(page.getByRole("button", { name: "지금 실행…" })).toBeFocused();
+	await expect(runButton).toBeFocused();
+	await runButton.evaluate((el, top) => scrollBy(0, el.getBoundingClientRect().top - top), target.y);
+	const from = await runButton.boundingBox();
+	const [left, right] = [Math.max(from.x, target.x), Math.min(from.x + from.width, target.x + target.width)];
+	expect(right - left, "두 버튼이 가로로 겹친다").toBeGreaterThan(8);
+	expect(Math.abs(from.y - target.y), "세로로도 겹친다").toBeLessThan(2);
+	const [x, y] = [(left + right) / 2, target.y + target.height / 2];
+	for (const gap of [0, 150, 400]) {
+		await page.mouse.click(x, y);
+		await page.waitForTimeout(gap);
+		await page.mouse.click(x, y);
+		await expect(ask).toBeVisible();
+		await page.keyboard.press("Escape");
+		await expect(ask).toBeHidden();
+	}
+	expect(runs).toBe(0);
 	await expect(page.locator("#rule-check-status")).toHaveText("미리보기 결과: 임계치를 넘은 그룹이 없습니다.");
-	await page.getByRole("button", { name: "지금 실행…" }).click();
-	await page.getByRole("button", { name: "실행", exact: true }).click();
+	// 잠깐 뒤에는 같은 자리의 "실행"이 눌린다.
+	await page.mouse.click(x, y);
+	await expect(yes).toBeEnabled();
+	await page.mouse.click(x, y);
+	await expect(ask).toBeHidden();
+	await page.setViewportSize(viewport);
 	await expect(page.locator(".detections li")).toContainText("서로 다른 src_ip 3개 · 이벤트 11건");
+	expect(runs).toBe(1);
 	await page.locator("#rule-state").getByRole("link", { name: "이 규칙의 Alert" }).click();
 	await page.locator("#alerts-list li").getByRole("link").click();
 	await expect(drawer(page).locator("dl")).toContainText("서로 다른 src_ip 3개 (임계치 3개).");

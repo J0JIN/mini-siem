@@ -74,7 +74,10 @@
 	// 오래된 값을 지금의 상태로 보이지 않게 한다. 갱신에 실패한 값은 이미 언제의 값인지 적혀 있다.
 	function hideOld() {
 		const old = function (part) { return part && part.data && !part.error && api.now() - part.at > OLD_MS; };
-		if (old(header.events)) showIngest("unknown", "확인 중");
+		if (old(header.events)) {
+			showIngest("unknown", "확인 중");
+			showBand();
+		}
 		if (old(header.alerts)) $("#open-alerts").text("열린 Alert 확인 중");
 		if (span && old(shown.events)) views[active].wait(shown.events.at);
 	}
@@ -124,8 +127,20 @@
 		const last = part.data.last_ingested_at;
 		// 둘 다 서버의 시각이라 브라우저의 시계와 관계없다. Date 헤더는 초 단위라 조금 이를 수 있다.
 		const age = Math.max(0, part.at - new Date(last));
-		return { state: last === null ? "empty" : age <= INGEST_LIMIT ? "ok" : "stalled", age: age, at: part.at, failed: !!part.error };
+		// old면 절전이나 탭 숨김으로 갱신이 멈췄던 값이고 새 값을 기다리는 중이다.
+		return { state: last === null ? "empty" : age <= INGEST_LIMIT ? "ok" : "stalled", age: age, at: part.at,
+			failed: !!part.error, old: !part.error && api.now() - part.at > OLD_MS };
 	};
+
+	// 띠는 되던 수집이 멈췄을 때만 보인다. 갱신하지 못했거나 오래된 값이어도 마지막으로 읽은 값이 멈춤이면 내리지 않고 언제의 값인지 적는다.
+	function showBand() {
+		const { state, age, at, failed, old } = MiniSIEM.ingest();
+		const stalled = state === "stalled";
+		$("#ingest-band").prop("hidden", !stalled);
+		$("#ingest-band-text").text(!stalled ? "" : "마지막 이벤트가 " + format.duration(age) + " 전에 들어왔습니다(기준 " + format.duration(INGEST_LIMIT) +
+			"). 최근 구간의 건수와 탐지 결과가 실제보다 적을 수 있습니다." +
+			(failed || old ? (failed ? " 갱신 못 함 · " : " 다시 확인하는 중 · ") + format.range(at) + "에 확인한 값" : ""));
+	}
 
 	function showHeader() {
 		const { alerts } = header;
@@ -144,10 +159,7 @@
 			}
 		}
 		showIngest(state, text);
-		// 띠는 되던 수집이 멈췄을 때만 보인다. 갱신에 실패해도 마지막으로 읽은 값이 멈춤이면 내리지 않고 언제의 값인지 적는다.
-		$("#ingest-band").prop("hidden", !stalled);
-		$("#ingest-band-text").text(!stalled ? "" : "마지막 이벤트가 " + format.duration(ingest.age) + " 전에 들어왔습니다(" + limit +
-			"). 최근 구간의 건수와 탐지 결과가 실제보다 적을 수 있습니다." + (ingest.failed ? " 갱신 못 함 · " + format.range(ingest.at) + "에 확인한 값" : ""));
+		showBand();
 		// 읽은 값이 정상과 멈춤 사이에서 바뀔 때만 알린다. 처음 읽은 값과 읽지 못한 것은 바뀐 것이 아니다.
 		if (ingest.state !== "unknown" && !ingest.failed) {
 			$("#ingest-change").text(known === "ok" && stalled ? "수집이 멈췄습니다." : known === "stalled" && ingest.state === "ok" ? "수집이 다시 정상입니다." : "");

@@ -78,7 +78,7 @@
 					<h3>저장된 규칙 시험</h3>
 					<p class="note">미리보기는 저장된 규칙을 최근 이벤트로 평가할 뿐 아무것도 남기지 않습니다.</p>
 					<div class="actions"><button type="button" id="rule-preview">미리보기</button><span></span><button type="button" id="rule-run">지금 실행…</button></div>
-					<p class="note"><span class="state state-warning">지금 실행은 꺼진 규칙도 실행하고, 임계치를 넘으면 Alert와 실행 이력을 남깁니다.</span></p>
+					<p class="note"><span class="state state-warning"></span>지금 실행은 꺼진 규칙도 실행하고, 임계치를 넘으면 Alert와 실행 이력을 남깁니다.</p>
 					<p id="rule-check-status" class="notice" role="status" tabindex="-1"></p>
 					<div id="rule-result"></div>
 				</section>
@@ -104,6 +104,7 @@
 
 	let $error, $notice, $status, $list, $title, $state, $checkStatus, $result, $dialog, $runDialog;
 	let asked;         // 실행 확인 창에 이름을 적은 규칙
+	let arming;        // 실행 확인 창의 "실행"을 켜는 타이머
 	let reading;       // 지금 주소에서 보낸 요청의 AbortController. 저장, 실행, 삭제는 취소하지 않고 결과만 버린다.
 	let viewing;       // 주소의 id. 목록이면 null이다.
 	let listedAt;      // 목록을 읽은 시각의 글. 읽는 중이거나 읽지 못했으면 비어 있다.
@@ -608,41 +609,60 @@
 
 	// ---- 미리보기와 실행 ----
 
-	// 실행은 지울 수 없는 Alert를 만들므로 먼저 묻는다.
+	// 실행은 지울 수 없는 Alert를 만들므로 먼저 묻는다. 실패한 뒤의 "다시 시도"도 여기로 온다.
 	function askRun() {
+		if (dirty()) return say("저장하지 않은 수정이 있습니다. 저장한 뒤에 실행할 수 있습니다.");
+		const busy = working.get(editing.id);
+		if (busy) return say("이 규칙은 " + busy + "입니다. 끝난 뒤 다시 누르세요.");
 		asked = editing.rule;
 		$("#rule-run-name").text("'" + asked.name + "'");
+		// 좁은 화면에서는 "실행"이 방금 누른 버튼의 자리에 뜬다. 두 번 누르면 둘째 누름이 거기에 닿으므로 잠깐 뒤에 켠다.
+		// 앞에 열었던 창의 타이머가 새 창을 일찍 켜지 않게 지운다.
+		clearTimeout(arming);
+		const $confirm = $("#rule-run-confirm").prop("disabled", true);
 		$runDialog[0].showModal();
+		arming = setTimeout(function () { $confirm.prop("disabled", false); }, MiniSIEM.views.rules.armDelay);
 	}
 
 	function confirmRun() {
-		if (!$runDialog[0].open) return; // 두 번 눌렀다.
+		if (this.disabled || !$runDialog[0].open) return;
 		$runDialog[0].close();
-		// 창이 떠 있는 동안 다른 작업이 끝나 화면의 규칙이 바뀌었으면 창에 적은 규칙이 아니다.
-		const rule = editing && editing.rule;
-		if (!rule || rule.id !== asked.id || rule.updated_at !== asked.updated_at || dirty()) {
-			return say("확인 창을 연 뒤 규칙이 바뀌어 실행하지 않았습니다. 내용을 확인하고 다시 누르세요.");
-		}
-		evaluate("run");
+		if (dirty()) return say("확인 창을 연 뒤 내용이 바뀌어 실행하지 않았습니다. 저장한 뒤 다시 누르세요.");
+		evaluate("run", asked);
 	}
 
 	// 평가한 때의 수집 상태다. 나중에 상태가 바뀌어도 이 결과의 글은 그대로 둔다.
+	// 갱신하지 못했거나 오래된 값은 지금의 상태가 아니다. 멈춤이었으면 그때의 일로 적고, 정상이었던 오래된 값은 모르는 것으로 한다.
 	function ingestNote() {
-		const { state, age, at, failed } = MiniSIEM.ingest();
-		const text = state === "unknown" ? "수집 상태를 확인하지 못했습니다. 평가한 구간에 이벤트가 다 들어왔는지 알 수 없습니다." :
-			state !== "stalled" ? "" : (failed ? "마지막으로 확인했을 때(" + format.range(at) + ") 수집이 멈춰 있었습니다" : "수집이 멈춰 있습니다") +
+		const { state, age, at, failed, old } = MiniSIEM.ingest();
+		const text = state === "unknown" || (state === "ok" && old) ? "수집 상태를 확인하지 못했습니다. 평가한 구간에 이벤트가 다 들어왔는지 알 수 없습니다." :
+			state !== "stalled" ? "" : (failed || old ? "마지막으로 확인했을 때(" + format.range(at) + ") 수집이 멈춰 있었습니다" : "수집이 멈춰 있습니다") +
 				"(마지막 이벤트 " + format.duration(age) + " 전). 평가한 구간의 이벤트가 빠져 결과가 실제보다 적을 수 있습니다.";
 		return text ? $("<p>").addClass("ingest-note").append($("<span>").addClass("state state-warning").text(text)) : null;
 	}
 
-	async function evaluate(action) {
-		const { rule } = editing;
+	// rule은 실행 확인 창에 이름을 적은 규칙이다. 미리보기는 화면의 규칙이다.
+	async function evaluate(action, rule = editing.rule) {
 		const run = action === "run";
 		if (!begin(rule.id, run ? "실행하는 중" : "미리 보는 중")) return;
 		const { signal } = reading;
 		$result.empty();
 		$checkStatus.text(run ? "실행하는 중…" : "미리 보는 중…").trigger("focus");
 		let data, failed, now = null;
+		if (run) {
+			// 저장이나 켜기처럼 직전에 다시 읽는다. 다른 곳에서 고쳤으면 창에 적은 규칙이 아니므로 실행하지 않는다.
+			const saved = await api.request("GET", path(rule.id)).catch(function () { return null; });
+			if (!saved || saved.updated_at !== rule.updated_at) {
+				const quoted = "'" + rule.name + "' 규칙";
+				const message = saved ? "다른 곳에서 " + quoted + "을 고쳤습니다. 실행하지 않고 지금 내용을 다시 읽었습니다. 확인한 뒤 다시 누르세요." :
+					quoted + "을 다시 읽지 못해 실행하지 않았습니다. 잠시 뒤 다시 누르세요.";
+				end(rule.id);
+				if (saved) accept(saved);
+				if (signal.aborted) MiniSIEM.report(problem({ message: message }, quoted + "을 실행하지 않음"));
+				else $checkStatus.text(message);
+				return;
+			}
+		}
 		try {
 			data = await api.request("POST", path(rule.id) + "/" + action, run ? {} : { signal: signal });
 		} catch (error) { failed = error; }
@@ -737,5 +757,6 @@
 		}
 	}
 
-	MiniSIEM.views.rules = { open: open, update: update, close: close };
+	// armDelay는 실행 확인 창이 뜬 뒤 "실행"을 누를 수 있을 때까지(ms)다. 두 번 누르기와 터치의 두 번 두드리기보다 길다.
+	MiniSIEM.views.rules = { open: open, update: update, close: close, armDelay: 1000 };
 })();

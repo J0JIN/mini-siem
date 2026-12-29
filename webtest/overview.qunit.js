@@ -499,6 +499,29 @@ QUnit.module("overview.js", function (hooks) {
 		assert.deepEqual(MiniSIEM.ingest({ error: {} }), { state: "unknown" }, "한 번도 읽지 못했다");
 	});
 
+	QUnit.test("오래 멈췄다가 돌아오면 띠는 내리지 않고 언제의 값인지 적으며, 읽는 쪽에도 오래된 값이라고 알린다", async function (assert) {
+		await visit("#/blank");
+		await reply(await next(), STALLED);
+		assert.false(MiniSIEM.ingest().old);
+		const now = Date.now;
+		try {
+			setHidden(true);
+			Date.now = function () { return now() + 10 * 60 * 1000; };
+			setHidden(false);
+			assert.equal(text("#ingest-status"), "확인 중");
+			assert.false($("#ingest-band").prop("hidden"));
+			assert.true(text("#ingest-band-text").endsWith("적을 수 있습니다. 다시 확인하는 중 · " + time(Date.parse(DATE)) + "에 확인한 값"), text("#ingest-band-text"));
+			assert.deepEqual([MiniSIEM.ingest().state, MiniSIEM.ingest().old, MiniSIEM.ingest().failed], ["stalled", true, false]);
+			await network.take().reply(200, { status: "ok" });
+			await reply(takeSummary(), { events: events({ last_ingested_at: "2026-12-24T03:09:20Z" }) }, "Thu, 24 Dec 2026 03:09:30 GMT");
+			assert.true($("#ingest-band").prop("hidden"));
+			assert.equal(text("#ingest-change"), "수집이 다시 정상입니다.", "기억한 값은 그대로다");
+			assert.false(MiniSIEM.ingest().old);
+		} finally {
+			Date.now = now;
+		}
+	});
+
 	QUnit.test("수집 상태는 읽은 값이 정상과 멈춤 사이에서 바뀔 때만 알린다", async function (assert) {
 		const said = function () { return text("#ingest-change"); };
 		assert.equal($("#ingest-change").attr("role"), "status");
