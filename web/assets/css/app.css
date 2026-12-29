@@ -412,11 +412,14 @@ th {
 	display: inline-block;
 	justify-self: start;
 	min-height: 18px;
-	padding: 0 7px;
+	/* 아래 1px은 누를 수 있는 표시의 밑줄이 상자의 맨 아래 줄과 겹치지 않게 글자를 올린다.
+	   글자의 기준선은 옆의 글과 그대로 맞으므로 상자가 1px 내려온다. 그만큼 줄이 커지지 않게 아래 바깥 여백으로 되돌린다. */
+	margin-bottom: -1px;
+	padding: 0 7px 1px;
 	border-radius: 2px;
 	color: var(--text-2);
 	font-size: 0.75rem;
-	line-height: 1.5;
+	line-height: calc(1.5em - 1px);
 	white-space: nowrap;
 }
 
@@ -425,10 +428,10 @@ th {
 }
 
 .severity-3 {
-	padding: 0 6px;
+	padding: 0 6px 1px;
 	border: 1px solid var(--sev3-line);
 	color: var(--sev3-fg);
-	line-height: calc(1.5em - 2px);
+	line-height: calc(1.5em - 3px);
 }
 
 .severity-4 {
@@ -446,19 +449,24 @@ th {
 
 /* 0건인 단계는 어느 단계든 조용하게 둔다. */
 .severity.zero {
-	padding: 0 7px;
+	padding: 0 7px 1px;
 	border: 0;
 	background: none;
 	box-shadow: none;
 	color: var(--muted);
 	font-weight: 400;
-	line-height: 1.5;
+	line-height: calc(1.5em - 1px);
+}
+
+.figures a:has(> .zero) b {
+	color: var(--muted);
+	font-weight: 400;
 }
 
 /* 누를 수 있는 표시다. 상자는 inline-block이라 바깥의 밑줄을 물려받지 않는다. 채운 바탕 위에서 49%는 흐려 늘 100%로 긋는다. */
 :is(a, button) > .severity {
 	text-decoration: underline solid 1px currentColor;
-	text-underline-offset: 3px;
+	text-underline-offset: 2px;
 }
 
 .error-box {
@@ -523,14 +531,14 @@ th {
 	text-decoration-color: currentColor;
 }
 
-/* 수치는 이름에만 긋는다. 이름의 색이 옅어도 밑줄은 본문 글자색을 기준으로 한다. */
-.figures a > span {
+/* 수치는 이름에만 긋는다. 이름의 색이 옅어도 밑줄은 본문 글자색을 기준으로 한다. 심각도 표시의 밑줄은 위에서 제 글자색으로 긋는다. */
+.figures a > span:not(.severity) {
 	text-decoration: underline solid 1px;
 	text-decoration-color: color-mix(in srgb, var(--text) 49%, transparent);
 	text-underline-offset: 3px;
 }
 
-.figures a:is(:hover, :focus-visible) > span {
+.figures a:is(:hover, :focus-visible) > span:not(.severity) {
 	text-decoration-color: var(--text);
 }
 
@@ -2295,10 +2303,10 @@ button.danger {
 	}
 
 	.severity-4:not(.zero) {
-		padding: 0 5px;
+		padding: 0 5px 1px;
 		border: 2px solid CanvasText;
 		box-shadow: none;
-		line-height: calc(1.5em - 4px);
+		line-height: calc(1.5em - 5px);
 	}
 
 	.histogram-bars > .selected > div {
