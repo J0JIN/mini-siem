@@ -109,6 +109,18 @@ QUnit.module("overview.js", function (hooks) {
 		assert.equal($("#app-root .error-box, #app-root .empty:not([hidden]), #app-root .note:not([hidden])").length, 0);
 	});
 
+	QUnit.test("열린 Alert가 0건인 단계는 조용한 표시이고, 건수가 생기면 표시가 돌아온다", async function (assert) {
+		await open();
+		const zero = function () { return texts(body("alerts").find(".figures .severity.zero")); };
+		assert.deepEqual(zero(), ["3 보통", "2 낮음", "1 정보"]);
+		assert.equal($(".recent-alerts .severity.zero, [data-field] .severity.zero").length, 0, "수치 줄에만 쓴다");
+		const link = body("alerts").find(".figures a").eq(1).trigger("focus")[0];
+		await reply(await next(), { alerts: alerts({ severity: [{ value: 3, count: 4 }] }) });
+		assert.deepEqual(zero(), ["5 치명", "4 높음", "2 낮음", "1 정보"]);
+		assert.equal(document.activeElement, link, "focus가 있던 수치도 그 자리에서 바뀐다");
+		assert.equal($(link).text(), "5 치명 0건");
+	});
+
 	QUnit.test("누르면 응답의 구간과 같은 조건의 검색으로 간다", async function (assert) {
 		await open();
 		assert.deepEqual(target(field("severity").find("a")[0]), ["#/search", { q: "severity=5", from: FROM, to: TO }]);

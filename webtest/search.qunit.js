@@ -33,6 +33,18 @@ QUnit.module("search.js", function (hooks) {
 		$("#search-form").trigger("submit");
 	}
 
+	QUnit.test("severity 분포는 건수가 아니라 높은 순서이고, 다른 분포는 받은 순서다", async function (assert) {
+		const request = await start("");
+		await request.reply(200, result([event(1)], { facets: {
+			severity: [{ value: 1, count: 90 }, { value: 4, count: 7 }, { value: 5, count: 2 }, { value: 3, count: 1 }],
+			source_type: [{ value: "auth", count: 60 }, { value: "web", count: 40 }] } }));
+		const values = function (i) { return $("#search-facets section").eq(i).find("li > :first-child").map(function () { return $(this).text(); }).get(); };
+		assert.deepEqual(values(0), ["5 치명", "4 높음", "3 보통", "1 정보"]);
+		assert.deepEqual(values(1), ["auth", "web"]);
+		assert.deepEqual($("#search-facets section").eq(0).find(".severity").map(function () { return this.className; }).get(),
+			["severity severity-5", "severity severity-4", "severity severity-3", "severity severity-1"]);
+	});
+
 	QUnit.test("불러오는 중, 성공", async function (assert) {
 		const request = await start("source=sshd");
 		assert.equal(request.name, "POST /api/v1/events/search");

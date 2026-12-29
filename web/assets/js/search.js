@@ -550,6 +550,8 @@
 	}
 
 	function facet(name, values) {
+		// 심각도는 건수가 아니라 높은 순서로 읽는다.
+		if (name === "severity") values = values.toSorted(function (a, b) { return b.value - a.value; });
 		return $("<section>").append($("<h3>").text(name), $("<ul>").append(values.map(function (item) {
 			return $("<li>").append(valueButton(format.valueText(name, item.value), withCondition(name, item.value)),
 				$("<span>").addClass("number").text(format.count(item.count)));

@@ -15,11 +15,14 @@
 	--bar: #5a6cab;
 	--error: #b3121d;
 	--ok: #1a6e37;
-	--severity-1: #5d6773;
-	--severity-2: #1f6d9c;
-	--severity-3: #7d5600;
-	--severity-4: #a84300;
-	--severity-5: #b3121d;
+	--warn: #a84300;
+	--sev5-bg: #b3121d;
+	--sev5-fg: #ffffff;
+	--sev4-bg: #f0a04b;
+	--sev4-fg: #1a1f26;
+	--sev4-line: #b85a00; /* 주황과 흰 면의 대비는 2.13이라 이 선이 상자의 경계다. */
+	--sev3-fg: #6f4e00;
+	--sev3-line: #8a6500;
 	--radius: 4px;
 	/* 외부 글꼴은 불러오지 않는다. 기기에 있는 것만 쓰인다. */
 	--sans: "Pretendard Variable", Pretendard, "Segoe UI", system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
@@ -28,26 +31,28 @@
 
 @media (prefers-color-scheme: dark) {
 	:root {
-		--bg: #13161a;
-		--surface: #1a1e23;
-		--sunken: #161a1e;
+		--bg: #0f1215;
+		--surface: #1b2026;
+		--sunken: #161a1f;
 		--hover: #232a36;
 		--selected: #2a3150;
 		--text: #e3e6ea;
 		--text-2: #bcc3cb;
 		--muted: #98a2ad;
-		--border: #2e353d;
-		--control: #77818c;
+		--border: #363e48;
+		--control: #7d8792;
 		--accent: #98a8ff;
 		--on-accent: #10141a;
 		--bar: #7486cc;
 		--error: #ff8b8b;
 		--ok: #6cc788;
-		--severity-1: #98a2ad;
-		--severity-2: #74b9e6;
-		--severity-3: #e0b34d;
-		--severity-4: #f59a5c;
-		--severity-5: #ff8b8b;
+		--warn: #f59a5c;
+		--sev5-bg: #cf2f38;
+		--sev4-bg: #e8904a;
+		--sev4-fg: #14171b;
+		--sev4-line: #e8904a;
+		--sev3-fg: #e0b34d;
+		--sev3-line: #e0b34d;
 	}
 }
 
@@ -206,7 +211,7 @@ body {
 
 .state-warning {
 	--i: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'><path d='M8 2 14.5 13.5h-13z'/><path d='M8 6.5v3.5M8 11.8v.1'/></svg>");
-	color: var(--severity-4);
+	color: var(--warn);
 	font-weight: 600;
 }
 
@@ -401,35 +406,59 @@ th {
 	padding: 1.5rem 0;
 }
 
-/* 숫자와 이름 앞에 다섯 칸 막대를 둔다. 단계만큼 채워, 색이 없어도 막대 수로 구분된다. */
+/* 단계가 높을수록 표시가 무겁다. 5와 4는 채우고 3은 테두리를 두르며 2와 1은 글자뿐이다.
+   상자의 크기는 모두 같아 숫자의 자리가 줄마다 같다. 색이 없어도 숫자와 이름, 채움과 테두리로 구분된다. */
 .severity {
-	--m: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15.25 12'><rect x='0' y='8' width='2.25' height='4'/><rect x='3.25' y='6' width='2.25' height='6' fill-opacity='.28'/><rect x='6.5' y='4' width='2.25' height='8' fill-opacity='.28'/><rect x='9.75' y='2' width='2.25' height='10' fill-opacity='.28'/><rect x='13' y='0' width='2.25' height='12' fill-opacity='.28'/></svg>");
+	display: inline-block;
+	justify-self: start;
+	min-height: 18px;
+	padding: 0 7px;
+	border-radius: 2px;
 	color: var(--text-2);
+	font-size: 0.75rem;
+	line-height: 1.5;
 	white-space: nowrap;
 }
 
-.severity::before {
-	content: "";
-	display: inline-block;
-	width: 16px;
-	height: 12px;
-	margin-right: 6px;
-	vertical-align: -1px;
-	background: var(--level, var(--muted));
-	-webkit-mask: var(--m) center / contain no-repeat;
-	mask: var(--m) center / contain no-repeat;
+.severity-1 {
+	color: var(--muted);
 }
 
-.severity-1 { --level: var(--severity-1); }
-.severity-2 { --level: var(--severity-2); --m: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15.25 12'><rect x='0' y='8' width='2.25' height='4'/><rect x='3.25' y='6' width='2.25' height='6'/><rect x='6.5' y='4' width='2.25' height='8' fill-opacity='.28'/><rect x='9.75' y='2' width='2.25' height='10' fill-opacity='.28'/><rect x='13' y='0' width='2.25' height='12' fill-opacity='.28'/></svg>"); }
-.severity-3 { --level: var(--severity-3); --m: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15.25 12'><rect x='0' y='8' width='2.25' height='4'/><rect x='3.25' y='6' width='2.25' height='6'/><rect x='6.5' y='4' width='2.25' height='8'/><rect x='9.75' y='2' width='2.25' height='10' fill-opacity='.28'/><rect x='13' y='0' width='2.25' height='12' fill-opacity='.28'/></svg>"); }
-.severity-4 { --level: var(--severity-4); --m: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15.25 12'><rect x='0' y='8' width='2.25' height='4'/><rect x='3.25' y='6' width='2.25' height='6'/><rect x='6.5' y='4' width='2.25' height='8'/><rect x='9.75' y='2' width='2.25' height='10'/><rect x='13' y='0' width='2.25' height='12' fill-opacity='.28'/></svg>"); }
-.severity-5 { --level: var(--severity-5); --m: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15.25 12'><rect x='0' y='8' width='2.25' height='4'/><rect x='3.25' y='6' width='2.25' height='6'/><rect x='6.5' y='4' width='2.25' height='8'/><rect x='9.75' y='2' width='2.25' height='10'/><rect x='13' y='0' width='2.25' height='12'/></svg>"); }
+.severity-3 {
+	padding: 0 6px;
+	border: 1px solid var(--sev3-line);
+	color: var(--sev3-fg);
+	line-height: calc(1.5em - 2px);
+}
 
-.severity-4,
-.severity-5 {
-	color: var(--level);
+.severity-4 {
+	background: var(--sev4-bg);
+	box-shadow: inset 0 0 0 1px var(--sev4-line);
+	color: var(--sev4-fg);
 	font-weight: 600;
+}
+
+.severity-5 {
+	background: var(--sev5-bg);
+	color: var(--sev5-fg);
+	font-weight: 600;
+}
+
+/* 0건인 단계는 어느 단계든 조용하게 둔다. */
+.severity.zero {
+	padding: 0 7px;
+	border: 0;
+	background: none;
+	box-shadow: none;
+	color: var(--muted);
+	font-weight: 400;
+	line-height: 1.5;
+}
+
+/* 누를 수 있는 표시다. 상자는 inline-block이라 바깥의 밑줄을 물려받지 않는다. 채운 바탕 위에서 49%는 흐려 늘 100%로 긋는다. */
+:is(a, button) > .severity {
+	text-decoration: underline solid 1px currentColor;
+	text-underline-offset: 3px;
 }
 
 .error-box {
@@ -2249,7 +2278,6 @@ button.danger {
 	.state::before,
 	.alert-status::before,
 	.alert-draft::before,
-	.severity::before,
 	:is(#event-prev, #event-next, #alert-prev, #alert-next)::before {
 		forced-color-adjust: none;
 		background: CanvasText;
@@ -2257,6 +2285,20 @@ button.danger {
 
 	:is(#event-prev, #event-next, #alert-prev, #alert-next):disabled::before {
 		background: GrayText;
+	}
+
+	/* 채움, 굵은 테두리, 가는 테두리, 없음으로 구분된다. 3의 테두리는 브라우저가 바꿔 준다. */
+	.severity-5:not(.zero) {
+		forced-color-adjust: none;
+		background: Highlight;
+		color: HighlightText;
+	}
+
+	.severity-4:not(.zero) {
+		padding: 0 5px;
+		border: 2px solid CanvasText;
+		box-shadow: none;
+		line-height: calc(1.5em - 4px);
 	}
 
 	.histogram-bars > .selected > div {

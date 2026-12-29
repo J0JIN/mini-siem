@@ -144,6 +144,13 @@ QUnit.module("format.js", function () {
 		assert.equal(clip("짧은 값"), "짧은 값");
 	});
 
+	QUnit.test("심각도는 숫자와 이름이고, 단계마다 표시가 다르다", function (assert) {
+		const marks = [5, 4, 3, 2, 1, 9].map(function (n) { return MiniSIEM.format.severity(n)[0]; });
+		assert.deepEqual(marks.map(function (el) { return el.textContent; }), ["5 치명", "4 높음", "3 보통", "2 낮음", "1 정보", "9 "]);
+		assert.deepEqual(marks.map(function (el) { return el.className; }),
+			["severity severity-5", "severity severity-4", "severity severity-3", "severity severity-2", "severity severity-1", "severity severity-9"]);
+	});
+
 	QUnit.test("주소에 넣은 값이 그대로 돌아온다", function (assert) {
 		const q = 'a="1 & 2 # + % \\ ? = \n 가" | limit 1';
 		assert.equal(new URLSearchParams(link("search", { q: q }).split("?")[1]).get("q"), q);

@@ -139,6 +139,12 @@ for (const [name, viewport] of [
 				expect(await style("#overview-alerts .figures .severity-4", "color")).toBe(await style(".recent-alerts .severity-4", "color"));
 				expect(await style("#overview-alerts .figures .severity-4", "color")).not.toBe(await style("#overview-alerts .figures .severity-1", "color"));
 				expect(await style("#overview-alerts .figures a > span", "textDecorationColor")).toBe(await style(".recent-alerts a", "textDecorationColor"));
+				// 4는 채운 표시이고, 열린 Alert가 0건인 단계와 글자뿐인 1은 바탕이 없다. 누를 수 있는 표시에만 밑줄이 있다.
+				const clear = "rgba(0, 0, 0, 0)";
+				expect(await style(".recent-alerts .severity-4", "backgroundColor")).not.toBe(clear);
+				expect(await style("#overview-alerts .figures .severity.zero", "backgroundColor")).toBe(clear);
+				expect(await style("#overview-alerts .figures .severity-4", "textDecorationLine")).toBe("underline");
+				expect(await style(".recent-alerts .severity-4", "textDecorationLine")).toBe("none");
 			}
 			// 1600px 이상이면 Alert와 이벤트가 나란히 놓인다. 큰 수치는 열린 Alert 하나다.
 			const [left, right] = await Promise.all(["#overview-alerts", "#overview-events"].map((id) => page.locator(id).boundingBox()));
