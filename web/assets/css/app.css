@@ -2348,7 +2348,42 @@ button.danger {
 	.app-header {
 		position: sticky;
 		top: 0;
+		z-index: 2; /* 붙은 열 이름(1)이 이 밑으로 지나간다. */
+	}
+
+	/* Search의 열 이름. 표가 자리에 다 들어와 search.js가 fits를 붙였을 때만 문서에 붙는다. 넘치면 표가 가로로 스크롤하고 붙지 않는다. */
+	#search-table.fits {
+		overflow: visible;
+	}
+
+	/* 붙은 칸의 테두리는 border-collapse에서 함께 움직이지 않아 선을 그림자로 그린다. 줄의 아이콘이 위에 그려지지 않게 한 층 올린다. */
+	#search-table.fits th {
+		position: sticky;
+		top: var(--header, 120px);
 		z-index: 1;
+		box-shadow: 0 1px 0 var(--border);
+	}
+
+	/* overflow를 풀면 열 이름의 바탕이 둥근 테두리 밖으로 나온다. */
+	#search-table.fits th:first-child {
+		border-top-left-radius: 3px;
+	}
+
+	#search-table.fits th:last-child {
+		border-top-right-radius: 3px;
+	}
+
+	/* focus가 오거나 앞뒤 이벤트로 옮겨 스크롤될 때 붙은 열 이름(28px + 선)에 가리지 않는다. html의 scroll-padding에 더해진다. */
+	#search-table.fits tbody :is(tr, button, a) {
+		scroll-margin-top: 29px;
+	}
+
+	/* 분포는 표를 내려도 옆에 있다. 창보다 길면 안에서 스크롤한다. 옆 상세와 같은 값이다. */
+	#search-facets {
+		position: sticky;
+		top: calc(var(--header, 120px) + 8px);
+		max-height: calc(100dvh - var(--header, 120px) - 32px);
+		overflow-y: auto;
 	}
 
 	/* 메뉴의 바탕과 선은 끝까지 가고 항목만 붙는다. 머리글이 띠나 줄바꿈으로 커지면 따라 내려간다. */
@@ -2386,6 +2421,12 @@ button.danger {
 
 	#ingest-band {
 		border-top: 2px solid CanvasText;
+	}
+
+	/* 그림자가 그려지지 않는다. 붙은 열 이름의 선이 칸과 함께 움직이게 테두리를 칸마다 둔다. */
+	#search-table.fits table {
+		border-collapse: separate;
+		border-spacing: 0;
 	}
 
 	.filters label.changed > :is(textarea, select, input) {
