@@ -139,6 +139,15 @@ for (const [name, viewport] of [
 				expect(await style("#overview-alerts .figures .severity-4", "color")).toBe(await style(".recent-alerts .severity-4", "color"));
 				expect(await style("#overview-alerts .figures .severity-4", "color")).not.toBe(await style("#overview-alerts .figures .severity-1", "color"));
 				expect(await style("#overview-alerts .figures a > span", "textDecorationColor")).toBe(await style(".recent-alerts a", "textDecorationColor"));
+				// 4는 채운 표시다. 누를 수 있는 표시에만 밑줄이 있고, 그 밑줄은 본문색이 아니라 표시의 글자색 그대로다(채운 바탕 위에서 보여야 한다).
+				expect(await style(".recent-alerts .severity-4", "backgroundColor")).not.toBe("rgba(0, 0, 0, 0)");
+				expect(await style(".recent-alerts .severity-4", "textDecorationLine")).toBe("none");
+				for (const mark of ["#overview-alerts .figures .severity-5", "#overview-alerts .figures .severity-4", "[data-field=severity] .severity"]) {
+					expect(await style(mark, "textDecorationLine"), mark).toBe("underline");
+					expect(await style(mark, "textDecorationColor"), mark).toBe(await style(mark, "color"));
+				}
+				await page.locator("#overview-alerts .figures a", { has: page.locator(".severity-5") }).hover();
+				expect(await style("#overview-alerts .figures .severity-5", "textDecorationColor")).toBe(await style("#overview-alerts .figures .severity-5", "color"));
 			}
 			// 1600px 이상이면 Alert와 이벤트가 나란히 놓인다. 큰 수치는 열린 Alert 하나다.
 			const [left, right] = await Promise.all(["#overview-alerts", "#overview-events"].map((id) => page.locator(id).boundingBox()));

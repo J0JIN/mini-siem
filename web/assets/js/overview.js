@@ -187,7 +187,8 @@
 		fill($alerts.find(".figures")[0], [
 			figure("open", format.link("alerts", { status: "open" }), $("<span>").text("열린 Alert"), data.open),
 			...[5, 4, 3, 2, 1].map(function (severity) {
-				return figure(severity, format.link("alerts", { status: "open", severity: severity }), format.severity(severity), counts.get(severity) || 0);
+				const count = counts.get(severity) || 0;
+				return figure(severity, format.link("alerts", { status: "open", severity: severity }), format.severity(severity).toggleClass("zero", !count), count);
 			})]);
 		fill($alerts.find(".recent-alerts")[0], data.recent.map(function (alert) {
 			return row(alert.id,
