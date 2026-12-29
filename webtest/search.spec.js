@@ -519,12 +519,16 @@ test("알림은 붙은 열 이름의 위에 있어 닫을 수 있고, 분포는 
 	await page.setViewportSize({ width: 1600, height: 400 });
 	await openSearch(page, `source=${source}`);
 	await expect(page.locator("#search-table.fits")).toHaveCount(1);
-	// 오른쪽 아래에 뜨는 알림이 열 이름과 겹치는 자리다.
+	// 내려서 열 이름을 머리글 아래에 붙이고, 오른쪽 아래에 뜨는 알림의 닫기가 그 위에 오게 창 높이를 맞춘다.
 	await page.evaluate(() => {
 		MiniSIEM.report($("<p>").text("알림 시험 ".repeat(8)));
-		const th = document.querySelector("#search-table th").getBoundingClientRect(), button = document.querySelector("#app-reports button").getBoundingClientRect();
-		scrollBy(0, th.top - button.top + 4);
+		scrollTo(0, 900);
 	});
+	const height = await page.evaluate(() => {
+		const th = document.querySelector("#search-table th").getBoundingClientRect(), button = document.querySelector("#app-reports button").getBoundingClientRect();
+		return Math.round(th.top + th.height / 2 + innerHeight - (button.top + button.height / 2));
+	});
+	await page.setViewportSize({ width: 1600, height });
 	const close = page.locator("#app-reports button");
 	expect(await close.evaluate((button) => {
 		const at = button.getBoundingClientRect(), th = document.querySelector("#search-table th:last-child").getBoundingClientRect();
