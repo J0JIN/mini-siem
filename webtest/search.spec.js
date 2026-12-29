@@ -515,6 +515,40 @@ test("표가 자리에 다 들어오면 열 이름이 머리글 아래에 붙고
 	await expect(page.locator("#search-table.fits")).toHaveCount(1);
 });
 
+test("알림은 붙은 열 이름의 위에 있어 닫을 수 있고, 분포는 낮은 창에서 안에서 스크롤한다", async ({ page }) => {
+	await page.setViewportSize({ width: 1600, height: 400 });
+	await openSearch(page, `source=${source}`);
+	await expect(page.locator("#search-table.fits")).toHaveCount(1);
+	// 오른쪽 아래에 뜨는 알림이 열 이름과 겹치는 자리다.
+	await page.evaluate(() => {
+		MiniSIEM.report($("<p>").text("알림 시험 ".repeat(8)));
+		const th = document.querySelector("#search-table th").getBoundingClientRect(), button = document.querySelector("#app-reports button").getBoundingClientRect();
+		scrollBy(0, th.top - button.top + 4);
+	});
+	const close = page.locator("#app-reports button");
+	expect(await close.evaluate((button) => {
+		const at = button.getBoundingClientRect(), th = document.querySelector("#search-table th:last-child").getBoundingClientRect();
+		const hit = document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2);
+		return { overlaps: at.top < th.bottom && at.bottom > th.top && at.right > th.left, hit: hit === button };
+	})).toEqual({ overlaps: true, hit: true });
+	await close.click({ timeout: 3000 });
+	await expect(close).toHaveCount(0);
+
+	// 분포가 창보다 길면 붙은 채로 안에서 끝까지 본다.
+	await page.setViewportSize({ width: 1600, height: 240 });
+	await page.evaluate(() => scrollTo(0, 900));
+	const facets = await page.locator("#search-facets").evaluate((el) => {
+		el.scrollTop = el.scrollHeight;
+		const box = el.getBoundingClientRect(), last = el.querySelector("section:last-of-type li:last-child").getBoundingClientRect();
+		return { top: box.top - document.querySelector(".app-header").getBoundingClientRect().bottom, bottom: box.bottom, scrolls: el.scrollHeight > el.clientHeight, lastBottom: last.bottom, window: innerHeight };
+	});
+	expect(facets.scrolls).toBe(true);
+	expect(Math.abs(facets.top - 8)).toBeLessThan(1);
+	expect(facets.bottom).toBeLessThanOrEqual(facets.window);
+	expect(facets.lastBottom).toBeLessThanOrEqual(facets.bottom); // 마지막 값까지 보인다.
+	expect(await page.locator("#search-facets > summary").evaluate((el) => getComputedStyle(el).outlineOffset)).toBe("-2px"); // 스크롤 상자가 테두리를 자르지 않게 안쪽에 그린다.
+});
+
 test("키보드로 줄을 오르내려도 focus가 붙은 열 이름과 머리글에 가리지 않는다", async ({ page }) => {
 	await page.setViewportSize({ width: 1600, height: 500 });
 	await openSearch(page, `source=${source}`);
