@@ -16,12 +16,17 @@
 			<span>API <span id="health-status" class="state state-unknown" role="status">상태 확인 중</span></span>
 			<span id="user" hidden><b id="user-name"></b> <button type="button" id="logout">로그아웃</button></span>
 		</div>
+		<!-- 머리글 안에 있어 --header가 띠의 높이까지 잰다. 30초마다 바뀌는 글이라 live로 두지 않고, 상태가 바뀔 때만 아래의 status에 알린다. -->
+		<p id="ingest-band" hidden><b class="state state-warning">수집 멈춤</b> <span id="ingest-band-text"></span></p>
+		<p id="ingest-change" role="status"></p>
 	</header>
 	<nav id="app-nav" aria-label="화면">
-		<a href="#/overview">Overview</a>
-		<a href="#/search">Search</a>
-		<a href="#/alerts">Alerts</a>
-		<a href="#/rules">Rules</a>
+		<div>
+			<a href="#/overview">Overview</a>
+			<a href="#/search">Search</a>
+			<a href="#/alerts">Alerts</a>
+			<a href="#/rules">Rules</a>
+		</div>
 	</nav>
 	<div id="app-reports" tabindex="-1"></div>
 	<main id="app-root"></main>

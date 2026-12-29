@@ -108,8 +108,52 @@ test("이벤트가 많아도 서로 다른 값이 임계치에 못 미치면 탐
 	await expect(page.locator("#rule-check-status")).toHaveText("미리보기 결과: 임계치를 넘은 그룹이 없습니다.");
 
 	await send(request, 1, { username: "distinct", src_ip: "192.0.2.3" });
-	await page.getByRole("button", { name: "지금 실행" }).click();
+	// 실행은 먼저 묻는다. 열리면 취소에 있고, Esc로 닫으면 누른 버튼으로 돌아오며 실행하지 않는다.
+	const runButton = page.getByRole("button", { name: "지금 실행…" }), yes = page.getByRole("button", { name: "실행", exact: true });
+	const ask = page.getByRole("dialog", { name: "규칙을 지금 실행할까요?" });
+	let runs = 0;
+	page.on("request", (sent) => { if (sent.method() === "POST" && sent.url().endsWith("/run")) runs++; });
+	// 좁은 폭에서는 "실행"이 방금 누른 버튼의 자리에 뜬다. 같은 자리를 두 번 눌러도 둘째 누름이 실행하지 않는다.
+	const viewport = page.viewportSize();
+	await page.setViewportSize({ width: 900, height: 320 });
+	await runButton.click();
+	await expect(ask.getByRole("button", { name: "취소" })).toBeFocused();
+	const target = await yes.boundingBox();
+	await page.keyboard.press("Escape");
+	await expect(ask).toBeHidden();
+	await expect(runButton).toBeFocused();
+	await runButton.evaluate((el, top) => scrollBy(0, el.getBoundingClientRect().top - top), target.y);
+	const from = await runButton.boundingBox();
+	const [left, right] = [Math.max(from.x, target.x), Math.min(from.x + from.width, target.x + target.width)];
+	expect(right - left, "두 버튼이 가로로 겹친다").toBeGreaterThan(8);
+	expect(Math.abs(from.y - target.y), "세로로도 겹친다").toBeLessThan(2);
+	const [x, y] = [(left + right) / 2, target.y + target.height / 2];
+	for (const gap of [0, 150, 400]) {
+		await page.mouse.click(x, y);
+		await page.waitForTimeout(gap);
+		await page.mouse.click(x, y);
+		await expect(ask).toBeVisible();
+		await page.keyboard.press("Escape");
+		await expect(ask).toBeHidden();
+	}
+	// 꺼져 있을 때 누르기 시작해 켜진 뒤에 떼어도 실행하지 않는다.
+	await page.mouse.click(x, y);
+	await page.mouse.down();
+	await expect(yes).toBeEnabled();
+	await page.mouse.up();
+	await expect(ask).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(ask).toBeHidden();
+	expect(runs).toBe(0);
+	await expect(page.locator("#rule-check-status")).toHaveText("미리보기 결과: 임계치를 넘은 그룹이 없습니다.");
+	// 잠깐 뒤에는 같은 자리의 "실행"이 눌린다.
+	await page.mouse.click(x, y);
+	await expect(yes).toBeEnabled();
+	await page.mouse.click(x, y);
+	await expect(ask).toBeHidden();
+	await page.setViewportSize(viewport);
 	await expect(page.locator(".detections li")).toContainText("서로 다른 src_ip 3개 · 이벤트 11건");
+	expect(runs).toBe(1);
 	await page.locator("#rule-state").getByRole("link", { name: "이 규칙의 Alert" }).click();
 	await page.locator("#alerts-list li").getByRole("link").click();
 	await expect(drawer(page).locator("dl")).toContainText("서로 다른 src_ip 3개 (임계치 3개).");
@@ -154,7 +198,7 @@ for (const [device, viewport] of Object.entries({ desktop: { width: 1280, height
 				expect(opened).toBeDefined();
 				expect(await page.locator("#open-alerts").innerText()).toBe(`열린 Alert ${opened.toLocaleString("ko-KR")}건`);
 			}).toPass({ timeout: 10_000 });
-			await drawer(page).getByRole("button", { name: "닫기", exact: true }).click();
+			await drawer(page).getByRole("button", { name: "상세 닫기", exact: true }).click();
 			await expect(drawer(page)).toBeHidden();
 			await expect(page.locator("#alerts-list li")).toContainText("조사 중");
 
@@ -242,7 +286,8 @@ test("다른 곳에서 고친 규칙과 먼저 바뀐 Alert를 덮지 않는다"
 	await expect(notice(page)).toContainText("저장했습니다");
 	expect(await (await request.get("/api/v1/rules/" + id)).json()).toMatchObject({ threshold: 4, description: "다른 사람의 설명", enabled: false });
 
-	await page.getByRole("button", { name: "지금 실행" }).click();
+	await page.getByRole("button", { name: "지금 실행…" }).click();
+	await page.getByRole("button", { name: "실행", exact: true }).click();
 	await expect(page.locator("#rule-check-status")).toHaveText("실행 결과: 임계치를 넘은 그룹 1개");
 	await expect(page.locator("#rule-state")).toContainText("마지막 실행 성공");
 	const { items: [alert] } = await (await request.get("/api/v1/alerts?rule_id=" + id)).json();
@@ -319,18 +364,18 @@ test("목록은 폭에 따라 줄을 나누고, 상세는 사실과 근거가 �
 		await more.click();
 		await expect(drawer(page).locator(".evidence li").filter({ visible: true })).toHaveCount(6);
 		await expectNoSideScroll(page);
-		await drawer(page).getByRole("button", { name: "닫기", exact: true }).click();
+		await drawer(page).getByRole("button", { name: "상세 닫기", exact: true }).click();
 
 		// 다시 열면 접혀 있고, 5건인 Alert에는 접는 줄이 없다. 긴 그룹 값도 상세에서 끝까지 보인다.
 		await row("kim").getByRole("link").click();
 		await expect(drawer(page).locator(".evidence li").filter({ visible: true })).toHaveCount(5);
-		await drawer(page).getByRole("button", { name: "닫기", exact: true }).click();
+		await drawer(page).getByRole("button", { name: "상세 닫기", exact: true }).click();
 		await row("long-").getByRole("link").click();
 		await expect(drawer(page).locator(".evidence li")).toHaveCount(5);
 		await expect(drawer(page).locator(".evidence-more")).toHaveCount(0);
 		await expect(drawer(page).locator("#alert-body dl")).toContainText(long);
 		await expectNoSideScroll(page);
-		await drawer(page).getByRole("button", { name: "닫기", exact: true }).click();
+		await drawer(page).getByRole("button", { name: "상세 닫기", exact: true }).click();
 	}
 });
 
@@ -348,7 +393,7 @@ for (const [device, viewport] of Object.entries({ desktop: { width: 1280, height
 		page.on("dialog", (dialog) => { asked.push(dialog.type()); dialog.accept(); });
 		const row = (text) => page.locator("#alerts-list li").filter({ hasText: text });
 		const input = drawer(page).getByLabel("담당자", { exact: true }), note = drawer(page).getByLabel("새 메모");
-		const close = () => drawer(page).getByRole("button", { name: "닫기", exact: true }).click();
+		const close = () => drawer(page).getByRole("button", { name: "상세 닫기", exact: true }).click();
 		const NOTE = "저장하지 않은 메모 있음", NAME = "저장하지 않은 담당자 입력 있음";
 
 		await page.goto("/#/alerts?rule_id=" + id);
@@ -469,7 +514,7 @@ test("1280px부터 상세는 목록 옆에 열리고, 앞뒤 버튼과 뒤로 �
 	await links.nth(0).focus();
 	await page.keyboard.press("Enter");
 	await expect(position).toHaveText("1 / 3");
-	await expect(drawer(page).getByRole("button", { name: "닫기", exact: true })).toBeFocused();
+	await expect(drawer(page).getByRole("button", { name: "상세 닫기", exact: true })).toBeFocused();
 	await page.keyboard.press("Escape");
 	await expect(drawer(page)).toBeHidden();
 	await expect(links.nth(0)).toBeFocused();
@@ -632,7 +677,7 @@ test("긴 목록의 아래쪽 줄을 옆 상세로 연 뒤 상세 안에서 Tab�
 	expect(start, "문서를 내린 자리").toBeGreaterThan(100);
 
 	// 상세의 조작을 Tab으로 돈다. 문서는 그대로이고 상세 안만 스크롤한다.
-	await drawer(page).getByRole("button", { name: "닫기", exact: true }).focus();
+	await drawer(page).getByRole("button", { name: "상세 닫기", exact: true }).focus();
 	const seen = new Set();
 	for (let i = 0; i < 12; i++) {
 		await page.keyboard.press("Tab");
@@ -768,7 +813,7 @@ for (const [device, viewport] of Object.entries({ desktop: { width: 1280, height
 			await expect.poll(() => drawer(page).evaluate((el) => el.matches(":modal"))).toBe(true); // 폭이 바뀐 것은 조금 뒤에 안다.
 			await page.mouse.click(100, 400); // 바깥을 누르면 닫힌다.
 		}
-		else await drawer(page).getByRole("button", { name: "닫기", exact: true }).click();
+		else await drawer(page).getByRole("button", { name: "상세 닫기", exact: true }).click();
 		await expect(drawer(page)).toBeHidden();
 		await expect(page.locator("#alerts-list li")).toContainText("담당자 " + assignee);
 		await expectNoSideScroll(page);

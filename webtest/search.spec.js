@@ -537,7 +537,7 @@ test.describe("옆 상세", () => {
 		expect((await drawer(page).boundingBox()).width).toBe(400);
 		await expectNoSideScroll(page);
 
-		await drawer(page).getByRole("button", { name: "닫기" }).click();
+		await drawer(page).getByRole("button", { name: "상세 닫기" }).click();
 		await expect(drawer(page)).toBeHidden();
 		expect(await columns(page)).toEqual(all);
 		await expect(page.locator("#search-facets")).toBeVisible();
@@ -588,7 +588,7 @@ test.describe("옆 상세", () => {
 			await openSearch(page, `source=${source}`);
 			await time(page, 3).focus();
 			await page.keyboard.press("Enter");
-			await expect(drawer(page).getByRole("button", { name: "닫기" })).toBeFocused();
+			await expect(drawer(page).getByRole("button", { name: "상세 닫기" })).toBeFocused();
 			await page.keyboard.press("Escape");
 			await expect(drawer(page)).toBeHidden();
 			await expect(time(page, 3)).toBeFocused();
@@ -636,7 +636,7 @@ test.describe("옆 상세", () => {
 		await expect(page.locator("#event-position")).toHaveText("15 / 100");
 		await expectSamePlace(page, other, y);
 
-		await drawer(page).getByRole("button", { name: "닫기" }).click();
+		await drawer(page).getByRole("button", { name: "상세 닫기" }).click();
 		await expect(drawer(page)).toBeHidden();
 		expect(await height(0)).toBeCloseTo(tall, 0);
 		await expectSamePlace(page, other, y);
@@ -677,7 +677,7 @@ test.describe("옆 상세", () => {
 		await expect.poll(() => isModal(page)).toBe(false);
 		await time(page, 1).focus();
 		await page.setViewportSize({ width: 1279, height: 400 });
-		await expect(drawer(page).getByRole("button", { name: "닫기" })).toBeFocused();
+		await expect(drawer(page).getByRole("button", { name: "상세 닫기" })).toBeFocused();
 		expect(reads).toBe(1);
 
 		// 다른 이벤트로 옮기면 맨 위에서 시작한다. 낮은 창에서는 짧은 이벤트의 상세도 스크롤된다.
@@ -746,7 +746,7 @@ test.describe("옆 상세", () => {
 		expect(await page.evaluate(() => document.documentElement.style.getPropertyValue("--header"))).toBe(tall + "px");
 		expect(await page.evaluate(() => getComputedStyle(document.documentElement).scrollPaddingTop)).toBe(tall + 8 + "px");
 		expect(Math.abs((await drawer(page).boundingBox()).y - tall - 8)).toBeLessThan(1);
-		expect((await drawer(page).getByRole("button", { name: "닫기" }).boundingBox()).y).toBeGreaterThan(await header());
+		expect((await drawer(page).getByRole("button", { name: "상세 닫기" }).boundingBox()).y).toBeGreaterThan(await header());
 	});
 
 	// 나중에 연 모달이 맨 위에 놓인다. 상세를 모달로 다시 열면 로그인 창을 덮어 로그인하지 않은 사람에게 앞의 이벤트가 보인다.

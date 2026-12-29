@@ -64,7 +64,7 @@
 		</div>
 		<dialog id="alert-drawer" class="side" aria-labelledby="alert-title">
 			<div class="drawer">
-				<header><h2 id="alert-title"></h2><span id="alert-position" role="status"></span><button type="button" id="alert-prev" aria-label="앞 Alert"></button><button type="button" id="alert-next" aria-label="다음 Alert"></button><button type="button" id="alert-close">닫기</button></header>
+				<header><h2 id="alert-title"></h2><span id="alert-position" role="status"></span><button type="button" id="alert-prev" aria-label="앞 Alert"></button><button type="button" id="alert-next" aria-label="다음 Alert"></button><button type="button" id="alert-close">상세 닫기</button></header>
 				<div id="alert-state"></div>
 				<div id="alert-body"></div>
 				<form id="alert-assignee-form" class="alert-work" novalidate>

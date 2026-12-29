@@ -22,6 +22,7 @@
 	let timer;
 	let span = 0; // 지금 화면이 요약하는 구간. 요약을 쓰지 않는 화면이면 0이다.
 	let shown = {}, header = {}; // 화면과 상단이 보여 주는 요약
+	let known; // 마지막으로 읽은 수집 상태. 바뀔 때만 알리려고 기억한다. 사용자가 바뀌면 페이지를 새로 읽어 사라진다.
 
 	function checkHealth() {
 		checking = checking || readHealth().finally(function () { checking = null; });
@@ -73,7 +74,10 @@
 	// 오래된 값을 지금의 상태로 보이지 않게 한다. 갱신에 실패한 값은 이미 언제의 값인지 적혀 있다.
 	function hideOld() {
 		const old = function (part) { return part && part.data && !part.error && api.now() - part.at > OLD_MS; };
-		if (old(header.events)) showIngest("unknown", "확인 중");
+		if (old(header.events)) {
+			showIngest("unknown", "확인 중");
+			showBand();
+		}
 		if (old(header.alerts)) $("#open-alerts").text("열린 Alert 확인 중");
 		if (span && old(shown.events)) views[active].wait(shown.events.at);
 	}
@@ -115,22 +119,52 @@
 
 	function showIngest(state, text) { $("#ingest-status").attr("class", "state state-" + state).text(text); }
 
+	// 수집 상태다. 상단, Overview, 규칙을 평가한 결과가 함께 쓴다. part를 주지 않으면 상단이 마지막으로 읽은 값이다.
+	//   state   "ok", "stalled", "empty"(저장된 이벤트가 없다), "unknown"(한 번도 읽지 못했다)
+	//   age     마지막 이벤트가 들어온 뒤 지난 시간(ms). at은 그 값을 읽은 시각이고, failed면 그 뒤의 갱신에 실패했다.
+	MiniSIEM.ingest = function (part = header.events) {
+		if (!part || !part.data) return { state: "unknown" };
+		const last = part.data.last_ingested_at;
+		// 둘 다 서버의 시각이라 브라우저의 시계와 관계없다. Date 헤더는 초 단위라 조금 이를 수 있다.
+		const age = Math.max(0, part.at - new Date(last));
+		// old면 읽은 지 오래된 값이다. 절전이나 탭 숨김으로 갱신이 멈췄다가 새 값을 기다리는 중이거나, 갱신에 계속 실패하고 있다.
+		return { state: last === null ? "empty" : age <= INGEST_LIMIT ? "ok" : "stalled", age: age, at: part.at,
+			failed: !!part.error, old: api.now() - part.at > OLD_MS };
+	};
+
+	// 띠는 되던 수집이 멈췄을 때만 보인다. 갱신하지 못했거나 오래된 값이어도 마지막으로 읽은 값이 멈춤이면 내리지 않고 언제의 값인지 적는다.
+	function showBand() {
+		const { state, age, at, failed, old } = MiniSIEM.ingest();
+		const stalled = state === "stalled";
+		$("#ingest-band").prop("hidden", !stalled);
+		$("#ingest-band-text").text(!stalled ? "" : "마지막 이벤트가 " + format.duration(age) + " 전에 들어왔습니다(기준 " + format.duration(INGEST_LIMIT) +
+			"). 최근 구간의 건수와 탐지 결과가 실제보다 적을 수 있습니다." +
+			(failed || old ? (failed ? " 갱신 못 함 · " : " 다시 확인하는 중 · ") + format.range(at) + "에 확인한 값" : ""));
+	}
+
 	function showHeader() {
-		const { events, alerts } = header;
+		const { alerts } = header;
+		const ingest = MiniSIEM.ingest();
+		const stalled = ingest.state === "stalled";
+		const limit = "기준 " + format.duration(INGEST_LIMIT);
 		let state = "unknown", text = "확인 못 함";
-		if (events.data) {
-			const last = events.data.last_ingested_at;
-			// 둘 다 서버의 시각이라 브라우저의 시계와 관계없다. Date 헤더는 초 단위라 조금 이를 수 있다.
-			const age = Math.max(0, events.at - new Date(last));
-			state = last !== null && age <= INGEST_LIMIT ? "ok" : "warning";
-			text = last === null ? "저장된 이벤트 없음" :
-				(state === "ok" ? "정상" : "멈춤") + " · 마지막 " + format.duration(age) + " 전 (기준 " + format.duration(INGEST_LIMIT) + ")";
-			if (events.error) {
+		if (ingest.state !== "unknown") {
+			state = ingest.state === "ok" ? "ok" : "warning";
+			// 멈춘 동안에는 띠가 마지막 이벤트의 때를 말한다.
+			text = ingest.state === "empty" ? "저장된 이벤트 없음" : stalled ? "멈춤" : "정상 · 마지막 " + format.duration(ingest.age) + " 전 (" + limit + ")";
+			if (ingest.failed && stalled) text += " · 갱신 못 함";
+			else if (ingest.failed) {
 				state = "unknown";
-				text = "갱신 못 함 · " + format.range(events.at) + "에 " + text;
+				text = "갱신 못 함 · " + format.range(ingest.at) + "에 " + text;
 			}
 		}
 		showIngest(state, text);
+		showBand();
+		// 읽은 값이 정상과 멈춤 사이에서 바뀔 때만 알린다. 처음 읽은 값과 읽지 못한 것은 바뀐 것이 아니다.
+		if (ingest.state !== "unknown" && !ingest.failed) {
+			$("#ingest-change").text(known === "ok" && stalled ? "수집이 멈췄습니다." : known === "stalled" && ingest.state === "ok" ? "수집이 다시 정상입니다." : "");
+			known = ingest.state;
+		}
 
 		text = alerts.data ? format.count(alerts.data.open) + "건" : "확인 못 함";
 		if (alerts.data && alerts.error) text += " (갱신 못 함 · " + format.range(alerts.at) + "의 값)";
