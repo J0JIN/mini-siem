@@ -106,6 +106,9 @@
 	//   shown  폼에 넣고 돌려받은 값. 입력란은 줄바꿈 같은 것을 바꾸므로 고쳤는지는 이것과 비교한다.
 	let notice = "";   // 주소를 바꾼 다음 화면에 보여 줄 알림
 	const drafts = new Map(); // 저장하지 않고 떠난 수정. 새로고침하면 사라진다.
+	// 이 페이지에서 켠 규칙의 id마다 켠 시각. 켜고 끄는 것은 updated_at을 바꾸지 않아, 켠 뒤 첫 실행을 기다리는 것을 멈춘 것으로 보지 않으려고 기억한다.
+	// ponytail: 페이지를 새로 읽거나 다른 사용자가 보면 모른다. 오래 꺼 둔 규칙은 첫 실행까지 "멈춤"으로 보인다. 없애려면 서버가 켠 시각을 줘야 한다.
+	const turnedOn = new Map();
 
 	// 저장하지 않은 수정은 새로고침하거나 창을 닫으면 사라진다. 그 전에 브라우저가 묻게 한다.
 	// 사용자가 바뀌어 페이지를 새로 읽을 때는 login.js가 이 이름으로 푼다.
@@ -306,9 +309,8 @@
 		const last = !run ? "실행한 적 없음" :
 			(run.success ? "성공" : "실패: " + (ERROR_CODES[run.error_code] || run.error_code)) + " · " + format.time(run.finished_at).slice(0, 19);
 		if (!rule.enabled) return ["unknown", "꺼짐 · " + (run ? "마지막 실행 " : "") + last];
-		// 켜고 끄는 것은 updated_at을 바꾸지 않는다. 방금 켠 규칙은 켠 시각부터 센다.
-		// ponytail: 다시 읽으면 켠 시각을 잃어, 오래 꺼 둔 규칙은 첫 실행까지 "멈춤"으로 보인다. 없애려면 서버가 켠 시각을 줘야 한다.
-		const updated = Math.max(Date.parse(rule.updated_at), rule.turnedOn || 0), finished = run ? Date.parse(run.finished_at) : 0;
+		// 방금 켠 규칙은 켠 시각부터 센다.
+		const updated = Math.max(Date.parse(rule.updated_at), turnedOn.get(rule.id) || 0), finished = run ? Date.parse(run.finished_at) : 0;
 		// window는 적어도 이 길이다. 실행이 이보다 늦으면 어느 평가에도 들어가지 않는 이벤트가 생길 수 있다.
 		const waited = api.now() - Math.max(updated, finished);
 		if (waited > 2 * (rule.schedule_seconds + SLACK_SECONDS) * 1000) {
@@ -340,7 +342,7 @@
 		$error.empty();
 		$notice.empty();
 		const { signal } = reading;
-		let saved, message = quoted + "을 " + (want ? "켰" : "껐") + "습니다.", $box, sent = false;
+		let saved, message = quoted + "을 " + (want ? "켰" : "껐") + "습니다.", $box, sent = false, at;
 		try {
 			saved = await api.request("GET", path(rule.id));
 			if (differs(saved, rule).length) {
@@ -348,6 +350,8 @@
 				if (signal.aborted) $box = problem({ message: message }, quoted + "을 켜거나 끄지 않음");
 			} else if (saved.enabled !== want) {
 				sent = true;
+				// 응답을 받은 때로 하면 그사이 끝난 첫 실행이 켜기 전의 것으로 보인다. api.now()는 서버보다 1초까지 앞설 수 있어 그만큼 뺀다.
+				at = api.now() - 1000;
 				saved = await api.request("PUT", path(rule.id), { body: { ...spec(saved), enabled: want } });
 			}
 		} catch (error) {
@@ -364,7 +368,7 @@
 			}
 		}
 		end(rule.id);
-		if (sent && want && saved && saved.enabled) saved.turnedOn = api.now();
+		if (sent && saved && !saved.unsure) saved.enabled ? turnedOn.set(rule.id, at) : turnedOn.delete(rule.id);
 		if (saved) accept(saved);
 		if ($box) signal.aborted ? MiniSIEM.report($box) : $error.empty().append($box);
 		else if (!signal.aborted) $notice.text(message);
@@ -384,6 +388,7 @@
 			if (!signal.aborted) edit(id, rule);
 		}, function (error) {
 			if (signal.aborted) return;
+			if (error.status === 404) drafts.delete(id); // 다른 곳에서 지웠다. 저장할 곳도, 수정을 볼 폼도 없다.
 			$error.append(format.errorBox(error, error.status === 400 || error.status === 404 ? null : function () {
 				$error.empty();
 				$title.trigger("focus");

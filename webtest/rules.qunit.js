@@ -135,8 +135,33 @@ QUnit.module("rules.js", function (hooks) {
 		await take(GET).reply(200, rule({ last_run: run(3600) }));
 		await take(PUT).reply(200, rule({ enabled: true, last_run: run(3600) }));
 		assert.true(/^저장한 뒤 실행 대기 중 · 이전 실행 성공/.test(text("#rules-list li > .state")), text("#rules-list li > .state"));
+		// 목록을 다시 읽거나 편집 화면에서 미리 봐도 켠 시각을 잊지 않는다.
 		$("#rules-refresh").trigger("click");
-		await take(LIST).reply(200, { items: [rule({ enabled: true, last_run: run(1) })] });
+		await take(LIST).reply(200, { items: [rule({ enabled: true, last_run: run(3600) })] });
+		assert.true(/^저장한 뒤 실행 대기 중/.test(text("#rules-list li > .state")), text("#rules-list li > .state"));
+		await openRule({ enabled: true, last_run: run(3600) });
+		$("#rule-preview").trigger("click");
+		await take("POST /api/v1/rules/r1/preview").reply(200, { ...SPAN, detections: [], truncated: false });
+		await take(GET).reply(200, rule({ enabled: true, last_run: run(3600) }));
+		assert.true(/^저장한 뒤 실행 대기 중/.test(text("#rule-state .actions > .state")), text("#rule-state .actions > .state"));
+		// 켠 뒤 1초 안에 끝난 실행도 켠 뒤의 것이다.
+		$("#rule-preview").trigger("click");
+		await take("POST /api/v1/rules/r1/preview").reply(200, { ...SPAN, detections: [], truncated: false });
+		await take(GET).reply(200, rule({ enabled: true, last_run: run(0) }));
+		assert.true(/^성공/.test(text("#rule-state .actions > .state")), text("#rule-state .actions > .state"));
+	});
+
+	QUnit.test("켜기의 응답을 받지 못한 사이 끝난 첫 실행은 켠 뒤의 실행이다", async function (assert) {
+		await list(rule());
+		toggleButton().trigger("click");
+		await take(GET).reply(200, rule());
+		const put = take(PUT), finished = run(0); // 보낸 뒤에 실행이 끝났다.
+		const now = MiniSIEM.api.now;
+		MiniSIEM.api.now = function () { return now() + 5000; }; // 답을 5초 기다렸다.
+		try {
+			await put.reply(0, "");
+			await take(GET).reply(200, rule({ enabled: true, last_run: finished }));
+		} finally { MiniSIEM.api.now = now; }
 		assert.true(/^성공/.test(text("#rules-list li > .state")), text("#rules-list li > .state"));
 	});
 
@@ -662,6 +687,17 @@ QUnit.module("rules.js", function (hooks) {
 		await take(GET).reply(404, { code: "rule_not_found", message: "없음", details: {}, request_id: "r" });
 		assert.equal(text("#rules-error p"), "없음");
 		assert.true($("#rule-body").prop("hidden"));
+	});
+
+	QUnit.test("고치던 규칙을 다른 곳에서 지웠으면 볼 수 없는 수정 때문에 묻지 않는다", async function (assert) {
+		await openRule();
+		type("query", "action=blocked");
+		await list();
+		assert.true(asksBeforeLeaving());
+		await visit("#/rules?id=r1");
+		await take(GET).reply(404, { code: "rule_not_found", message: "없음", details: {}, request_id: "r" });
+		assert.true($("#rule-body").prop("hidden"));
+		assert.false(asksBeforeLeaving());
 	});
 
 	// ---- 겹친 변경 ----
