@@ -17,6 +17,7 @@
 	const INGEST_LIMIT = 5 * 60 * 1000;
 
 	let active = null; // 지금 화면의 이름
+	let routed;        // 화면에 마지막으로 넘긴 주소
 	let checking = null; // 진행 중인 health 요청
 	let loading = null; // 진행 중인 요약 요청의 AbortController
 	let timer;
@@ -193,7 +194,8 @@
 		else location.hash = next;
 	};
 
-	function route() {
+	// again은 같은 사용자가 다시 로그인해, 보던 주소를 그대로 다시 읽는 것이다.
+	function route(again) {
 		if (MiniSIEM.login.asking()) return; // 화면이 여는 dialog가 로그인을 덮는다. 로그인하면 그때의 주소로 다시 부른다.
 		const [, name, query] = location.hash.match(/^#\/(\w+)(?:\?(.*))?$/s) || [];
 		const $links = $("#app-nav a");
@@ -215,7 +217,16 @@
 			if (view) view.open($root);
 			else $root.append($("<p>").text($link.text() + " 화면은 준비 중입니다."));
 		}
+		// update는 조건의 폼을 주소의 값으로 채운다. 다시 로그인한 것이면 적용하지 않고 넣어 둔 값을 되돌려 놓는다.
+		// 화면이 "주소의 값"으로 기억하는 것은 그대로라, 되돌린 값은 사용자가 방금 고친 것과 같이 다뤄진다.
+		const typed = again === true ? $("#search-form, #alerts-form").find("textarea, select, input").map(function () { return { input: this, value: this.value }; }).get() : [];
 		if (view) view.update(new URLSearchParams(query));
+		for (const { input, value } of typed) {
+			if (input.value === value) continue;
+			input.value = value;
+			$(input).trigger("input").trigger("change"); // 직접 지정의 입력란을 보이고, 적용하지 않은 조건의 표시를 다시 정한다.
+		}
+		routed = location.hash;
 
 		const before = span;
 		span = view && view.span ? view.span() : 0;
@@ -237,7 +248,8 @@
 		setInterval(pollHealth, REFRESH_MS); // 요약의 주기는 화면을 옮길 때마다 다시 재므로 따로 둔다.
 		let entered = false;
 		MiniSIEM.login.start(function () {
-			route();
+			// 묻는 동안 주소가 바뀌었으면(뒤로 가기) 폼은 새 주소의 값이어야 한다.
+			route(entered && location.hash === routed);
 			if (entered) return reload(); // 다시 로그인했다. 상단도 바로 고친다.
 			entered = true;
 			$(window).on("hashchange", route);

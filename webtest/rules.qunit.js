@@ -139,6 +139,29 @@ QUnit.module("rules.js", function (hooks) {
 
 	// ---- 켜고 끄기 ----
 
+	QUnit.test("세션이 끝난 뒤 같은 사용자가 다시 로그인해도 고치던 규칙의 폼이 남는다", async function (assert) {
+		await openRule();
+		type("threshold", "7");
+		type("query", "action=blocked");
+		MiniSIEM.api.request("GET", "/x").catch(function () {});
+		await take("GET /api/v1/x").reply(401, { code: "unauthenticated", message: "로그인이 필요합니다.", details: null, request_id: "r" });
+		assert.true($("#login-dialog")[0].open);
+		$("#login-password").val("right");
+		$("#login-form").trigger("submit");
+		await take("POST /api/v1/login").reply(200, { username: $("#login-username").val() });
+		while (network.count()) { // 다시 들어온 화면이 읽는 것들
+			const request = network.take();
+			if (request.name === GET) await request.reply(200, rule());
+			else if (request.name === LIST) await request.reply(200, { items: [rule()] });
+			else await request.reply(503, {});
+		}
+		assert.deepEqual([$("#rule-threshold").val(), $("#rule-query").val()], ["7", "action=blocked"]);
+		assert.true(asksBeforeLeaving());
+		type("threshold", "5"); // 다음 시험에 남지 않게 되돌린다.
+		type("query", "action=failure");
+		assert.false(asksBeforeLeaving());
+	});
+
 	QUnit.test("켜면 저장된 내용을 다시 읽어 enabled만 바꿔 보낸다", async function (assert) {
 		await list(rule());
 		$("#rules-list [role=switch]").trigger("focus").trigger("click").trigger("click");

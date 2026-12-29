@@ -620,6 +620,86 @@ QUnit.module("search.js", function (hooks) {
 		assert.deepEqual(changed(), ["search-q"], "같은 검색의 다른 페이지 크기다");
 	});
 
+	// ---- 세션이 끝났을 때 ----
+
+	const EXPIRED = { code: "unauthenticated", message: "로그인이 필요합니다.", details: null, request_id: "r" };
+	async function relogin() {
+		$("#login-password").val("right");
+		$("#login-form").trigger("submit");
+		const login = network.take();
+		if (login.name !== "POST /api/v1/login") throw new Error("로그인이 아님: " + login.name);
+		await login.reply(200, { username: $("#login-username").val() });
+	}
+	// 다시 들어온 화면이 보낸 검색을 돌려주고, 상단이 읽는 것은 실패로 답한다.
+	async function takeSearch() {
+		let found;
+		while (network.count()) {
+			const request = network.take();
+			if (request.name === "POST /api/v1/events/search") found = request;
+			else await request.reply(503, {});
+		}
+		return found;
+	}
+
+	QUnit.test("세션이 끝난 뒤 같은 사용자가 다시 로그인하면 적용하지 않은 검색식과 기간이 남고, 끊긴 검색은 주소의 조건으로 이어진다", async function (assert) {
+		const request = await start("a");
+		type("search-q", "쓰던 검색식");
+		type("search-range", "24h", "change");
+		await request.reply(401, EXPIRED); // 요약이 30초마다 401을 받을 수 있어, 아무것도 누르지 않아도 생긴다.
+		assert.true($("#login-dialog")[0].open);
+		await relogin();
+		const again = await takeSearch();
+		assert.deepEqual(again.body, { query: "a", ...RANGE, page_size: 100 }, "끊긴 검색은 주소의 조건이다");
+		assert.deepEqual([$("#search-q").val(), $("#search-range").val()], ["쓰던 검색식", "24h"]);
+		assert.false($(".search-custom").is(":visible"), "기간에 맞게 직접 지정의 입력란을 감춘다");
+		await again.reply(200, result([event(1)]));
+		assert.deepEqual(changed(), ["search-q", "search-range"], "결과가 오면 적용하지 않은 조건으로 표시한다");
+		assert.equal($(".search-bar .stale").attr("title"), "바꾸기 전: a" + PERIOD);
+
+		// 넣어 둔 값으로 검색하면 그 값이 나간다.
+		const moved = hashChanged();
+		$("#search-form").trigger("submit");
+		await moved;
+		const typed = network.take();
+		assert.equal(typed.body.query, "쓰던 검색식");
+		assert.equal(new Date(typed.body.to) - new Date(typed.body.from), 24 * 3600 * 1000);
+		await typed.reply(200, result([event(1)]));
+		assert.deepEqual(changed(), []);
+	});
+
+	QUnit.test("다시 로그인하기 전에 주소가 바뀌었거나 값을 누른 직후에 끝났으면 폼은 주소의 값이다", async function (assert) {
+		// 분포의 값을 누른 직후에 세션이 끝났다. 폼은 누른 값이 든 새 주소의 것이고 다시 로그인해도 그대로다.
+		await (await start("a")).reply(200, result([event(1)]));
+		type("search-q", "버릴 글");
+		const moved = hashChanged();
+		$("#search-facets section").eq(1).find("button").first().trigger("click");
+		await moved;
+		const pressed = network.take();
+		assert.equal(pressed.body.query, "a source_type=auth");
+		await pressed.reply(401, EXPIRED);
+		await relogin();
+		const again = await takeSearch();
+		assert.equal(again.body.query, "a source_type=auth");
+		assert.equal($("#search-q").val(), "a source_type=auth");
+		await again.reply(200, result([event(1)]));
+		assert.deepEqual(changed(), []);
+
+		// 로그인을 받는 동안 뒤로 가서 주소가 바뀌었다. 넣어 둔 값이 아니라 그 주소의 값이다.
+		type("search-q", "쓰던 검색식");
+		MiniSIEM.api.request("GET", "/x").catch(function () {});
+		await network.take().reply(401, EXPIRED);
+		const back = hashChanged();
+		history.back();
+		await back;
+		assert.equal(network.count(), 0, "묻는 동안에는 화면이 따르지 않는다");
+		await relogin();
+		const other = await takeSearch();
+		assert.equal(other.body.query, "a");
+		assert.equal($("#search-q").val(), "a");
+		await other.reply(200, result([event(1)]));
+		assert.deepEqual(changed(), []);
+	});
+
 	QUnit.test("상세는 시각을 함께 넘기고, 원문의 수를 그대로 보여 준다", async function (assert) {
 		await (await start("source=sshd")).reply(200, result([event(1)]));
 		const opener = $("#search-table .time")[0];
