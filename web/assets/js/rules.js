@@ -69,8 +69,9 @@
 							<div id="rule-unit" class="units" role="radiogroup" aria-labelledby="rule-unit-name" aria-describedby="rule-single_alert-error rule-single_alert-hint rule-unit-change">
 								<span id="rule-unit-name" class="field-name">Alert의 단위</span>
 								<input type="hidden" id="rule-single_alert">
-								<label><input type="radio" name="rule-unit" value="false"> <b>그룹마다 하나</b> <small></small></label>
-								<label><input type="radio" name="rule-unit" value="true"> <b>규칙에 하나</b> <small></small></label>
+								<!-- 이름은 굵은 글만이고 설명은 따로 잇는다. label의 글 전체가 이름이 되면 길고, 설명 속의 낱말이 다른 입력란의 이름과 겹친다. -->
+								<label><input type="radio" name="rule-unit" value="false" aria-labelledby="rule-unit-false" aria-describedby="rule-unit-false-what"> <b id="rule-unit-false">그룹마다 하나</b> <small id="rule-unit-false-what"></small></label>
+								<label><input type="radio" name="rule-unit" value="true" aria-labelledby="rule-unit-true" aria-describedby="rule-unit-true-what"> <b id="rule-unit-true">규칙에 하나</b> <small id="rule-unit-true-what"></small></label>
 							</div>
 							<small id="rule-single_alert-hint"></small>
 							<p id="rule-unit-warning" class="unit-note" hidden><span class="state state-warning"></span></p>

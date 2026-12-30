@@ -1328,6 +1328,8 @@ QUnit.module("rules.js", function (hooks) {
 	QUnit.test("다른 필드만 고쳐 저장해도 단위를 그대로 보내고, 단위를 바꾸면 바꾼 값을 보낸다", async function (assert) {
 		await openRule(SINGLE);
 		assert.deepEqual(units(), [false, true]);
+		assert.deepEqual($("[name=rule-unit]").map(function () { return $("#" + $(this).attr("aria-labelledby")).text(); }).get(), ["그룹마다 하나", "규칙에 하나"], "이름은 짧은 글만이다. 설명은 따로 잇는다");
+		assert.true($("#" + $("[name=rule-unit]").eq(1).attr("aria-describedby")).text().startsWith("억제 시간 동안"));
 		type("threshold", "7");
 		submit();
 		await take(GET).reply(200, rule(SINGLE));
