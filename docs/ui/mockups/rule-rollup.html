@@ -308,7 +308,7 @@ function sceneAlerts(s) {
 		<label>그룹<input type="text" id="f-gk" class="mono" value="${esc(s.gk)}" placeholder="src_ip=203.0.113.5" autocomplete="off" spellcheck="false" aria-describedby="f-gk-h f-gk-e" ${bad ? 'aria-invalid="true"' : ""} style="width:15rem"></label>
 		<label>만든 시각<select><option>전체</option></select></label><button type="submit" class="primary" id="f-go">조회</button>
 		<small id="f-gk-h" class="note" style="flex-basis:100%;margin:0">그룹은 필드=값으로 적습니다. 예: src_ip=203.0.113.5, username=alice</small>
-		<div id="f-gk-e" role="alert" style="flex-basis:100%">${bad ? `<p class="errbox" style="margin:0"><strong>그룹: 조회하지 않았습니다</strong>필드=값 하나로 적으세요. 값만 적거나 조건을 둘 이상 적을 수 없습니다.</p>` : ""}</div></form>
+		<div id="f-gk-e" role="alert" style="flex-basis:100%">${bad ? `<p class="errbox" style="margin:0"><strong>그룹: 조회하지 않았습니다</strong>필드=값 하나로 적으세요. 예: src_ip=203.0.113.5. 필드 이름은 소문자이고 값이 비면 안 되며, 묶을 수 있는 필드만 됩니다.</p>` : ""}</div></form>
 		<p class="bar" role="status">Alert ${list.length}건${gk && !bad ? ` · 그룹 ${esc(gk)}` : ""} · 2026-12-30 09:09:38 기준 (UTC+09:00)</p>
 		<div id="work" class="${cur ? "side" : ""}"><ul class="alist" aria-label="Alert, 만든 시각의 최신순">${rows || `<li><span class="sub">조건에 맞는 Alert가 없습니다.</span></li>`}</ul>${cur ? drawer(cur, s) : ""}</div>`;
 }
