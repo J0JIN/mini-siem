@@ -809,6 +809,7 @@ test.describe("옆 상세", () => {
 		const toggle = () => page.evaluate(() => document.querySelector('#search-columns input[value="src_ip"]').click());
 		await toggle();
 		expect(await columns(page)).toEqual(["timestamp", "severity", "message"]);
+		await expect(page.locator("#search-narrow-note")).toHaveText(/시각, 심각도, message 열만/, { useInnerText: true }); // 안내도 바로 따른다.
 		await toggle();
 		expect(await columns(page)).toEqual(["timestamp", "severity", "src_ip", "message"]);
 		await expect(time(page, 5)).toHaveAttribute("aria-current", "true");

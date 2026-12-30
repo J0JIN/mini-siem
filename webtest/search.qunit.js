@@ -778,8 +778,14 @@ QUnit.module("search.js", function (hooks) {
 			assert.deepEqual([$("#event-body .copy").eq(1).text(), $("#event-body [role=status]").text()], ["복사함", "message을 복사했습니다."]);
 			assert.equal(network.count(), 0);
 			assert.equal($("#search-q").val(), "source=sshd");
-			await wait(1600);
+			// 1.5초 안에 다시 누르면 그때부터 다시 1.5초다.
+			await wait(1000);
+			$("#event-body .copy").eq(1).trigger("click");
+			await wait(1000);
+			assert.equal($("#event-body .copy").eq(1).text(), "복사함", "앞의 타이머가 일찍 되돌리지 않는다");
+			await wait(600);
 			assert.equal($("#event-body .copy").eq(1).text(), "복사");
+			copied.length = 0;
 			fail = true;
 			$("#event-body .copy").first().trigger("click");
 			await wait(0);

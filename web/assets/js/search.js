@@ -202,6 +202,7 @@
 			savePrefs();
 			if (current) $("#search-table").replaceWith(table(current.data));
 			if (opened) mark(); // 새로 그린 줄에 연 줄의 표시를 다시 붙인다.
+			$("#search-narrow-note").empty().append(narrowNote());
 		});
 		for (const size of PAGE_SIZES) $("#search-size").append($("<option>").val(size).text(format.count(size) + "건"));
 		$("#search-size").val(prefs.size).on("change", function () {
@@ -907,7 +908,8 @@
 			navigator.clipboard.writeText(String(value)).then(function () { return "복사함"; }, function () { return "복사하지 못함"; }).then(function (done) {
 				$button.text(done);
 				$said.text(what + (done === "복사함" ? "을 복사했습니다." : "을 복사하지 못했습니다."));
-				setTimeout(function () { $button.text("복사"); }, 1500);
+				clearTimeout($button.data("back")); // 1.5초 안에 다시 누르면 앞의 것이 글을 일찍 되돌린다.
+				$button.data("back", setTimeout(function () { $button.text("복사"); }, 1500));
 			});
 		});
 	}
@@ -918,6 +920,13 @@
 		if (isNaN(lag)) return "";
 		const size = Math.abs(lag), text = size < 60 * 1000 ? Math.round(size / 100) / 10 + "초" : format.duration(size);
 		return lag < 0 ? "수집보다 " + text + " 늦은 시각" : "수집 " + text + " 뒤";
+	}
+
+	// 옆 상세를 연 동안 남는 열의 안내. 열 선택에서 끈 열은 남지 않는다. host는 1366px부터다(CSS).
+	function narrowNote() {
+		return ["상세를 연 동안에는 표에 시각, 심각도", ["src_ip", "host"].filter(function (name) { return prefs.columns.includes(name); })
+			.map(function (name) { return name === "host" ? $("<span>").addClass("from-1366").text(", host") : ", " + name; }),
+		", message 열만 보입니다. 분포와 다른 열은 닫으면 돌아옵니다."];
 	}
 
 	function eventDetail(text) {
@@ -961,11 +970,6 @@
 				const query = format.condition(name, event[name]);
 				return newSearch(query, { q: query, ...nearby }, "앞뒤 30분");
 			})];
-		// 옆 상세를 연 동안 남는 열. 열 선택에서 끈 열은 남지 않는다. host는 1366px부터다(CSS).
-		// ponytail: 상세를 연 채 열 선택을 바꾸면 이 글은 다음 이벤트를 열 때 맞춰진다.
-		const kept = ["src_ip", "host"].filter(function (name) { return prefs.columns.includes(name); })
-			.map(function (name) { return name === "host" ? $("<span>").addClass("from-1366").text(", host") : ", " + name; });
-
 		return [
 			$("<p>").addClass("event-head").append(
 				has("severity") ? valueButton(format.severity(event.severity), withCondition("severity", event.severity)) : null,
@@ -977,8 +981,7 @@
 			$said,
 			$("<p>").addClass("note").text("밑줄 친 값을 누르면 지금 검색에 조건으로 더합니다." +
 				(navigator.clipboard ? " 복사는 값만 클립보드에 넣고 검색을 바꾸지 않습니다." : "")),
-			$("<p>").attr("id", "search-narrow-note").addClass("note").append("상세를 연 동안에는 표에 시각, 심각도", kept,
-				", message 열만 보입니다. 분포와 다른 열은 닫으면 돌아옵니다."),
+			$("<p>").attr("id", "search-narrow-note").addClass("note").append(narrowNote()),
 			$("<p>").attr("id", "search-wide-note").addClass("note").text("상세를 연 동안에는 분포를 숨깁니다. 닫으면 돌아옵니다."),
 			$("<h3>").append("새 검색 ", $("<small>").text("지금 조건을 버리고 아래 조건으로 다시 찾습니다")),
 			$("<ul>").addClass("event-related").append(related),
