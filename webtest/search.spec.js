@@ -798,7 +798,7 @@ test.describe("옆 상세", () => {
 		// 1366px부터는 host도 남는다.
 		await page.setViewportSize({ width: 1366, height: 800 });
 		expect(await columns(page)).toEqual(["timestamp", "severity", "host", "src_ip", "message"]);
-		await expect(page.locator("#search-narrow-note")).toHaveText(/시각, 심각도, src_ip, host, message 열만/);
+		await expect(page.locator("#search-narrow-note")).toHaveText("상세를 연 동안에는 표에 시각, 심각도, src_ip, host, message 열만 보입니다. 분포와 다른 열은 닫으면 돌아옵니다.", { useInnerText: true });
 		expect(await fits(), "표가 가로로 넘치지 않는다").toBe(true);
 		expect((await rows(page).first().locator(".cell-message").boundingBox()).width).toBeGreaterThanOrEqual(160);
 		await expectNoSideScroll(page);
@@ -809,7 +809,10 @@ test.describe("옆 상세", () => {
 		const toggle = () => page.evaluate(() => document.querySelector('#search-columns input[value="src_ip"]').click());
 		await toggle();
 		expect(await columns(page)).toEqual(["timestamp", "severity", "message"]);
-		await expect(page.locator("#search-narrow-note")).toHaveText(/시각, 심각도, message 열만/, { useInnerText: true }); // 안내도 바로 따른다.
+		await expect(page.locator("#search-narrow-note")).toHaveText("상세를 연 동안에는 표에 시각, 심각도, message 열만 보입니다. 분포와 다른 열은 닫으면 돌아옵니다.", { useInnerText: true }); // 안내도 바로 따른다.
+		await page.setViewportSize({ width: 1366, height: 800 });
+		await expect(page.locator("#search-narrow-note")).toHaveText("상세를 연 동안에는 표에 시각, 심각도, host, message 열만 보입니다. 분포와 다른 열은 닫으면 돌아옵니다.", { useInnerText: true });
+		await page.setViewportSize({ width: 1280, height: 800 });
 		await toggle();
 		expect(await columns(page)).toEqual(["timestamp", "severity", "src_ip", "message"]);
 		await expect(time(page, 5)).toHaveAttribute("aria-current", "true");

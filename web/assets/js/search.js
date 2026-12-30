@@ -927,7 +927,8 @@
 
 	// 옆 상세를 연 동안 남는 열의 안내. 열 선택에서 끈 열은 남지 않는다. host는 1366px부터다(CSS).
 	function narrowNote() {
-		return ["상세를 연 동안에는 표에 시각, 심각도", ["src_ip", "host"].filter(function (name) { return prefs.columns.includes(name); })
+		// append는 한 겹의 배열만 푼다. 겹치면 안의 요소가 글자("[object Object]")가 된다.
+		return ["상세를 연 동안에는 표에 시각, 심각도", ...["src_ip", "host"].filter(function (name) { return prefs.columns.includes(name); })
 			.map(function (name) { return name === "host" ? $("<span>").addClass("from-1366").text(", host") : ", " + name; }),
 		", message 열만 보입니다. 분포와 다른 열은 닫으면 돌아옵니다."];
 	}

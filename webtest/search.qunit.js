@@ -767,6 +767,20 @@ QUnit.module("search.js", function (hooks) {
 				["event-key", "event-message", "event-related", "DL", "PRE"], "값, message, 새 검색, 나머지, 원본의 순서");
 			assert.equal($("#event-body > dl")[0].className, "event-key", "폭이 바뀔 때 자리를 지키는 기준이 맨 위의 값이다");
 
+			// 남는 열의 안내. host는 1366px부터 보이는 조각이다(CSS). 상세를 연 채 열을 켜고 꺼도 바로 따른다.
+			const note = function () { return [$("#search-narrow-note").text(), $("#search-narrow-note .from-1366").text()]; };
+			const NOTE = function (kept) { return "상세를 연 동안에는 표에 시각, 심각도" + kept + ", message 열만 보입니다. 분포와 다른 열은 닫으면 돌아옵니다."; };
+			const pick = function (name) { $("#search-columns input").filter(function () { return this.value === name; }).trigger("click"); };
+			assert.deepEqual(note(), [NOTE(", src_ip, host"), ", host"]);
+			pick("src_ip");
+			assert.deepEqual(note(), [NOTE(", host"), ", host"]);
+			pick("host");
+			assert.deepEqual(note(), [NOTE(""), ""]);
+			pick("src_ip");
+			assert.deepEqual(note(), [NOTE(", src_ip"), ""]);
+			pick("host");
+			assert.deepEqual(note(), [NOTE(", src_ip, host"), ", host"]);
+
 			// 복사는 여섯 값과 message에만 있고, 줄임표 없이 전체를 넣는다. 검색은 바꾸지 않는다.
 			assert.deepEqual($("#event-body .copy").map(function () { return this.getAttribute("aria-label"); }).get(),
 				["src_ip 값 복사", "username 값 복사", "host 값 복사", "dst_ip 값 복사", "action 값 복사", "category 값 복사", "message 복사"]);
