@@ -1406,9 +1406,12 @@ QUnit.module("rules.js", function (hooks) {
 		assert.true(text("#rule-unit-change").startsWith("단위를 바꿔 저장하면"));
 		submit();
 		await take(GET).reply(200, rule());
-		await take(PUT).reply(400, { code: "invalid_rule", message: "m", request_id: "r", details: { errors: [{ field: "single_alert", message: "서버의 까닭 " + HTML }] } });
+		await take(PUT).reply(400, { code: "invalid_rule", message: "m", request_id: "r",
+			details: { errors: [{ field: "cooldown_seconds", message: "c" }, { field: "single_alert", message: "서버의 까닭 " + HTML }] } });
 		assert.equal(text("#rule-single_alert-error"), "서버의 까닭 " + HTML);
 		assert.equal($("#rule-single_alert-error img").length, 0);
+		assert.true(text("#rule-form-error").includes("2곳을 고치세요: Alert의 단위, 재알림 억제 시간 (초)"), "화면의 순서로 적는다");
+		assert.equal(document.activeElement, $("[name=rule-unit]")[1], "focus는 화면에서 먼저인 단위다");
 		type("threshold", "9");
 		assert.equal($("#rule-unit").attr("aria-invalid"), "true", "상자로 보인 오류는 저장할 때까지 둔다");
 		// 켜려는데 그사이 다른 곳에서 단위를 바꿨다. 폼은 그대로이고, 이제 저장된 값과 같으므로 글은 사라진다.

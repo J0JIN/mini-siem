@@ -2498,6 +2498,11 @@ dialog::backdrop {
 	border-color: var(--accent);
 }
 
+/* 묶음이 틀렸다. 다른 입력란의 오류처럼 붉은 테두리다. 묶음에는 테두리가 없어 고른 선택지에 그린다. 글은 경고 줄이 말한다. */
+.units[aria-invalid] label:has(:checked) {
+	border-color: var(--error);
+}
+
 .units label:has(:disabled) {
 	color: var(--muted);
 }

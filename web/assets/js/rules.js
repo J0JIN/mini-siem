@@ -9,8 +9,9 @@
 
 	const NAMES = {
 		name: "이름", severity: "심각도", description: "설명", query: "검색식", group_by: "그룹 필드",
-		distinct_field: "서로 다른 값을 셀 필드", threshold: "임계치", window_seconds: "평가 구간 (초)", schedule_seconds: "실행 간격 (초)", cooldown_seconds: "재알림 억제 시간 (초)",
-		single_alert: "Alert의 단위",
+		distinct_field: "서로 다른 값을 셀 필드", threshold: "임계치", window_seconds: "평가 구간 (초)",
+		// 화면의 순서다. 틀린 곳이 여럿이면 이 순서의 첫 곳에 focus를 두고 이 순서로 적는다.
+		single_alert: "Alert의 단위", cooldown_seconds: "재알림 억제 시간 (초)", schedule_seconds: "실행 간격 (초)",
 	};
 	// 규칙의 필드는 모두 여기에 있어야 한다. PUT은 전체 교체라, 여기서 빠진 필드는 저장할 때도 켜고 끌 때도 보내지 않아 조용히 기본값이 된다.
 	// 다른 곳에서 고친 것과 저장하지 않은 수정도 이 목록으로 비교한다. enabled는 폼에 없다. 켜고 끄는 것은 따로 한다.
