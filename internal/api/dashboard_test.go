@@ -42,7 +42,7 @@ func TestDashboardRequests(t *testing.T) {
 		{"바깥쪽 분으로", "from=2026-12-23T00:00:59.999Z&to=2026-12-23T00:01:00.001Z", 200, used(testFrom, "2026-12-23T00:02:00Z")},
 		{"시간대", "from=2026-12-23T09:00:00%2B09:00&to=2026-12-23T09:00:01%2B09:00", 200, used(testFrom, "2026-12-23T00:01:00Z")},
 		{"최대 기간", "from=2026-11-24T00:00:30Z&to=2026-12-24T00:00:30Z", 200, used("2026-11-24T00:00:00Z", "2026-12-24T00:01:00Z")},
-		{"Alert 없음", dashboardQuery, 200, `"alerts":{"open":0,"severity":[],"recent":[],"error":null}}`},
+		{"Alert 없음", dashboardQuery, 200, `"alerts":{"open":0,"severity":[],"recent":[],"investigating_new_groups":0,"error":null}}`},
 		{"기간 초과", "from=2026-11-23T23:59:59.999Z&to=" + testTo, 400, `"code":"invalid_time_range"`},
 		{"빈 기간", "from=" + testFrom + "&to=" + testFrom, 400, `"code":"invalid_time_range"`},
 		{"역전", "from=" + testTo + "&to=" + testFrom, 400, `"details":{"max_days":30}`},

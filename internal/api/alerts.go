@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"minisiem/internal/detection"
 	"minisiem/internal/event"
 	"minisiem/internal/eventstore"
 	"minisiem/internal/metastore"
@@ -36,10 +37,13 @@ type AlertStore interface {
 	ListAlerts(ctx context.Context, f metastore.AlertFilter) ([]metastore.Alert, error)
 	GetAlert(ctx context.Context, id string) (metastore.Alert, error)
 	SetAlertStatus(ctx context.Context, by metastore.Actor, id, status string) (metastore.Alert, error)
+	SetGroupedAlertStatus(ctx context.Context, by metastore.Actor, id, status string, groupCount int32) (metastore.Alert, error)
 	SetAlertAssignee(ctx context.Context, by metastore.Actor, id, assignee string) (metastore.Alert, error)
 	AddAlertNote(ctx context.Context, by metastore.Actor, id, body string) (metastore.AlertNote, error)
 	ListAlertNotes(ctx context.Context, id string) ([]metastore.AlertNote, error)
+	ListAlertGroups(ctx context.Context, id string, limit int32) ([]metastore.AlertGroup, error)
 	CountOpenAlerts(ctx context.Context) ([]metastore.SeverityCount, error)
+	CountNewGroupAlerts(ctx context.Context) (int64, error)
 }
 
 type alerter struct {
@@ -64,6 +68,9 @@ type alertResponse struct {
 	Assignee         string    `json:"assignee"`
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
+
+	GroupCount          int32 `json:"group_count"` // 0이면 보통 Alert다.
+	ConfirmedGroupCount int32 `json:"confirmed_group_count"`
 }
 
 func newAlertResponse(a metastore.Alert) alertResponse {
@@ -71,13 +78,24 @@ func newAlertResponse(a metastore.Alert) alertResponse {
 		ID: a.ID, RuleID: a.RuleID, RuleName: a.RuleName, Severity: a.Severity, Status: a.Status, GroupKey: a.GroupKey,
 		Title: a.Title, Summary: a.Summary, FirstSeen: a.FirstSeen.UTC(), LastSeen: a.LastSeen.UTC(), EventCount: a.EventCount,
 		EvidenceEventIDs: append([]string{}, a.EvidenceEventIDs...), Assignee: a.Assignee, CreatedAt: a.CreatedAt.UTC(), UpdatedAt: a.UpdatedAt.UTC(),
+		GroupCount: a.GroupCount, ConfirmedGroupCount: a.ConfirmedGroupCount,
 	}
+}
+
+// newGroupsResponse는 groups의 시각을 UTC로 바꾼다. 없으면 빈 목록이다.
+func newGroupsResponse(groups []metastore.AlertGroup) []metastore.AlertGroup {
+	for i := range groups {
+		g := &groups[i]
+		g.FirstSeen, g.LastSeen, g.AddedAt = g.FirstSeen.UTC(), g.LastSeen.UTC(), g.AddedAt.UTC()
+	}
+	return append([]metastore.AlertGroup{}, groups...)
 }
 
 type alertDetailResponse struct {
 	alertResponse
-	Notes    []metastore.AlertNote `json:"notes"` // 오래된 것부터
-	Evidence evidence              `json:"evidence"`
+	Groups   []metastore.AlertGroup `json:"groups"` // 최근에 더해진 순. 보통 Alert면 비어 있다.
+	Notes    []metastore.AlertNote  `json:"notes"`  // 오래된 것부터
+	Evidence evidence               `json:"evidence"`
 }
 
 // evidence는 근거 이벤트를 읽은 결과다. 읽지 못했으면 Error만 있고 나머지는 null이다. 없는 것과 모르는 것을 구분하기 위해서다.
@@ -127,7 +145,11 @@ func (h *alerter) list(w http.ResponseWriter, r *http.Request) {
 	for i, a := range alerts {
 		items[i] = newAlertResponse(a)
 	}
-	respondFresh(w, http.StatusOK, map[string]any{"items": items, "next_cursor": next})
+	page := map[string]any{"items": items, "next_cursor": next}
+	if filter.GroupKey != "" {
+		page["group"] = filter.GroupKey
+	}
+	respondFresh(w, http.StatusOK, page)
 }
 
 // parseAlertFilter는 문제를 필드마다 하나씩 모은다. 잘못 적은 조건을 무시하면 전체 목록이 결과처럼 보이므로,
@@ -163,6 +185,10 @@ func parseAlertFilter(rawQuery string) (filter metastore.AlertFilter, cursor *st
 			if !event.ValidID(filter.RuleID) {
 				bad(name, "must be a UUID")
 			}
+		case "group":
+			if filter.GroupKey, err = detection.ParseGroupKey(value); err != nil {
+				bad(name, err.Error())
+			}
 		case "from", "to":
 			at, err := time.Parse(time.RFC3339, value)
 			if err != nil {
@@ -193,7 +219,7 @@ func parseAlertFilter(rawQuery string) (filter metastore.AlertFilter, cursor *st
 		}
 	}
 	if unknown {
-		bad("", "allowed parameters are status, severity, rule_id, from, to, page_size and cursor")
+		bad("", "allowed parameters are status, severity, rule_id, group, from, to, page_size and cursor")
 	}
 	if filter.From != nil && filter.To != nil && !filter.From.Before(*filter.To) {
 		bad("to", "must be after from")
@@ -221,10 +247,17 @@ func (h *alerter) detail(w http.ResponseWriter, r *http.Request) {
 		h.writeAlertError(w, r, err)
 		return
 	}
+	var groups []metastore.AlertGroup
+	if alert.GroupCount > 0 {
+		if groups, err = h.store.ListAlertGroups(storeCtx, id, alert.GroupCount); err != nil {
+			h.writeAlertError(w, r, err)
+			return
+		}
+	}
 	for i := range notes {
 		notes[i].CreatedAt = notes[i].CreatedAt.UTC()
 	}
-	resp := alertDetailResponse{alertResponse: newAlertResponse(alert), Notes: append([]metastore.AlertNote{}, notes...)}
+	resp := alertDetailResponse{alertResponse: newAlertResponse(alert), Groups: newGroupsResponse(groups), Notes: append([]metastore.AlertNote{}, notes...)}
 	_ = http.NewResponseController(w).SetWriteDeadline(start.Add(responseLimit))
 	if h.search.tryReserve() {
 		defer func() { <-h.search.responding }()
@@ -313,13 +346,14 @@ func (h *alerter) setStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Status string `json:"status"`
+		Status     string          `json:"status"`
+		GroupCount json.RawMessage `json:"group_count"` // 묶음 Alert에서만 받는다. null도 보낸 것으로 본다.
 	}
 	var wrongType *json.UnmarshalTypeError
 	err := decodeStrict(body, &req)
 	badStatus := errors.As(err, &wrongType) && wrongType.Field == "status"
 	if err != nil && !badStatus {
-		writeError(w, r, http.StatusBadRequest, "invalid_request", "요청은 status만 있는 JSON 객체여야 합니다.", nil)
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "요청은 status와 group_count만 있는 JSON 객체여야 합니다.", nil)
 		return
 	}
 	// status가 되풀이되면 타입 오류가 있어도 다른 값이 채워질 수 있다.
@@ -328,9 +362,37 @@ func (h *alerter) setStatus(w http.ResponseWriter, r *http.Request) {
 			"errors": event.ValidationError{{Field: "status", Message: "must be open, investigating or closed"}}})
 		return
 	}
+	badCount := func(errs event.ValidationError) {
+		writeError(w, r, http.StatusBadRequest, "invalid_group_count", "그룹 수가 올바르지 않습니다. Alert를 다시 읽으세요.", map[string]any{"errors": errs})
+	}
+	groupCount, err := int64(0), error(nil)
+	if req.GroupCount != nil {
+		if groupCount, err = strconv.ParseInt(string(req.GroupCount), 10, 32); err != nil || groupCount < 1 {
+			badCount(event.ValidationError{{Field: "group_count", Message: "must be a positive integer"}})
+			return
+		}
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), ruleStoreTimeout)
 	defer cancel()
-	alert, err := h.store.SetAlertStatus(ctx, currentUser(r), id, req.Status)
+	var alert metastore.Alert
+	if req.GroupCount == nil {
+		alert, err = h.store.SetAlertStatus(ctx, currentUser(r), id, req.Status)
+	} else {
+		alert, err = h.store.SetGroupedAlertStatus(ctx, currentUser(r), id, req.Status, int32(groupCount))
+	}
+	if invalid := (event.ValidationError)(nil); errors.As(err, &invalid) {
+		badCount(invalid)
+		return
+	}
+	if changed := (*metastore.GroupsChangedError)(nil); errors.As(err, &changed) {
+		writeError(w, r, http.StatusConflict, "groups_changed", "본 뒤에 그룹이 더해져 닫지 않았습니다. 더해진 그룹을 확인한 뒤 다시 닫으세요.",
+			map[string]any{"alert": newAlertResponse(changed.Alert), "groups": newGroupsResponse(changed.Groups)})
+		return
+	}
+	if errors.Is(err, metastore.ErrNotGrouped) {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "이 Alert의 요청은 status만 있는 JSON 객체여야 합니다.", nil)
+		return
+	}
 	if err != nil {
 		h.writeAlertError(w, r, err)
 		return
@@ -439,7 +501,7 @@ func alertCursorKey(f metastore.AlertFilter) [8]byte {
 		}
 		return strconv.FormatInt(at.UnixMicro(), 10)
 	}
-	sum := sha256.Sum256(fmt.Appendf(nil, "%s %d %s %s %s", f.Status, f.Severity, f.RuleID, micro(f.From), micro(f.To)))
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s %d %s %s %s%s", f.Status, f.Severity, f.RuleID, micro(f.From), micro(f.To), f.GroupKey))
 	return [8]byte(sum[:8])
 }
 
