@@ -91,7 +91,7 @@ func TestDistinctCountMigration(t *testing.T) {
 			}
 			const others = " WHERE name NOT LIKE '여러 IP%'"
 			before, rest := read(columns), read(columns+others)
-			if applied, err := Migrate(ctx, pool); err != nil || !slices.Equal(applied, []string{"0003_distinct_count.sql", "0004_saved_searches.sql", "0005_alert_notes.sql", "0006_accounts_and_tokens.sql", "0007_audit_log.sql"}) {
+			if applied, err := Migrate(ctx, pool); err != nil || !slices.Equal(applied, []string{"0003_distinct_count.sql", "0004_saved_searches.sql", "0005_alert_notes.sql", "0006_accounts_and_tokens.sql", "0007_audit_log.sql", "0008_single_alert.sql"}) {
 				t.Fatalf("applied %v, err %v", applied, err)
 			}
 			if got := read(columns + others); got != rest {
@@ -171,7 +171,7 @@ func TestAlertNotesMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if applied, err := Migrate(ctx, pool); err != nil || !slices.Equal(applied, []string{"0005_alert_notes.sql", "0006_accounts_and_tokens.sql", "0007_audit_log.sql"}) {
+	if applied, err := Migrate(ctx, pool); err != nil || !slices.Equal(applied, []string{"0005_alert_notes.sql", "0006_accounts_and_tokens.sql", "0007_audit_log.sql", "0008_single_alert.sql"}) {
 		t.Fatalf("applied %v, err %v", applied, err)
 	}
 	if _, err := pool.Exec(ctx, "UPDATE alerts SET assignee = '김하나' WHERE group_key = '1'"); err != nil {
@@ -184,6 +184,68 @@ func TestAlertNotesMigration(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE assignee = '김하나'), count(*) FILTER (WHERE assignee = '')
 		FROM alerts WHERE event_count = 2`).Scan(&kept, &empty); err != nil || kept != 1 || empty != 999 {
 		t.Errorf("이전 버전이 갱신한 뒤 담당자가 있는 것 %d, 없는 것 %d, err %v", kept, empty, err)
+	}
+}
+
+// 0008은 rules와 alerts를 다시 쓰지 않고, 이전 버전의 쓰기는 새 스키마에서도 된다. 이전 버전이 바꾼 묶음 Alert의 그룹 수도 남는다.
+func TestSingleAlertMigration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	pool := postgrestest.Open(t)
+	old := fstest.MapFS{}
+	names, err := files.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range names {
+		if f.Name() < "0008" {
+			data, err := files.ReadFile(f.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			old[f.Name()] = &fstest.MapFile{Data: data}
+		}
+	}
+	if _, err := migrate(ctx, pool, old); err != nil {
+		t.Fatal(err)
+	}
+	// 이전 버전의 문장은 새 열을 모른다.
+	write := func(episode int) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `INSERT INTO alerts (rule_id, rule_name, severity, group_key, episode, title, summary,
+				first_seen, last_seen, event_count, evidence_event_ids, created_at, updated_at)
+			SELECT '00000000-0000-4000-8000-000000000000', 'r', 1, 'src_ip=10.0.0.8', $1, 't', '', now(), now(), 1, '{}', now(), now()
+			ON CONFLICT (rule_id, group_key, episode) DO UPDATE SET event_count = alerts.event_count + 1`, episode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(1)
+	state := func() (s string) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, "SELECT concat_ws(' ', pg_relation_filenode('alerts'), pg_relation_filenode('rules'))").Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	before := state()
+	if applied, err := Migrate(ctx, pool); err != nil || !slices.Equal(applied, []string{"0008_single_alert.sql"}) {
+		t.Fatalf("applied %v, err %v", applied, err)
+	}
+	if got := state(); got != before {
+		t.Errorf("표를 다시 썼다: %s, %s", before, got)
+	}
+	write(1)
+	write(2)
+	if _, err := pool.Exec(ctx, "UPDATE alerts SET group_count = 3, confirmed_group_count = 2 WHERE episode = 2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE alerts SET status = 'closed' WHERE status = ANY('{open,investigating}')"); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if err := pool.QueryRow(ctx, `SELECT string_agg(concat_ws('/', status, event_count, group_count, confirmed_group_count), ' ' ORDER BY episode)
+		|| ' ' || (SELECT bool_or(single_alert) FROM rules) FROM alerts`).Scan(&got); err != nil || got != "closed/2/0/0 closed/1/3/2 false" {
+		t.Errorf("%q, %v", got, err)
 	}
 }
 
@@ -213,7 +275,7 @@ func TestMigrateConcurrently(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if got := slices.Concat(applied[:]...); !slices.Equal(got, []string{"0001_detection.sql", "0002_default_rules.sql", "0003_distinct_count.sql", "0004_saved_searches.sql", "0005_alert_notes.sql", "0006_accounts_and_tokens.sql", "0007_audit_log.sql"}) {
+	if got := slices.Concat(applied[:]...); !slices.Equal(got, []string{"0001_detection.sql", "0002_default_rules.sql", "0003_distinct_count.sql", "0004_saved_searches.sql", "0005_alert_notes.sql", "0006_accounts_and_tokens.sql", "0007_audit_log.sql", "0008_single_alert.sql"}) {
 		t.Errorf("applied = %v, want each file once", got)
 	}
 }
