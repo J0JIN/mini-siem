@@ -247,9 +247,12 @@ test("상태 문구가 길어 머리글이 여러 줄이 돼도 고정된 머리
 	let moved = 0;
 	for (; moved < 400; moved++) {
 		await page.keyboard.press("Shift+Tab");
-		const top = await page.evaluate(() => document.activeElement.closest("#app-root") && document.activeElement.getBoundingClientRect().top);
+		const [top, what] = await page.evaluate(() => {
+			const el = document.activeElement;
+			return [el.closest("#app-root") && el.getBoundingClientRect().top, `${el.tagName}#${el.id}.${el.className} "${el.textContent.slice(0, 20)}" scrollY=${scrollY}`];
+		});
 		if (top === null) break;
-		expect(top, "고정된 머리글이 focus를 가리지 않는다").toBeGreaterThanOrEqual(await header());
+		expect(top, "고정된 머리글이 focus를 가리지 않는다: " + what).toBeGreaterThanOrEqual(await header());
 	}
 	expect(moved).toBeGreaterThan(100);
 });
