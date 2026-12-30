@@ -308,6 +308,40 @@ func TestSingleAlertClock(t *testing.T) {
 	expect(t, "억제", [][]string{groupsOf(t, ctx, s, all[0]), groupsOf(t, ctx, s, all[1])[:1]}, [][]string{{"a:3@4200.000001"}, {"x:3@3600.000002"}})
 }
 
+// Alert를 만든 문장과 그룹을 넣는 문장 사이에 시계가 뒤로 가도, 그룹의 억제가 Alert보다 먼저 끝나지 않는다.
+func TestSingleAlertClockWithinRun(t *testing.T) {
+	s, ctx := openStore(t)
+	rule := singleRule(t, ctx, s)
+	must[pgconn.CommandTag](t)(s.pool.Exec(ctx, "CREATE SEQUENCE ticks"))
+	back := s.at(0)
+	back.clock = "(" + back.clock + " - nextval('ticks') * interval '1 second')" // 읽을 때마다 1초씩 뒤로 간다.
+	if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		return back.recordGroups(ctx, tx, rule, []Detection{hit("a", 1)})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a := alerts(t, ctx, s)[0]
+	if g := must[[]AlertGroup](t)(s.ListAlertGroups(ctx, a.ID, 1))[0]; g.AddedAt.Before(a.CreatedAt) {
+		t.Errorf("Alert는 %v, 그룹은 %v", a.CreatedAt, g.AddedAt)
+	}
+}
+
+// 켜고 끈 것이 감사 로그에 앞뒤의 값으로 남는다.
+func TestSingleAlertAudit(t *testing.T) {
+	s, ctx := openStore(t)
+	rule := singleRule(t, ctx, s)
+	must[Rule](t)(s.UpdateRule(ctx, "kim", rule.ID, spec("r")))
+	must[Rule](t)(s.UpdateRule(ctx, "lee", rule.ID, singleSpec()))
+	got := entries(t, ctx, s)
+	if len(got) != 3 || !strings.Contains(got[0], `"single_alert": true`) {
+		t.Fatalf("%v", got)
+	}
+	expect(t, "켜고 끔", got[1:], []string{
+		"kim rule.update " + rule.ID + ` {"name": "r", "changes": {"single_alert": [true, false]}}`,
+		"lee rule.update " + rule.ID + ` {"name": "r", "changes": {"single_alert": [false, true]}}`,
+	})
+}
+
 func TestGroupedAlertStatus(t *testing.T) {
 	s, ctx := openStore(t)
 	rule := singleRule(t, ctx, s)

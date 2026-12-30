@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -41,6 +43,18 @@ type conflict struct {
 	}
 }
 
+// racingStore는 Alert를 읽은 바로 뒤에 after를 부른다.
+type racingStore struct {
+	*metastore.Store
+	after func()
+}
+
+func (s racingStore) GetAlert(ctx context.Context, id string) (metastore.Alert, error) {
+	alert, err := s.Store.GetAlert(ctx, id)
+	s.after()
+	return alert, err
+}
+
 // 규칙을 켜고, 실행하고, 그룹을 더 넣고, 닫는 데까지 API로만 한다.
 func TestSingleAlertAPI(t *testing.T) {
 	env := openRulesAPI(t)
@@ -68,8 +82,14 @@ func TestSingleAlertAPI(t *testing.T) {
 		t.Errorf("상세 = %s", body)
 	}
 
-	env.ingest(t, fields{"src_ip": "10.0.0.3"})
-	call[any](t, env, "POST", "/"+id+"/run", "", 200)
+	// 상세가 Alert를 읽은 뒤 그룹이 더해져도 그 Alert의 수만큼만 보인다. 아니면 보지 못한 그룹까지 센 것처럼 보인다.
+	racing := newHandler(slog.New(slog.DiscardHandler), nil, nil, env.events, env.events, racingStore{env.rules, func() {
+		env.ingest(t, fields{"src_ip": "10.0.0.3"})
+		call[any](t, env, "POST", "/"+id+"/run", "", 200)
+	}})
+	if got := expectDoc[alertDetailResponse](t, racing, "GET", path, "", 200); got.GroupCount != 2 || !reflect.DeepEqual(got.Groups, detail.Groups) {
+		t.Errorf("읽는 사이 더해졌을 때 = %d개, %+v", got.GroupCount, got.Groups)
+	}
 	got := expectDoc[conflict](t, env, "PATCH", path+"/status", `{"status":"closed","group_count":2}`, 409)
 	now := expectDoc[alertDetailResponse](t, env, "GET", path, "", 200)
 	if got.Code != "groups_changed" || got.Details.Alert.GroupCount != 3 || !reflect.DeepEqual(got.Details.Alert, now.alertResponse) ||
@@ -207,7 +227,8 @@ func TestAlertGroupFilter(t *testing.T) {
 	}
 	for _, group := range []string{"", "203.0.113.5", "src_ip", "src_ip=1.1.1.1 username=a", "src_ip=1.1.1.1 OR src_ip=1.1.1.2", "NOT src_ip=1.1.1.1", "src_ip!=1.1.1.1",
 		"severity>=3", "src_ip=secret-value", "nofield=secret-value", "message=secret-value", "id=" + testID, "tags=secret-value", `username="secret-value`,
-		"username=secret-value | stats count", "username sha256:abc", "attributes=secret-value"} {
+		"username=secret-value | stats count", "username sha256:abc", "attributes=secret-value",
+		`src_ip=""`, `dst_ip=""`, `username=""`, `attributes.k=""`} {
 		got := expectDoc[errorBody](t, env, "GET", "?group="+url.QueryEscape(group), "", 400)
 		if text := fmt.Sprint(got); got.Code != "invalid_filter" || !strings.Contains(text, "field:group ") || strings.Contains(text, "secret-value") {
 			t.Errorf("%q = %s", group, text)

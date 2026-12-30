@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -188,6 +189,9 @@ func ParseGroupKey(condition string) (string, error) {
 	}
 	if err != nil || len(filter) != 1 || filter[0].Op != search.OpEqual {
 		return "", errOne
+	}
+	if value := filter[0].Value; value == "" || value == (netip.Addr{}) {
+		return "", errors.New("the value must not be empty, because events without a value are not grouped")
 	}
 	name := filter[0].Field.Name
 	if path := filter[0].Field.Path; path != "" {

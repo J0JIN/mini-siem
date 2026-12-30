@@ -737,7 +737,7 @@ curl -b .minisiem-cookie -X POST http://127.0.0.1:8080/api/v1/rules/<id>/preview
 - `group_by`의 값이 없는 이벤트는 세지 않는다. 건수(`distinct_field`가 있으면 서로 다른 값의 수)가 많은 그룹부터 1,000개까지 다루고, 더 있으면 `truncated`가 `true`다.
 - `distinct_field`의 서로 다른 값은 [`stats dc()`](docs/SEARCH_SYNTAX.md#명령)와 똑같이 정확하게 센다. 값이 없는 이벤트는 이 수에만 들어가지 않고 `event_count`와 근거에는 들어간다. 결과의 `distinct_count`에 그 수가 있다.
 - `PUT`은 전체 교체이므로 `distinct_field`를 빼면 이벤트 수를 세는 규칙이 된다. 이 필드가 생기기 전의 화면을 열어 둔 탭도 빼고 보내므로, 업그레이드한 뒤 새로 고친다.
-- 같은 까닭으로 `PUT`에서 `single_alert`를 빼면 꺼진다. 지금 화면은 이 필드를 모르므로, API로 켠 규칙을 화면에서 저장하거나 켜고 끄면 `false`가 된다. 그룹을 모은 Alert의 상태도 아직 화면에서 바꿀 수 없다. 화면이 지원할 때까지 켜지 않는 편이 낫다.
+- 같은 까닭으로 `PUT`에서 `single_alert`를 빼면 꺼진다. 지금 화면은 이 필드를 모르므로, API로 켠 규칙을 화면에서 저장하거나 켜고 끄면 `false`가 된다. 그룹을 모은 Alert의 상태도 아직 화면에서 바꿀 수 없고, 화면의 "관련 이벤트 검색"은 `group_key`가 필드 이름이라 틀린 조건으로 열린다. 화면이 지원할 때까지 켜지 않는 편이 낫다.
 - `group_key`는 그룹의 이벤트를 다시 찾는 검색 조건이다(`src_ip=10.0.0.8`, `username="kim"`). NUL이 있거나 아주 긴 값은 `username sha256:...`처럼 전체 값의 해시로 바꾸며, 이 형식은 검색할 수 없다.
 - `evidence_event_ids`는 최근 이벤트의 `id` 최대 100개다. 두 번 저장된 이벤트는 `event_count`에는 두 번, 여기에는 한 번 들어간다.
 - `last_run`은 마지막으로 끝난 실행의 `started_at`, `finished_at`, `success`, `error_code`다. 없으면 `null`이다.
@@ -854,7 +854,7 @@ curl -b .minisiem-cookie -H 'Content-Type: application/json' -d '{"body":"정기
 | `status` | `open`, `investigating`, `closed` |
 | `severity` | 1~5. 같은 값만 찾는다 |
 | `rule_id` | 규칙의 UUID. 지워진 규칙도 된다 |
-| `group` | 그룹. `src_ip=203.0.113.5`, `username=alice`, `host="ws 13"`처럼 검색식의 조건 하나를 쓴다. 보통 Alert와 그 그룹이 든 [그룹을 모은 Alert](#규칙당-alert-하나)를 함께 찾는다. 해시로 저장된 값도 원래 값으로 찾는다. 저장된 모양으로 바꾼 값이 응답의 `group`에 있다 |
+| `group` | 그룹. `src_ip=203.0.113.5`, `username=alice`, `host="ws 13"`처럼 검색식의 조건 하나를 쓴다. 값이 비면 안 되고, 조건 전체가 4,096바이트까지라 그보다 긴 값의 그룹은 찾지 못한다. 보통 Alert와 그 그룹이 든 [그룹을 모은 Alert](#규칙당-alert-하나)를 함께 찾는다. 해시로 저장된 값도 원래 값으로 찾는다. 저장된 모양으로 바꾼 값이 응답의 `group`에 있다 |
 | `from`, `to` | Alert를 만든 시각(`created_at`). RFC 3339. `from`은 포함하고 `to`는 포함하지 않으며, 마이크로초 아래는 버린다 |
 | `page_size` | 1~200, 기본 100 |
 | `cursor` | 앞 응답의 `next_cursor`. 나머지 조건은 처음 요청과 같아야 한다. `page_size`는 바꿔도 된다 |
