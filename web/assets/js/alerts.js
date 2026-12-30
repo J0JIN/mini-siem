@@ -44,7 +44,7 @@
 				</select>
 			</label>
 			<label class="filter-rule">규칙 <select id="alerts-rule"><option value="">전체</option></select></label>
-			<label class="filter-group">그룹 <input id="alerts-group" type="text" class="mono" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="src_ip=203.0.113.5" aria-describedby="alerts-group-hint"></label>
+			<label class="filter-group">그룹 <input id="alerts-group" type="text" class="mono" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="src_ip=203.0.113.5" title="필드=값으로 적습니다. 예: src_ip=203.0.113.5, username=alice" aria-describedby="alerts-group-hint"></label>
 			<label>만든 시각
 				<select id="alerts-range">
 					<option value="">전체</option>
@@ -59,7 +59,9 @@
 			<label class="alerts-custom">끝 <input id="alerts-to" type="datetime-local" step="1"></label>
 			<button type="submit" class="primary">조회</button>
 		</form>
-		<p id="alerts-group-hint" class="note">그룹은 필드=값으로 적습니다. 예: src_ip=203.0.113.5, username=alice</p>
+		<!-- 줄을 차지하지 않는다. 조건 아래가 한 줄 늘면 옆 상세가 그만큼 내려가 낮은 창(1280×600)에서 메모 입력란이 화면 밖으로 나간다.
+		     열릴 때만 접으면 누른 줄이 움직인다. 보기 글이 모양을 보이고, 이 글은 낭독기와 입력란의 title에 둔다. -->
+		<p id="alerts-group-hint" class="visually-hidden">그룹은 필드=값으로 적습니다. 예: src_ip=203.0.113.5, username=alice</p>
 		<div id="alerts-group-error" role="alert"></div>
 		<p id="alerts-rule-note" class="note" hidden>규칙 목록을 읽지 못했습니다. 조회를 누르면 다시 읽습니다.</p>
 		<div id="alerts-error" role="alert"></div>

@@ -2039,16 +2039,6 @@ dialog::backdrop {
 	width: 15rem;
 }
 
-#alerts-group-hint {
-	margin: 0.25rem 0 0;
-}
-
-/* 옆 상세는 조건 아래에서 시작한다. 낮은 창에서 한 줄이 더 있으면 상세의 아래(메모)가 화면 밖으로 밀린다. 열려 있는 동안에는 안내를 접는다.
-   입력란의 보기 글과 aria-describedby는 남는다. */
-#app-root:has(> #alert-drawer[open]:not(:modal)) > #alerts-group-hint {
-	display: none;
-}
-
 .field-error {
 	margin: 0.25rem 0 0;
 	padding-left: 0.5rem;
