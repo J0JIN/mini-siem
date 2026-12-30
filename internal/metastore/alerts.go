@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,7 +45,7 @@ type Detection struct {
 	FirstSeen        time.Time
 	LastSeen         time.Time
 	EventCount       int64
-	DistinctCount    int64    // 서로 다른 값을 세는 규칙에서만 있다. Alert에는 Summary로만 남는다.
+	DistinctCount    int64    // 서로 다른 값을 세는 규칙에서만 있다. 보통 Alert에는 Summary로만 남는다.
 	EvidenceEventIDs []string // 최근 이벤트의 UUID
 }
 
@@ -120,16 +121,21 @@ type Alert struct {
 	Assignee         string // 비어 있으면 담당자가 없다. 사용자가 적은 이름이고 본인인지는 확인하지 않는다.
 	CreatedAt        time.Time
 	UpdatedAt        time.Time // 평가, 상태, 담당자가 바꾼 시각. 메모는 바꾸지 않는다.
+	// GroupCount는 묶음 Alert에 든 그룹의 수이고 보통 Alert에서는 0이다. 묶음 Alert의 GroupKey는 규칙의 GroupBy이고,
+	// EventCount는 그룹마다 마지막으로 센 수의 합이다.
+	GroupCount          int32
+	ConfirmedGroupCount int32 // 상태를 바꾼 사람이 본 그룹의 수. 줄지 않는다. 그 뒤에 더해진 것이 새 그룹이다.
 }
 
 const alertColumns = `id, rule_id, rule_name, severity, status, group_key, title, summary,
-	first_seen, last_seen, event_count, evidence_event_ids, assignee, created_at, updated_at`
+	first_seen, last_seen, event_count, evidence_event_ids, assignee, created_at, updated_at, group_count, confirmed_group_count`
 
 // AlertFilter에서 값이 없는 조건은 적용하지 않는다.
 type AlertFilter struct {
 	Status   string
 	Severity int16
 	RuleID   string
+	GroupKey string       // 저장된 그룹의 값. 보통 Alert의 것과 묶음 Alert에 든 것을 함께 찾는다.
 	From, To *time.Time   // 만든 시각의 범위. From은 포함하고 To는 포함하지 않는다.
 	Before   *AlertCursor // 이 Alert보다 오래된 것만 읽는다.
 	Limit    int          // 1~1,000
@@ -163,8 +169,9 @@ func (s *Store) ListAlerts(ctx context.Context, f AlertFilter) ([]Alert, error) 
 		WHERE ($1::text = '' OR status = $1) AND ($2::smallint = 0 OR severity = $2) AND ($3::uuid IS NULL OR rule_id = $3)
 			AND ($4::timestamptz IS NULL OR (created_at, id) < ($4, $5::uuid))
 			AND created_at >= coalesce($7::timestamptz, '-infinity') AND created_at < coalesce($8::timestamptz, 'infinity')
+			AND ($9::text = '' OR group_key = $9 OR id IN (SELECT alert_id FROM alert_groups WHERE group_key = $9))
 		ORDER BY created_at DESC, id DESC LIMIT $6`,
-		f.Status, f.Severity, parseID(f.RuleID), beforeTime, beforeID, f.Limit, f.From, f.To)
+		f.Status, f.Severity, parseID(f.RuleID), beforeTime, beforeID, f.Limit, f.From, f.To, f.GroupKey)
 	alerts, err := pgx.CollectRows(rows, pgx.RowToStructByName[Alert])
 	if err != nil {
 		return nil, fmt.Errorf("list alerts: %w", safeError(ctx, err))
@@ -201,33 +208,74 @@ func (s *Store) GetAlert(ctx context.Context, id string) (Alert, error) {
 	return alert, nil
 }
 
-// SetAlertStatus는 Alert의 상태를 바꾼다. Alert가 없으면 ErrNotFound, 허용하지 않는 전이면 ErrTransition을 반환한다.
+// SetAlertStatus는 보통 Alert의 상태를 바꾼다. Alert가 없으면 ErrNotFound, 허용하지 않는 전이면 ErrTransition을 반환한다.
+// 묶음 Alert면 본 그룹의 수를 알 수 없으므로 event.ValidationError를 반환한다.
 func (s *Store) SetAlertStatus(ctx context.Context, by Actor, id, status string) (Alert, error) {
+	return s.setAlertStatus(ctx, by, id, status, nil)
+}
+
+// SetGroupedAlertStatus는 묶음 Alert의 상태를 바꾸고 화면에서 본 그룹의 수를 확인한 것으로 남긴다. 이미 investigating이어도
+// investigating을 받아 확인한 수만 고친다. 닫으려는데 본 뒤에 그룹이 더해졌으면 *GroupsChangedError를, 보통 Alert면 ErrNotGrouped를,
+// 지금보다 큰 수면 event.ValidationError를 반환한다. 나머지는 SetAlertStatus와 같다.
+func (s *Store) SetGroupedAlertStatus(ctx context.Context, by Actor, id, status string, groupCount int32) (Alert, error) {
+	return s.setAlertStatus(ctx, by, id, status, &groupCount)
+}
+
+func (s *Store) setAlertStatus(ctx context.Context, by Actor, id, status string, seen *int32) (Alert, error) {
 	previous, known := previousStatuses[status]
 	var v validator
 	v.check(known, "status", "is not a valid status")
 	if err := v.err(); err != nil {
 		return Alert{}, err
 	}
-	// 현재 상태를 UPDATE의 조건으로 확인해야 동시에 바꿔도 한쪽만 성공한다.
 	var alert Alert
+	var refused error // 입력값이 없는 오류라 safeError를 거치지 않는다.
 	err := s.change(ctx, "set alert status", func(tx pgx.Tx) error {
-		rows, _ := tx.Query(ctx, "UPDATE alerts SET status = $2, updated_at = "+s.clock+`
-			WHERE id = $1 AND status = ANY($3) RETURNING `+alertColumns+", old.status AS before", parseID(id), status, previous)
-		changed, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[changedAlert])
+		// 먼저 잠가야 동시에 바꿔도 한쪽만 성공하고, 견준 그룹 수가 바꿀 때까지 그대로다. 그룹을 더하는 기록도 이 행을 먼저 잠근다.
+		rows, _ := tx.Query(ctx, "SELECT "+alertColumns+" FROM alerts WHERE id = $1 FOR NO KEY UPDATE", parseID(id))
+		before, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Alert])
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrTransition
+			return ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
-		alert = changed.Alert
-		return s.auditAlert(ctx, tx, by, actionAlertStatus, alert, "status", [2]string{changed.Before, status})
-	})
-	if errors.Is(err, ErrTransition) {
-		if _, err := s.GetAlert(ctx, id); err != nil {
-			return Alert{}, err
+		grouped := before.GroupCount > 0
+		if !grouped && seen != nil {
+			return ErrNotGrouped
 		}
+		confirming := grouped && status == StatusInvestigating && before.Status == status
+		if !confirming && !slices.Contains(previous, before.Status) {
+			return ErrTransition
+		}
+		if grouped {
+			v.check(seen != nil, "group_count", "is required for this alert")
+			v.check(seen == nil || *seen >= 1 && *seen <= before.GroupCount, "group_count", "must be between 1 and the current group_count")
+			if refused = v.err(); refused != nil {
+				return refused
+			}
+			if status == StatusClosed && *seen != before.GroupCount {
+				groups, err := readGroups(ctx, tx, id, *seen, before.GroupCount-*seen)
+				if err != nil {
+					return err
+				}
+				refused = &GroupsChangedError{before, groups}
+				return refused
+			}
+		}
+		// 오래된 화면이 작은 수를 보내도 앞의 확인은 남는다. 보통 Alert의 수는 0 그대로다.
+		rows, _ = tx.Query(ctx, "UPDATE alerts SET status = $2, confirmed_group_count = greatest(confirmed_group_count, $3), updated_at = "+s.clock+`
+			WHERE id = $1 RETURNING `+alertColumns, parseID(id), status, seen)
+		if alert, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Alert]); err != nil {
+			return err
+		}
+		if confirming && alert.ConfirmedGroupCount == before.ConfirmedGroupCount {
+			return nil
+		}
+		return s.auditAlert(ctx, tx, by, actionAlertStatus, alert, "status", [2]string{before.Status, status})
+	})
+	if refused != nil {
+		return Alert{}, refused
 	}
 	if err != nil {
 		return Alert{}, err
@@ -241,10 +289,13 @@ type changedAlert struct {
 	Before string
 }
 
-// auditAlert은 어느 규칙의 어떤 그룹이었는지 함께 적는다. 규칙이 지워진 뒤에도 기록만으로 알 수 있어야 한다.
+// auditAlert은 어느 규칙의 어떤 그룹이었는지, 묶음 Alert의 상태나 담당자면 그때의 그룹 수도 함께 적는다. 규칙이 지워진 뒤에도 기록만으로 알 수 있어야 한다.
 func (s *Store) auditAlert(ctx context.Context, tx pgx.Tx, by Actor, action string, alert Alert, key string, value any) error {
-	return s.audit(ctx, tx, by, action, alert.ID, map[string]any{
-		"rule_id": alert.RuleID, "rule_name": alert.RuleName, "group_key": alert.GroupKey, key: value})
+	detail := map[string]any{"rule_id": alert.RuleID, "rule_name": alert.RuleName, "group_key": alert.GroupKey, key: value}
+	if alert.GroupCount > 0 {
+		detail["group_count"] = alert.GroupCount
+	}
+	return s.audit(ctx, tx, by, action, alert.ID, detail)
 }
 
 // SetAlertAssignee는 상태와 관계없이 담당자만 바꾼다. 빈 문자열이면 담당자를 비운다. 동시에 바꾸면 나중 것이 남는다.

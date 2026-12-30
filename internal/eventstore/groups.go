@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	// 그룹 1,000개에 값을 그대로 담으면 결과가 maxResultBytes를 넘을 수 있다. 정규화 필드의 값은 모두 이 길이 안에 든다.
-	maxGroupValueBytes = 1024
+	// MaxGroupValueBytes를 넘는 값은 해시로 구분한다. 그룹 1,000개에 값을 그대로 담으면 결과가 maxResultBytes를 넘을 수 있다. 정규화 필드의 값은 모두 이 길이 안에 든다.
+	MaxGroupValueBytes = 1024
 	maxGroupEventIDs   = 100
 )
 
@@ -53,7 +53,7 @@ func (s *Store) matchGroups(ctx context.Context, filter []search.Condition, by, 
 			arrayMap(e -> toString(e.2), groupArraySorted(%[3]d)((-toUnixTimestamp64Milli(timestamp), id)))
 		FROM events WHERE %[4]s
 		GROUP BY value, digest HAVING matched >= {threshold:UInt64}
-		ORDER BY matched DESC, events DESC, value, digest LIMIT {rows:UInt64}`, column, maxGroupValueBytes, maxGroupEventIDs, where.SQL, count),
+		ORDER BY matched DESC, events DESC, value, digest LIMIT {rows:UInt64}`, column, MaxGroupValueBytes, maxGroupEventIDs, where.SQL, count),
 		append(named(where.Params), clickhouse.Named("threshold", fmt.Sprint(threshold)), clickhouse.Named("rows", fmt.Sprint(limit)))...)
 	if err != nil {
 		return nil, err

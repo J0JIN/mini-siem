@@ -51,6 +51,7 @@ type ruleRequest struct {
 	Severity        int16  `json:"severity"`
 	CooldownSeconds int32  `json:"cooldown_seconds"`
 	ScheduleSeconds int32  `json:"schedule_seconds"`
+	SingleAlert     bool   `json:"single_alert"`
 }
 
 type ruleResponse struct {
@@ -66,6 +67,7 @@ type ruleResponse struct {
 	Severity        int16        `json:"severity"`
 	CooldownSeconds int32        `json:"cooldown_seconds"`
 	ScheduleSeconds int32        `json:"schedule_seconds"`
+	SingleAlert     bool         `json:"single_alert"`
 	CreatedAt       time.Time    `json:"created_at"`
 	UpdatedAt       time.Time    `json:"updated_at"`
 	LastRun         *runResponse `json:"last_run"` // 끝난 실행이 없으면 null
@@ -82,7 +84,7 @@ func newRuleResponse(rule metastore.Rule) ruleResponse {
 	resp := ruleResponse{
 		ID: rule.ID, Name: rule.Name, Description: rule.Description, Enabled: rule.Enabled, Query: rule.Query,
 		WindowSeconds: rule.WindowSeconds, Threshold: rule.Threshold, GroupBy: rule.GroupBy, DistinctField: rule.DistinctField, Severity: rule.Severity,
-		CooldownSeconds: rule.CooldownSeconds, ScheduleSeconds: rule.ScheduleSeconds,
+		CooldownSeconds: rule.CooldownSeconds, ScheduleSeconds: rule.ScheduleSeconds, SingleAlert: rule.SingleAlert,
 		CreatedAt: rule.CreatedAt.UTC(), UpdatedAt: rule.UpdatedAt.UTC(),
 	}
 	if run := rule.LastRun; run != nil {
@@ -184,7 +186,7 @@ func (h *ruler) save(w http.ResponseWriter, r *http.Request, status int, write f
 	spec := metastore.RuleSpec{
 		Name: req.Name, Description: req.Description, Query: req.Query,
 		WindowSeconds: req.WindowSeconds, Threshold: req.Threshold, GroupBy: req.GroupBy, DistinctField: req.DistinctField, Severity: req.Severity,
-		CooldownSeconds: req.CooldownSeconds, ScheduleSeconds: req.ScheduleSeconds,
+		CooldownSeconds: req.CooldownSeconds, ScheduleSeconds: req.ScheduleSeconds, SingleAlert: req.SingleAlert,
 	}
 	problems := detection.Validate(spec)
 	if req.Enabled == nil {

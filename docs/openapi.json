@@ -1122,6 +1122,13 @@
             "example": "0197f0a0-0000-7000-8000-00000000000a"
           },
           {
+            "name": "group",
+            "in": "query",
+            "description": "그룹. 검색식의 조건 하나(`필드=값`)이고 `stats count by`에 쓸 수 있는 필드만 된다. 그 그룹의 Alert와, 그 그룹이 든 `single_alert` 규칙의 Alert를 함께 찾는다.",
+            "schema": {"type": "string"},
+            "example": "src_ip=203.0.113.5"
+          },
+          {
             "name": "from",
             "in": "query",
             "description": "만든 시각의 시작. 포함한다.",
@@ -1154,7 +1161,8 @@
                   "required": ["items", "next_cursor"],
                   "properties": {
                     "items": {"type": "array", "items": {"$ref": "#/components/schemas/Alert"}},
-                    "next_cursor": {"type": ["string", "null"]}
+                    "next_cursor": {"type": ["string", "null"]},
+                    "group": {"type": "string", "description": "`group` 조건을 저장된 `group_key`의 모양으로 바꾼 값. 조건이 없으면 없다."}
                   }
                 }
               }
@@ -1256,12 +1264,24 @@
         "operationId": "setAlertStatus",
         "tags": ["Alert"],
         "summary": "상태 변경",
-        "description": "`open`은 `investigating`과 `closed`로, `investigating`은 `closed`로, `closed`는 `investigating`으로 바꿀 수 있다.",
+        "description": "`open`은 `investigating`과 `closed`로, `investigating`은 `closed`로, `closed`는 `investigating`으로 바꿀 수 있다. `group_count`가 1 이상인 Alert는 화면에서 본 `group_count`를 함께 보내야 하고, 서버는 그 수를 `confirmed_group_count`로 남긴다. 이 Alert는 `investigating`에서 `investigating`으로도 바꿀 수 있으며 확인한 수만 바뀐다.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
-              "schema": {"type": "object", "required": ["status"], "properties": {"status": {"$ref": "#/components/schemas/AlertStatus"}}},
+              "schema": {
+                "type": "object",
+                "required": ["status"],
+                "properties": {
+                  "status": {"$ref": "#/components/schemas/AlertStatus"},
+                  "group_count": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "화면에서 본 그룹의 수. `group_count`가 1 이상인 Alert에서는 필수이고 지금의 수보다 클 수 없다. 0인 Alert에는 보낼 수 없다."
+                  }
+                }
+              },
               "examples": {"investigate": {"value": {"status": "investigating"}}}
             }
           }
@@ -1277,7 +1297,7 @@
                     {"$ref": "#/components/schemas/Error"},
                     {
                       "properties": {
-                        "code": {"enum": ["incomplete_body", "invalid_id", "invalid_request", "invalid_status"]},
+                        "code": {"enum": ["incomplete_body", "invalid_group_count", "invalid_id", "invalid_request", "invalid_status"]},
                         "details": {
                           "type": "object",
                           "properties": {"errors": {"type": "array", "items": {"$ref": "#/components/schemas/FieldError"}}}
@@ -1301,10 +1321,31 @@
           },
           "408": {"$ref": "#/components/responses/BodyTimeout"},
           "409": {
-            "description": "지금 상태에서 바꿀 수 없다. 다시 읽는다.",
+            "description": "`invalid_transition`은 지금 상태에서 바꿀 수 없다는 뜻이다. 다시 읽는다. `groups_changed`는 본 뒤에 그룹이 더해져 닫지 않았다는 뜻이다. 더해진 그룹을 확인하고 `details.alert.group_count`로 다시 보낸다.",
             "content": {
               "application/json": {
-                "schema": {"allOf": [{"$ref": "#/components/schemas/Error"}, {"properties": {"code": {"enum": ["invalid_transition"]}}}]}
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Error"},
+                    {
+                      "properties": {
+                        "code": {"enum": ["groups_changed", "invalid_transition"]},
+                        "details": {
+                          "type": "object",
+                          "properties": {
+                            "alert": {"$ref": "#/components/schemas/Alert"},
+                            "groups": {
+                              "type": "array",
+                              "items": {"$ref": "#/components/schemas/AlertGroup"},
+                              "description": "보낸 `group_count` 뒤에 더해진 그룹. 최근에 더해진 순"
+                            }
+                          },
+                          "description": "`groups_changed`에서만 있다. 둘은 같은 순간의 값이다."
+                        }
+                      }
+                    }
+                  ]
+                }
               }
             }
           },
@@ -1890,7 +1931,11 @@
           },
           "severity": {"type": "integer", "minimum": 1, "maximum": 5},
           "cooldown_seconds": {"type": "integer", "minimum": 62, "maximum": 2592000, "description": "`window_seconds` 이상"},
-          "schedule_seconds": {"type": "integer", "minimum": 1, "maximum": 43170}
+          "schedule_seconds": {"type": "integer", "minimum": 1, "maximum": 43170},
+          "single_alert": {
+            "type": "boolean",
+            "description": "켜면 억제 시간 안에 걸린 그룹을 Alert 하나에 모은다. `group_by`가 있어야 한다. 빼면 false다."
+          }
         }
       },
       "Rule": {
@@ -1908,6 +1953,7 @@
           "severity",
           "cooldown_seconds",
           "schedule_seconds",
+          "single_alert",
           "created_at",
           "updated_at",
           "last_run"
@@ -1925,6 +1971,7 @@
           "severity": {"type": "integer", "minimum": 1, "maximum": 5},
           "cooldown_seconds": {"type": "integer", "minimum": 62, "maximum": 2592000, "description": "`window_seconds` 이상"},
           "schedule_seconds": {"type": "integer", "minimum": 1, "maximum": 43170},
+          "single_alert": {"type": "boolean", "description": "켜져 있으면 억제 시간 안에 걸린 그룹을 Alert 하나에 모은다."},
           "created_at": {"type": "string", "format": "date-time"},
           "updated_at": {"type": "string", "format": "date-time", "description": "`enabled` 말고 다른 내용을 마지막으로 고친 시각. 켜고 끄기만 하면 바뀌지 않는다."},
           "last_run": {
@@ -1982,7 +2029,9 @@
           "evidence_event_ids",
           "assignee",
           "created_at",
-          "updated_at"
+          "updated_at",
+          "group_count",
+          "confirmed_group_count"
         ],
         "properties": {
           "id": {"type": "string", "format": "uuid"},
@@ -1990,16 +2039,33 @@
           "rule_name": {"type": "string"},
           "severity": {"type": "integer", "minimum": 1, "maximum": 5},
           "status": {"$ref": "#/components/schemas/AlertStatus"},
-          "group_key": {"type": "string", "description": "그룹의 이벤트를 다시 찾는 검색 조건"},
+          "group_key": {"type": "string", "description": "그룹의 이벤트를 다시 찾는 검색 조건. `group_count`가 1 이상이면 규칙의 `group_by`다."},
           "title": {"type": "string"},
-          "summary": {"type": "string", "description": "규칙의 설명. `distinct_field`가 있는 규칙이면 서로 다른 값의 수와 임계치가 앞에 있고 `event_count`와 함께 갱신된다."},
+          "summary": {"type": "string", "description": "규칙의 설명. `distinct_field`가 있는 규칙이면 서로 다른 값의 수와 임계치가 앞에 있고 `event_count`와 함께 갱신된다. `group_count`가 1 이상이면 규칙의 설명뿐이다."},
           "first_seen": {"type": "string", "format": "date-time"},
           "last_seen": {"type": "string", "format": "date-time"},
-          "event_count": {"type": "integer"},
+          "event_count": {"type": "integer", "description": "`group_count`가 1 이상이면 그룹마다 마지막으로 센 수의 합이다."},
           "evidence_event_ids": {"type": "array", "items": {"type": "string", "format": "uuid"}, "maxItems": 100},
           "assignee": {"type": "string", "description": "사용자가 적은 이름. 본인인지 확인하지 않은 값이다. 빈 문자열이면 담당자가 없다."},
           "created_at": {"type": "string", "format": "date-time"},
-          "updated_at": {"type": "string", "format": "date-time", "description": "평가, 상태나 담당자 변경으로 바뀐 시각. 메모를 덧붙여도 바뀌지 않는다."}
+          "updated_at": {"type": "string", "format": "date-time", "description": "평가, 상태나 담당자 변경으로 바뀐 시각. 메모를 덧붙여도 바뀌지 않는다."},
+          "group_count": {"type": "integer", "description": "`single_alert`인 규칙이 이 Alert에 모은 그룹의 수. 0이면 그룹 하나만 다루는 Alert다."},
+          "confirmed_group_count": {
+            "type": "integer",
+            "description": "상태를 바꾼 사람이 본 그룹의 수. 0이면 아직 없다. `groups`의 앞에서 `group_count - confirmed_group_count`개가 그 뒤에 더해진 것이다."
+          }
+        }
+      },
+      "AlertGroup": {
+        "type": "object",
+        "required": ["group_key", "first_seen", "last_seen", "event_count", "distinct_count", "added_at"],
+        "properties": {
+          "group_key": {"type": "string", "description": "그룹의 이벤트를 다시 찾는 검색 조건"},
+          "first_seen": {"type": "string", "format": "date-time"},
+          "last_seen": {"type": "string", "format": "date-time"},
+          "event_count": {"type": "integer", "description": "마지막으로 센 이벤트 수"},
+          "distinct_count": {"type": "integer", "description": "`distinct_field`의 서로 다른 값의 수. 이 필드가 없는 규칙이면 0이다."},
+          "added_at": {"type": "string", "format": "date-time", "description": "이 Alert에 더해진 시각. 한 번에 더해진 그룹은 같다."}
         }
       },
       "AlertNote": {
@@ -2012,8 +2078,13 @@
           {"$ref": "#/components/schemas/Alert"},
           {
             "type": "object",
-            "required": ["notes", "evidence"],
+            "required": ["groups", "notes", "evidence"],
             "properties": {
+              "groups": {
+                "type": "array",
+                "items": {"$ref": "#/components/schemas/AlertGroup"},
+                "description": "모든 그룹. 최근에 더해진 순이고 한 번에 더해진 것은 `group_key` 순이다. `group_count`가 0이면 빈 목록이다."
+              },
               "notes": {"type": "array", "items": {"$ref": "#/components/schemas/AlertNote"}, "description": "오래된 것부터. 근거를 읽지 못해도 있다."},
               "evidence": {
                 "type": "object",
@@ -2059,6 +2130,7 @@
               "open": {"type": "integer"},
               "severity": {"type": "array", "items": {"$ref": "#/components/schemas/FacetValue"}},
               "recent": {"type": "array", "items": {"$ref": "#/components/schemas/Alert"}, "maxItems": 10},
+              "investigating_new_groups": {"type": "integer", "description": "상태를 바꾼 사람이 본 뒤에 그룹이 더해진 `investigating` Alert의 수"},
               "error": {"$ref": "#/components/schemas/PartError"}
             },
             "description": "읽지 못했으면 `error`만 있다."

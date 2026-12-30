@@ -228,10 +228,10 @@ docker compose exec -T api admin audit -user kim -from 2026-12-26T00:00:00+09:00
 |---|---|
 | `login`, `logout` | 없음. 시간이 지나거나, 같은 브라우저에서 다시 로그인하거나, 비밀번호를 바꾸거나 계정을 꺼서 끝난 세션은 따로 적지 않는다 |
 | `login.failed` | 한 사람은 시도한 아이디다. 없는 아이디는 비밀번호를 잘못 넣은 것일 수 있어 `-`로만 적는다 |
-| `rule.create`, `rule.delete` | 규칙의 모든 필드 |
+| `rule.create`, `rule.delete` | 규칙의 모든 필드. `single_alert`는 켰을 때만 |
 | `rule.update` | 고치기 전의 이름과, 바뀐 필드마다 `[전, 뒤]` |
 | `rule.run` | 직접 실행한 규칙의 이름. 실행을 시작한 때 적으며 성공했는지는 적지 않는다 |
-| `alert.status`, `alert.assignee`, `alert.note` | 규칙의 id와 이름, 그룹, `[전, 뒤]`. 메모는 내용 대신 번호(`alert_notes`의 `id`)를 적는다 |
+| `alert.status`, `alert.assignee`, `alert.note` | 규칙의 id와 이름, 그룹, `[전, 뒤]`. 메모는 내용 대신 번호(`alert_notes`의 `id`)를 적는다. 그룹을 모은 Alert의 상태나 담당자면 그때의 `group_count`도 적는다. 새 그룹을 확인한 것은 `"status": ["investigating", "investigating"]`이다 |
 | `user.create`, `user.password`, `user.disable`, `token.create`, `token.disable` | 한 사람은 `_admin`이다. 끈 계정을 다시 켰으면 `"enabled": [false, true]` |
 
 - 거부된 요청과 바뀐 것이 없는 요청(같은 내용으로 다시 저장, 이미 끈 계정 끄기)은 적지 않는다. worker가 만들거나 갱신한 Alert도 적지 않는다.
@@ -729,6 +729,7 @@ curl -b .minisiem-cookie -X POST http://127.0.0.1:8080/api/v1/rules/<id>/preview
 | `severity` | 만들 Alert의 심각도, 1~5 |
 | `cooldown_seconds` | 2,592,000(30일)까지. `window_seconds` 이상이어야 한다. 짧으면 새 이벤트가 없어도 같은 이벤트로 Alert가 되풀이된다. Alert를 만든 뒤 이 시간 동안은 같은 그룹의 Alert를 새로 만들지 않고 갱신한다 |
 | `schedule_seconds` | 실행 간격. 1~43,170 |
+| `single_alert` | `true`면 억제 시간 안에 걸린 그룹을 [Alert 하나에 모은다](#규칙당-alert-하나). `group_by`가 있어야 한다. 빼면 `false`이고 그룹마다 Alert를 만든다 |
 
 - 평가 구간은 `from`을 포함하고 `to`를 포함하지 않는다. `to`는 PostgreSQL의 현재 시각이다.
 - 발생한 뒤 `window_seconds`보다 늦게 도착한 이벤트는 저장되고 검색되지만 탐지되지 않는다.
@@ -736,6 +737,7 @@ curl -b .minisiem-cookie -X POST http://127.0.0.1:8080/api/v1/rules/<id>/preview
 - `group_by`의 값이 없는 이벤트는 세지 않는다. 건수(`distinct_field`가 있으면 서로 다른 값의 수)가 많은 그룹부터 1,000개까지 다루고, 더 있으면 `truncated`가 `true`다.
 - `distinct_field`의 서로 다른 값은 [`stats dc()`](docs/SEARCH_SYNTAX.md#명령)와 똑같이 정확하게 센다. 값이 없는 이벤트는 이 수에만 들어가지 않고 `event_count`와 근거에는 들어간다. 결과의 `distinct_count`에 그 수가 있다.
 - `PUT`은 전체 교체이므로 `distinct_field`를 빼면 이벤트 수를 세는 규칙이 된다. 이 필드가 생기기 전의 화면을 열어 둔 탭도 빼고 보내므로, 업그레이드한 뒤 새로 고친다.
+- 같은 까닭으로 `PUT`에서 `single_alert`를 빼면 꺼진다. 지금 화면은 이 필드를 모르므로, API로 켠 규칙을 화면에서 저장하거나 켜고 끄면 `false`가 된다. 그룹을 모은 Alert의 상태도 아직 화면에서 바꿀 수 없다. 화면이 지원할 때까지 켜지 않는 편이 낫다.
 - `group_key`는 그룹의 이벤트를 다시 찾는 검색 조건이다(`src_ip=10.0.0.8`, `username="kim"`). NUL이 있거나 아주 긴 값은 `username sha256:...`처럼 전체 값의 해시로 바꾸며, 이 형식은 검색할 수 없다.
 - `evidence_event_ids`는 최근 이벤트의 `id` 최대 100개다. 두 번 저장된 이벤트는 `event_count`에는 두 번, 여기에는 한 번 들어간다.
 - `last_run`은 마지막으로 끝난 실행의 `started_at`, `finished_at`, `success`, `error_code`다. 없으면 `null`이다.
@@ -755,6 +757,20 @@ curl -b .minisiem-cookie -X POST http://127.0.0.1:8080/api/v1/rules/<id>/preview
 | 503 | `rule_store_failed` | PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다. `run`의 결과를 기록하지 못했으면 규칙이 최대 20초 동안 `rule_running`일 수 있다 |
 
 원인은 API와 worker 로그의 `rule request failed`, `rule evaluation failed`, `rule result not recorded`에서 `cause`로 확인한다.
+
+### 규칙당 Alert 하나
+
+`single_alert`가 `true`인 규칙은 임계치를 넘은 그룹을 Alert 하나에 모은다. 이 Alert는 `group_count`가 1 이상이고, 보통 Alert는 0이다. 그룹마다 위에서부터 처음 맞는 것을 따른다.
+
+1. 그룹이 억제 중이고 그 Alert가 닫히지 않았으면 거기에 있는 그룹의 값을 갱신한다.
+2. 그룹이 억제 중이고 그 Alert가 `closed`면 아무것도 하지 않는다.
+3. 같은 `group_by`로 그룹을 모은 최신 Alert가 닫히지 않았고, 만든 지 `cooldown_seconds`가 지나지 않았고, 그룹이 1,000개 미만이면 거기에 더한다. 상태는 바꾸지 않는다.
+4. 나머지는 모두 새 Alert 하나에 든다.
+
+- 억제는 그룹마다 그 Alert에 더해진 때(`added_at`)부터 `cooldown_seconds` 동안이다.
+- 닫은 뒤 새로 걸린 그룹은 새 Alert가 된다. 닫은 Alert에 있던 그룹은 저마다의 억제가 끝날 때까지 나오지 않는다.
+- 설정을 바꾸면 억제 중이던 그룹이 새 방식으로 한 번 더 나온다. 켤 때는 Alert 하나, 끌 때는 그룹 수만큼이다.
+- 이전 버전의 프로그램으로 되돌릴 때 DB는 그대로 둔다. 켜 둔 규칙은 그룹마다 Alert를 만들고, 이미 모은 Alert는 그룹 목록 없이 보인다.
 
 ### worker
 
@@ -811,7 +827,7 @@ docker compose logs worker
 | 경로 | 기능 |
 |---|---|
 | `GET /api/v1/alerts` | 만든 시각의 최신순 목록 |
-| `GET /api/v1/alerts/{id}` | Alert와 메모, 근거 이벤트 |
+| `GET /api/v1/alerts/{id}` | Alert와 그룹, 메모, 근거 이벤트 |
 | `PATCH /api/v1/alerts/{id}/status` | 상태 변경. 바뀐 Alert를 돌려준다 |
 | `PATCH /api/v1/alerts/{id}/assignee` | 담당자 변경. 바뀐 Alert를 돌려준다 |
 | `POST /api/v1/alerts/{id}/notes` | 메모 덧붙이기. 201과 저장한 메모 |
@@ -820,10 +836,11 @@ docker compose logs worker
 curl -b .minisiem-cookie 'http://127.0.0.1:8080/api/v1/alerts?status=open&severity=4&from=2026-12-24T00:00:00Z&page_size=50'
 # {"items":[{"id":"...","rule_id":"...","rule_name":"반복 로그인 실패","severity":4,"status":"open","group_key":"src_ip=10.0.0.8",
 #  "title":"반복 로그인 실패: src_ip=10.0.0.8","summary":"","first_seen":"...","last_seen":"...","event_count":5,
-#  "evidence_event_ids":["..."],"assignee":"","created_at":"2026-12-24T01:01:00.123456Z","updated_at":"..."}],"next_cursor":null}
+#  "evidence_event_ids":["..."],"assignee":"","created_at":"2026-12-24T01:01:00.123456Z","updated_at":"...",
+#  "group_count":0,"confirmed_group_count":0}],"next_cursor":null}
 
 curl -b .minisiem-cookie http://127.0.0.1:8080/api/v1/alerts/<id>
-# {"id":"...",...,"notes":[{"body":"...","created_at":"..."}],"evidence":{"events":[{"id":"...",...}],"missing_event_ids":[],"error":null}}
+# {"id":"...",...,"groups":[],"notes":[{"body":"...","created_at":"..."}],"evidence":{"events":[{"id":"...",...}],"missing_event_ids":[],"error":null}}
 
 curl -b .minisiem-cookie -X PATCH -H 'Content-Type: application/json' -d '{"status":"investigating"}' http://127.0.0.1:8080/api/v1/alerts/<id>/status
 curl -b .minisiem-cookie -X PATCH -H 'Content-Type: application/json' -d '{"assignee":"김하나"}' http://127.0.0.1:8080/api/v1/alerts/<id>/assignee
@@ -837,12 +854,15 @@ curl -b .minisiem-cookie -H 'Content-Type: application/json' -d '{"body":"정기
 | `status` | `open`, `investigating`, `closed` |
 | `severity` | 1~5. 같은 값만 찾는다 |
 | `rule_id` | 규칙의 UUID. 지워진 규칙도 된다 |
+| `group` | 그룹. `src_ip=203.0.113.5`, `username=alice`, `host="ws 13"`처럼 검색식의 조건 하나를 쓴다. 보통 Alert와 그 그룹이 든 [그룹을 모은 Alert](#규칙당-alert-하나)를 함께 찾는다. 해시로 저장된 값도 원래 값으로 찾는다. 저장된 모양으로 바꾼 값이 응답의 `group`에 있다 |
 | `from`, `to` | Alert를 만든 시각(`created_at`). RFC 3339. `from`은 포함하고 `to`는 포함하지 않으며, 마이크로초 아래는 버린다 |
 | `page_size` | 1~200, 기본 100 |
 | `cursor` | 앞 응답의 `next_cursor`. 나머지 조건은 처음 요청과 같아야 한다. `page_size`는 바꿔도 된다 |
 
 - `next_cursor`는 다음 페이지가 있을 때만 있고 없으면 `null`이다.
 - 상태는 `open`에서 `investigating`과 `closed`로, `investigating`에서 `closed`로, `closed`에서 `investigating`으로 바꿀 수 있다. 같은 상태로 바꾸는 것도 거부한다.
+- `group_count`가 1 이상인 Alert의 상태를 바꿀 때는 화면에서 본 `group_count`를 함께 보낸다. 서버는 그 수를 `confirmed_group_count`로 남기고 줄이지 않는다. 닫으려는데 그사이 그룹이 더해졌으면 닫지 않고 409로 지금의 Alert와 더해진 그룹을 돌려준다. `investigating`에서 `investigating`으로도 바꿀 수 있고, 확인한 수만 바뀐다. 보통 Alert에 `group_count`를 보내면 400이다.
+- `groups`는 최근에 더해진 순서의 모든 그룹이고, 앞에서 `group_count - confirmed_group_count`개가 확인한 뒤에 더해진 것이다. 그룹마다 `group_key`, `first_seen`, `last_seen`, `event_count`, `distinct_count`(서로 다른 값을 세는 규칙이 아니면 0), `added_at`이 있다. 이런 Alert의 `group_key`는 규칙의 `group_by`이고, `event_count`는 그룹마다 마지막으로 센 수의 합이라 전체 이벤트 수가 아니다. 근거는 마지막으로 바뀐 평가의 것을 그룹마다 하나씩 돌아가며 100개까지 고른다.
 - `assignee`는 200바이트까지이고 앞뒤 공백은 지운다. 빈 문자열이면 담당자를 비운다. 두 사람이 동시에 바꾸면 나중 것이 남는다.
 - 메모의 `body`는 1~4,096바이트이고 쓴 그대로 저장한다. `notes`는 오래된 것부터 모두 나오고 목록 응답에는 없다. Alert마다 100개까지이고, 동시에 덧붙이면 그 요청 수만큼 조금 넘을 수 있다. 응답을 받지 못한 요청을 다시 보내면 같은 메모가 두 번 남을 수 있으니 먼저 다시 읽는다.
 - `updated_at`은 평가, 상태 변경, 담당자 변경 때 바뀐다. 메모를 덧붙일 때는 바뀌지 않는다. 억제 구간의 갱신은 담당자와 메모를 건드리지 않는다.
@@ -863,9 +883,11 @@ curl -b .minisiem-cookie -H 'Content-Type: application/json' -d '{"body":"정기
 | 상태 | `code` | 뜻 |
 |---|---|---|
 | 400 | `invalid_filter`, `invalid_status`, `invalid_assignee`, `invalid_note` | `details.errors`에 필드마다 `field`와 `message`가 있다. 조건의 이름을 알 수 없으면 `field`가 없다 |
+| 400 | `invalid_group_count` | 그룹을 모은 Alert인데 `group_count`가 없거나 지금의 수보다 크다 |
 | 400 | `invalid_cursor`, `invalid_request`, `invalid_id` | 다른 조건의 커서다. 정해진 필드만 있는 JSON 객체가 아니다. id가 UUID가 아니다 |
 | 404 | `alert_not_found` | 그 id의 Alert가 없다 |
 | 409 | `invalid_transition` | 지금 상태에서 바꿀 수 없다. 다른 곳에서 먼저 바꿨을 수도 있으니 다시 읽는다 |
+| 409 | `groups_changed` | 본 뒤에 그룹이 더해져 닫지 않았다. `details.alert`가 지금의 Alert, `details.groups`가 더해진 그룹이다. 확인하고 `details.alert.group_count`로 다시 보낸다 |
 | 409 | `alert_note_limit` | 메모가 이미 100개다 |
 | 503 | `alert_store_failed` | PostgreSQL이 2초 안에 처리하지 못했다. 바꾸는 요청이었다면 반영됐는지 확인한다 |
 
@@ -894,7 +916,7 @@ curl -b .minisiem-cookie 'http://127.0.0.1:8080/api/v1/dashboard/summary?from=20
 #   "severity":[{"value":3,"count":90},...],"source_type":[...],"src_ip":[{"value":null,"count":70},{"value":"10.0.0.8","count":5},...],
 #   "username":[{"value":"","count":70},...],"last_15m":31,"last_15m_from":"2026-12-24T00:45:20.123Z","last_15m_to":"2026-12-24T01:00:20.123Z",
 #   "last_ingested_at":"2026-12-24T01:00:12.345Z","error":null},
-#  "alerts":{"open":3,"severity":[{"value":4,"count":3}],"recent":[{"id":"...",...}],"error":null}}
+#  "alerts":{"open":3,"severity":[{"value":4,"count":3}],"recent":[{"id":"...",...}],"investigating_new_groups":0,"error":null}}
 ```
 
 - 집계가 분 단위이므로 `from`은 분으로 내리고 `to`는 분으로 올린다. 응답의 `from`, `to`가 실제로 쓴 구간이다.
@@ -904,7 +926,7 @@ curl -b .minisiem-cookie 'http://127.0.0.1:8080/api/v1/dashboard/summary?from=20
 - `events`에서 이벤트를 직접 지워도 분 단위 집계에는 남는다. `events_per_minute`도 함께 정리해야 `total`이 맞는다.
 - `last_15m`은 요청한 구간과 관계없이 발생 시각이 최근 15분인 이벤트 수다. 분에 맞추지 않는다. `last_15m_from`(포함)과 `last_15m_to`(포함하지 않음)가 실제로 센 구간이고, 검색의 `from`, `to`에 그대로 넣으면 같은 이벤트를 센다.
 - `last_ingested_at`은 발생 시각과 관계없이 마지막에 저장된 이벤트의 수집 시각이다. 보관 중인 이벤트가 없으면 `null`이다. 동시에 저장된 요청이 있으면 실제보다 그 요청들의 간격만큼 이를 수 있다. `system.parts`를 읽어 구하므로, ClickHouse 계정을 따로 만들어 권한을 줄이면 이 테이블의 `SELECT` 권한을 줘야 한다. 없으면 `events` 전체가 `search_failed`다.
-- `alerts`는 요청한 구간과 관계없는 현재 상태다. `open`과 `severity`는 `open`인 Alert만 세고, `recent`는 모든 상태에서 만든 시각이 늦은 10개다.
+- `alerts`는 요청한 구간과 관계없는 현재 상태다. `open`과 `severity`는 `open`인 Alert만 세고, `recent`는 모든 상태에서 만든 시각이 늦은 10개다. `investigating_new_groups`는 상태를 바꾼 사람이 본 뒤에 그룹이 더해진 `investigating` Alert의 수다.
 - 이벤트와 Alert는 저장소가 달라 한쪽을 읽지 못해도 200으로 온다. 읽지 못한 쪽에는 `error`(`code`, `message`)만 있고 나머지 필드가 없다. 둘 다 읽지 못해도 200이다.
 
 | `error.code` | 뜻 |

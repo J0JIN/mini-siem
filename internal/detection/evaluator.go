@@ -178,6 +178,38 @@ func summarize(rule metastore.Rule, g eventstore.MatchedGroup) string {
 	return summary
 }
 
+// ParseGroupKey는 검색식의 조건 하나(src_ip=10.0.0.8, username=kim)를 그 그룹에 저장되는 key로 바꾼다.
+// 오류에는 입력값이 없다.
+func ParseGroupKey(condition string) (string, error) {
+	errOne := errors.New("must be exactly one condition written as field=value, such as src_ip=203.0.113.5")
+	filter, err := search.ParseFilter(condition)
+	if syntax := (*search.SyntaxError)(nil); errors.As(err, &syntax) {
+		return "", errors.New(syntax.Message)
+	}
+	if err != nil || len(filter) != 1 || filter[0].Op != search.OpEqual {
+		return "", errOne
+	}
+	name := filter[0].Field.Name
+	if path := filter[0].Field.Path; path != "" {
+		name += "." + path
+	}
+	by, err := search.ParseGroupField(name)
+	if err != nil {
+		return "", errors.New("this field cannot be used to group events")
+	}
+	g := eventstore.MatchedGroup{Value: fmt.Sprint(filter[0].Value)} // string, uint8, netip.Addr 중 하나다.
+	if len(g.Value) > eventstore.MaxGroupValueBytes {                // eventstore가 해시로 구분하는 길이다.
+		g.Digest = digestOf(g.Value)
+	}
+	key, _ := describeGroup(name, &by, g)
+	return key, nil
+}
+
+func digestOf(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
 // describeGroup은 그룹의 key와 사람이 읽을 이름을 만든다.
 //
 // key는 그룹의 이벤트를 다시 찾는 검색 조건이다(src_ip=10.0.0.8, username="kim"). 저장할 수 없는 값은
@@ -197,8 +229,7 @@ func describeGroup(name string, by *search.Field, g eventstore.MatchedGroup) (ke
 	}
 	digest := g.Digest
 	if digest == "" {
-		sum := sha256.Sum256([]byte(g.Value))
-		digest = hex.EncodeToString(sum[:])
+		digest = digestOf(g.Value)
 	}
 	preview := strings.ToValidUTF8(g.Value[:min(len(g.Value), maxPreviewBytes)], "\uFFFD")
 	return name + " sha256:" + digest, name + "=" + strings.ReplaceAll(preview, "\x00", "\uFFFD") + "…"
