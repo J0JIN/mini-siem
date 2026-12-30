@@ -2386,7 +2386,7 @@ QUnit.module("alerts.js", function (hooks) {
 			const seven = Array.from({ length: 7 }, function (_, i) { return group(207 - i); });
 			await take("GET /api/v1/alerts/a1").reply(200, detail({ ...rolled(25, 0, { status: "open" }), groups: seven.concat(six.details.groups, groups(12)) }));
 			await take("GET /api/v1/rules/" + RULE).reply(200, rule());
-			assert.equal($("#alert-state .alert-grown > p b").text(), "닫지 않았습니다. 누르는 사이 그룹 13개가 더해졌습니다 (12개 → 25개)");
+			assert.equal($("#alert-state .alert-grown > p b").text(), "닫지 않았습니다. 그 뒤 그룹 13개가 더해졌습니다 (12개 → 25개)");
 			assert.deepEqual(texts($("#alert-state .alert-grown li .group-top > .mono")), seven.concat(six.details.groups).map(function (g) { return g.group_key; }), "아래 목록이 좁혀져 있어도 상자에 모두 있다");
 			assert.equal(keys().length, 1);
 			assert.equal($("#alerts-list .number").first().text(), "그룹 25개", "목록의 줄도 상세가 읽은 수가 된다");
@@ -2702,7 +2702,7 @@ QUnit.module("alerts.js", function (hooks) {
 			await takeSummary();
 			const $box = $("#alert-state .alert-grown");
 			assert.equal($box.attr("role"), "alert");
-			assert.equal($box.children("p").first().text(), "닫지 않았습니다. 누르는 사이 그룹 6개가 더해졌습니다 (3개 → 9개)");
+			assert.equal($box.children("p").first().text(), "닫지 않았습니다. 그 뒤 그룹 6개가 더해졌습니다 (3개 → 9개)");
 			assert.equal($box.find("li").length, 6, "더해진 그룹을 모두 담는다. 아래 목록에 맡기지 않는다");
 			assert.deepEqual([$box.children("ul").hasClass("grown-all"), $box.children("ul").attr("tabindex"), $box.children("ul").attr("aria-label")], [true, "0", "더해진 그룹"], "다섯을 넘으면 목록만 스크롤한다");
 			assert.false($box.text().includes("외 "));
@@ -2725,7 +2725,7 @@ QUnit.module("alerts.js", function (hooks) {
 				details: { alert: alert(1, rolled(10, 0, { status: "open", title: "묶음: src_ip 10개" })), groups: [group(10)] } });
 			await takeSummary();
 			assert.equal($("#alert-state .alert-grown").length, 1);
-			assert.equal($("#alert-state .alert-grown p").first().text(), "닫지 않았습니다. 누르는 사이 그룹 7개가 더해졌습니다 (3개 → 10개)");
+			assert.equal($("#alert-state .alert-grown p").first().text(), "닫지 않았습니다. 그 뒤 그룹 7개가 더해졌습니다 (3개 → 10개)");
 			assert.deepEqual([keys().length, news(), $("#alert-state .alert-grown li").length], [10, 7, 7]);
 
 			const third = closeAgain(assert);
@@ -2984,7 +2984,7 @@ QUnit.module("alerts.js", function (hooks) {
 			await close.reply(409, { code: "groups_changed", message: "m", request_id: "r",
 				details: { alert: alert(1, rolled(4, 3, { title: "묶음: src_ip 4개" })), groups: [group(4)] } });
 			await takeSummary();
-			assert.equal($("#app-reports strong").text(), "닫지 않았습니다. 누르는 사이 그룹 1개가 더해졌습니다 (3개 → 4개)");
+			assert.equal($("#app-reports strong").text(), "닫지 않았습니다. 그 뒤 그룹 1개가 더해졌습니다 (3개 → 4개)");
 			assert.deepEqual([$("#alerts-list li").first().children(".number").text(), $("#alerts-list .alert-new").first().text()], ["그룹 4개", "＋ 새 그룹 1개"]);
 			$("#app-reports button").trigger("click");
 		});

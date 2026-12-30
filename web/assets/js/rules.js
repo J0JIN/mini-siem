@@ -9,11 +9,16 @@
 
 	const NAMES = {
 		name: "이름", severity: "심각도", description: "설명", query: "검색식", group_by: "그룹 필드",
-		distinct_field: "서로 다른 값을 셀 필드", threshold: "임계치", window_seconds: "평가 구간 (초)", schedule_seconds: "실행 간격 (초)", cooldown_seconds: "재알림 억제 시간 (초)",
+		distinct_field: "서로 다른 값을 셀 필드", threshold: "임계치", window_seconds: "평가 구간 (초)",
+		// 화면의 순서다. 틀린 곳이 여럿이면 이 순서의 첫 곳에 focus를 두고 이 순서로 적는다.
+		single_alert: "Alert의 단위", cooldown_seconds: "재알림 억제 시간 (초)", schedule_seconds: "실행 간격 (초)",
 	};
-	const FIELDS = Object.keys(NAMES); // enabled는 폼에 없다. 켜고 끄는 것은 따로 한다.
+	// 규칙의 필드는 모두 여기에 있어야 한다. PUT은 전체 교체라, 여기서 빠진 필드는 저장할 때도 켜고 끌 때도 보내지 않아 조용히 기본값이 된다.
+	// 다른 곳에서 고친 것과 저장하지 않은 수정도 이 목록으로 비교한다. enabled는 폼에 없다. 켜고 끄는 것은 따로 한다.
+	const FIELDS = Object.keys(NAMES);
+	const UNITS = { false: "그룹마다 하나", true: "규칙에 하나" };
 	const NUMBERS = ["severity", "threshold", "window_seconds", "schedule_seconds", "cooldown_seconds"];
-	const DEFAULTS = { name: "", severity: 3, description: "", query: "", group_by: "", distinct_field: "", threshold: 5, window_seconds: 300, schedule_seconds: 60, cooldown_seconds: 600 };
+	const DEFAULTS = { name: "", severity: 3, description: "", query: "", group_by: "", distinct_field: "", threshold: 5, window_seconds: 300, schedule_seconds: 60, cooldown_seconds: 600, single_alert: false };
 
 	const ERROR_CODES = {
 		timeout: "시간 초과", pool_timeout: "DB 연결을 얻지 못함", memory_limit: "메모리 부족", canceled: "실행이 취소됨",
@@ -53,15 +58,31 @@
 						${field("query", '<textarea rows="2" spellcheck="false" autocapitalize="off" class="code"></textarea>',
 							"조건을 하나 이상 씁니다. <code>|</code> 뒤의 명령은 쓸 수 없습니다. 예: <code>category=authentication action=failure</code>", true)}
 						${field("group_by", '<input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" list="rule-groups">',
-							"이 필드의 값마다 따로 셉니다. 비우면 전체를 한 그룹으로 셉니다. <code>attributes.경로</code>도 됩니다.")}
+							"이 필드의 값마다 따로 셉니다. 비우면 전체를 한 그룹으로 셉니다. <code>attributes.경로</code>도 됩니다. <span id=\"rule-group-unit\"></span>")}
 						${field("distinct_field", '<input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" list="rule-groups">',
 							"비우면 그룹의 이벤트 수를, 쓰면 이 필드의 서로 다른 값의 수를 임계치와 비교합니다. 그룹 필드와 달라야 합니다.")}
 						${field("threshold", '<input type="number" min="1">', "그룹의 이벤트나 서로 다른 값이 이 수 이상이면 탐지합니다.")}
 						${field("window_seconds", '<input type="number" min="1">', "")}
 					</fieldset>
+					<!-- 단위에 따라 억제 시간의 뜻이 달라져 둘을 한 묶음에 둔다. 값은 숨은 입력란에 있고 라디오는 그것을 고르는 손잡이다. -->
+					<fieldset class="rule-group"><legend>Alert 만들기</legend>
+						<div class="field wide">
+							<div id="rule-unit" class="units" role="radiogroup" aria-labelledby="rule-unit-name" aria-describedby="rule-single_alert-error rule-single_alert-hint rule-unit-warning-text rule-unit-change">
+								<span id="rule-unit-name" class="field-name">Alert의 단위</span>
+								<input type="hidden" id="rule-single_alert">
+								<!-- 이름은 굵은 글만이고 설명은 따로 잇는다. label의 글 전체가 이름이 되면 길고, 설명 속의 낱말이 다른 입력란의 이름과 겹친다. -->
+								<label><input type="radio" name="rule-unit" value="false" aria-labelledby="rule-unit-false" aria-describedby="rule-unit-false-what"> <b id="rule-unit-false">그룹마다 하나</b> <small id="rule-unit-false-what"></small></label>
+								<label><input type="radio" name="rule-unit" value="true" aria-labelledby="rule-unit-true" aria-describedby="rule-unit-true-what"> <b id="rule-unit-true">규칙에 하나</b> <small id="rule-unit-true-what"></small></label>
+							</div>
+							<small id="rule-single_alert-hint"></small>
+							<p id="rule-unit-warning" class="unit-note" hidden><span id="rule-unit-warning-text" class="state state-warning"></span></p>
+							<p id="rule-unit-change" class="unit-note" hidden></p>
+							<div id="rule-single_alert-error"></div>
+						</div>
+						${field("cooldown_seconds", '<input type="number" min="1">', "", true)}
+					</fieldset>
 					<fieldset class="rule-group"><legend>실행</legend>
 						${field("schedule_seconds", '<input type="number" min="1">', "")}
-						${field("cooldown_seconds", '<input type="number" min="1">', "")}
 					</fieldset>
 					<datalist id="rule-groups">${["src_ip", "dst_ip", "username", "host", "process_name", "source_type", "source", "category",
 						"action", "event_code", "severity"].map(function (name) { return `<option value="${name}">`; }).join("")}</datalist>
@@ -94,7 +115,7 @@
 		<dialog id="rule-run-dialog" aria-labelledby="rule-run-title">
 			<h2 id="rule-run-title">규칙을 지금 실행할까요?</h2>
 			<p id="rule-run-name"></p>
-			<p>임계치를 넘은 그룹이 있으면 Alert를 만들고 실행 이력을 남깁니다. 꺼져 있는 규칙도 실행합니다. 만든 Alert는 지울 수 없습니다.</p>
+			<p id="rule-run-what"></p>
 			<div class="actions"><button type="button" id="rule-run-cancel" autofocus>취소</button><button type="button" id="rule-run-confirm">실행</button></div>
 		</dialog>`;
 
@@ -130,6 +151,8 @@
 
 	function path(id) { return "/rules/" + encodeURIComponent(id); }
 	function input(name) { return $("#rule-" + name); }
+	// 오류를 표시하고 focus를 둘 곳. 단위는 값이 숨은 입력란에 있어 고른 라디오다.
+	function control(name) { return name === "single_alert" ? $("[name=rule-unit]:checked") : input(name); }
 	function differs(a, b) { return FIELDS.filter(function (name) { return a[name] !== b[name]; }); }
 	function spec(rule) { return Object.fromEntries(FIELDS.map(function (name) { return [name, rule[name]]; })); }
 
@@ -152,7 +175,9 @@
 
 		$("#rules-refresh").on("click", function () { readList(); });
 		$("#rules-new").on("click", function () { MiniSIEM.go("rules", { id: NEW }); });
-		$("#rule-form").on("submit", function (event) { event.preventDefault(); save(); }).on("input", drawForm);
+		// 위임한 것이 먼저 돈다. 고른 것을 값에 옮긴 뒤에 drawForm이 그린다.
+		$("#rule-form").on("input", "[name=rule-unit]", function () { input("single_alert").val(this.value); })
+			.on("submit", function (event) { event.preventDefault(); save(); }).on("input", drawForm);
 		$("#rule-revert").on("click", function () {
 			fill(editing.rule || DEFAULTS);
 			clearProblems();
@@ -258,6 +283,7 @@
 			}
 			editing.rule = rule;
 			if (!dirty()) fill(rule); // 고치는 중이면 폼은 두고, 저장할 때 달라진 것을 알린다.
+			else drawForm(); // 저장된 값에 견준 안내(단위를 바꿔 저장하면…)는 다시 그린다. 쓰던 글은 건드리지 않는다.
 			drawRule();
 		}
 	}
@@ -320,7 +346,8 @@
 
 	function summary(rule) {
 		return (rule.group_by && rule.group_by + "마다 ") + format.interval(rule.window_seconds) + " 동안 " +
-			(rule.distinct_field ? distinctText(rule.distinct_field, rule.threshold) : format.count(rule.threshold) + "건") + " 이상 · " + format.interval(rule.schedule_seconds) + "마다 실행";
+			(rule.distinct_field ? distinctText(rule.distinct_field, rule.threshold) : format.count(rule.threshold) + "건") + " 이상 · " + format.interval(rule.schedule_seconds) + "마다 실행" +
+			(rule.single_alert ? " · Alert는 규칙에 하나" : "");
 	}
 
 	// 마지막 실행이 지금도 규칙이 잘 돌고 있다는 뜻인지 판단한다. [상단과 같은 상태 이름, 글]을 돌려준다.
@@ -453,7 +480,7 @@
 	function typed() {
 		return Object.fromEntries(FIELDS.map(function (name) {
 			const value = input(name).val();
-			return [name, value === editing.shown[name] ? editing.base[name] : NUMBERS.includes(name) ? Number(value) : value];
+			return [name, value === editing.shown[name] ? editing.base[name] : NUMBERS.includes(name) ? Number(value) : name === "single_alert" ? value === "true" : value];
 		}));
 	}
 
@@ -471,16 +498,50 @@
 	// 입력에 따라 바뀌는 것. 제한은 안내일 뿐이고 판정은 서버가 한다.
 	function drawForm() {
 		const changed = dirty();
-		const { window_seconds: span, schedule_seconds: every, cooldown_seconds: cooldown } = typed();
+		const { window_seconds: span, schedule_seconds: every, cooldown_seconds: cooldown, single_alert: single, group_by: group } = typed();
 		const same = function (seconds) { return Number.isInteger(seconds) && seconds > 0 ? format.interval(seconds) + ". " : ""; };
 		const seconds = function (n) { return format.count(n) + "초"; };
 		$("#rule-window_seconds-hint").text(same(span) + "최근 이만큼을 봅니다. 실행 간격이 " + seconds(every) + "면 " +
 			seconds(2 * (every + SLACK_SECONDS)) + " 이상, 하루(86,400초) 이하");
 		$("#rule-schedule_seconds-hint").text(same(every) + "켜져 있으면 이 간격으로 실행합니다. 43,170초 이하");
-		$("#rule-cooldown_seconds-hint").text(same(cooldown) + "같은 그룹의 Alert를 이 시간 동안 새로 만들지 않습니다. 평가 구간(" + seconds(span) + ") 이상, 30일(2,592,000초) 이하");
+		// 억제 시간의 뜻은 단위를 따른다. 예의 시각은 입력한 값으로 셈한다(시작은 늘 09:00).
+		const valid = Number.isInteger(cooldown) && cooldown > 0;
+		$("#rule-cooldown_seconds-hint").text(same(cooldown) + (!single ? "같은 그룹의 Alert를 이 시간 동안 새로 만들지 않습니다." :
+			"이 시간 동안 새로 걸린 그룹을 Alert 하나에 더합니다. " + (valid ? format.interval(cooldown) + (jong(format.interval(cooldown)) ? "이면" : "면") +
+				" 09:00에 만든 Alert는 " + clockAfter(cooldown) + "까지 새 그룹을 받습니다. " : "") + "그 뒤에도 이어지면 새 Alert가 생기고, 이미 든 그룹도 다시 걸리면 거기에 듭니다.") +
+			" 평가 구간(" + seconds(span) + ") 이상, 30일(2,592,000초) 이하");
+		// 필드 이름 뒤에 조사를 붙이지 않는다. 받침에 따라 어긋난다. 수 앞에만 넣는다.
+		const by = format.clip(group || "src_ip");
+		const $units = $("[name=rule-unit]").val([String(single)]);
+		$units.eq(0).siblings("small").text("임계치를 넘은 그룹마다 Alert를 따로 만듭니다. 상태와 담당자를 그룹마다 따로 정합니다. 예: " + by + " 17개가 걸리면 Alert 17건");
+		$units.eq(1).siblings("small").text("억제 시간 동안 임계치를 넘은 그룹을 Alert 하나에 모읍니다. 상태와 담당자는 하나이고, 그룹 하나만 닫거나 다른 사람에게 줄 수 없습니다. " +
+			"조사 중에 새 그룹이 더해지면 상태는 그대로 두고 \"새 그룹\"으로 표시합니다. 예: " + by + " 17개가 걸리면 \"" + by + " 17개\"인 Alert 1건");
+		// 그룹 필드가 비면 고를 수 없다. 이미 고른 것은 몰래 바꾸지 않고 경고한다. 저장하면 서버가 거부한다.
+		$units.eq(1).prop("disabled", !group && !single);
+		$("#rule-single_alert-hint").text(!group && !single ? "그룹 필드가 비어 있어 \"규칙에 하나\"를 고를 수 없습니다. 전체를 한 그룹으로 세므로 Alert는 이미 하나씩 생깁니다." :
+			"이미 만든 Alert는 바뀌지 않습니다.");
+		// 숨긴 글도 aria-describedby로는 읽힌다. 해당하지 않으면 글을 비운다.
+		const stuck = !group && single;
+		$("#rule-unit-warning").prop("hidden", !stuck).children().text(stuck ? "그룹 필드가 비어 있으면 \"규칙에 하나\"로 저장할 수 없습니다. 그룹 필드를 쓰거나 \"그룹마다 하나\"를 고르세요." : "");
+		// 경고가 대신하던 오류는 까닭이 없어지면 표시도 지운다. 상자로 보인 다른 오류는 저장할 때까지 둔다.
+		if (!stuck && !$("#rule-single_alert-error").children().length) $("#rule-unit").removeAttr("aria-invalid");
+		const turned = !!editing.rule && single !== editing.rule.single_alert;
+		// 그룹 필드가 비면 전체가 한 그룹이라 어느 쪽이든 1건이다.
+		$("#rule-unit-change").prop("hidden", !turned).text(!turned ? "" : "단위를 바꿔 저장하면, 지금 억제 중인 그룹이 새 방식으로 한 번 더 나옵니다. " +
+			(single || !group ? "Alert 1건으로 나옵니다." : "그룹 수만큼 나옵니다(17개면 Alert 17건).") + " 놓치는 것은 없습니다.");
+		$("#rule-group-unit").text(single ? "그룹 필드를 바꾸면 그 뒤의 그룹은 새 Alert에 모입니다." : "");
 		$("#rule-revert").prop("hidden", !changed);
 		$("#rule-dirty").prop("hidden", !changed || !editing.rule);
 		drawWorking();
+	}
+
+	function jong(text) { const code = text.charCodeAt(text.length - 1) - 0xAC00; return code >= 0 && code <= 11171 && code % 28 !== 0; } // 끝 글자의 받침
+
+	// 09:00에서 그 초가 지난 시각. 날을 넘기면 며칠 뒤인지 적는다.
+	function clockAfter(seconds) {
+		const total = 9 * 3600 + seconds, pad = function (n) { return String(Math.floor(n)).padStart(2, "0"); };
+		const days = Math.floor(total / 86400), rest = total % 86400;
+		return (days === 1 ? "다음 날 " : days ? days + "일 뒤 " : "") + pad(rest / 3600) + ":" + pad(rest % 3600 / 60) + (rest % 60 ? ":" + pad(rest % 60) : "");
 	}
 
 	// 폼 밖의, 저장된 규칙의 상태
@@ -502,6 +563,7 @@
 
 	function clearProblems() {
 		$("#rule-form-error").empty();
+		$("#rule-unit").removeAttr("aria-invalid");
 		for (const name of FIELDS) {
 			input(name).removeAttr("aria-invalid");
 			$("#rule-" + name + "-error").empty();
@@ -566,7 +628,10 @@
 	function showProblems(error, mine) {
 		const problems = (error.details.errors || []).filter(function ({ field }) { return FIELDS.includes(field); });
 		for (const { field, message, position } of problems) {
-			const $input = input(field).attr("aria-invalid", "true");
+			const $input = control(field);
+			(field === "single_alert" ? $("#rule-unit") : $input).attr("aria-invalid", "true"); // 고른 단추 하나가 아니라 묶음이 틀렸다.
+			// 그룹 필드가 비어 거부된 것은 이미 보이는 경고 줄이 같은 말을 한다. 상자를 따로 만들지 않는다.
+			if (field === "single_alert" && !$("#rule-unit-warning").prop("hidden")) continue;
 			const $box = $("<div>").addClass("error-box").append($("<p>").text((position ? position + "번째 글자: " : "") + message));
 			if (position) {
 				const marked = format.markQuery(mine.query, position);
@@ -579,7 +644,7 @@
 			const bad = FIELDS.filter(function (name) { return problems.some(function ({ field }) { return field === name; }); });
 			$("#rule-form-error").append($("<p>").addClass("notice").text("저장하지 않았습니다. 표시한 " + bad.length + "곳을 고치세요: " +
 				bad.map(function (name) { return NAMES[name]; }).join(", ")));
-			input(bad[0]).trigger("focus");
+			control(bad[0]).trigger("focus");
 			return;
 		}
 		const $box = format.errorBox(error);
@@ -595,7 +660,7 @@
 		const $box = $("<div>").addClass("error-box").append(
 			$("<strong>").text("다른 곳에서 고친 규칙"),
 			$("<p>").text("이 화면을 연 뒤 규칙이 바뀌어 저장하지 않았습니다. 지금 저장된 값은 아래와 같습니다."),
-			$("<ul>").append(names.map(function (name) { return $("<li>").text(NAMES[name] + ": " + (saved[name] === "" ? "(값 없음)" : format.clip(String(saved[name])))); })),
+			$("<ul>").append(names.map(function (name) { return $("<li>").text(NAMES[name] + ": " + (saved[name] === "" ? "(값 없음)" : name === "single_alert" ? UNITS[saved[name]] : format.clip(String(saved[name])))); })),
 			$("<button>").attr("type", "button").text("내 수정을 버리고 저장된 내용 불러오기").on("click", function () {
 				editing.rule = saved;
 				fill(saved);
@@ -620,6 +685,8 @@
 		if (busy) return say("이 규칙은 " + busy + "입니다. 끝난 뒤 다시 누르세요.");
 		asked = editing.rule;
 		$("#rule-run-name").text("'" + asked.name + "'");
+		$("#rule-run-what").text("임계치를 넘은 그룹이 있으면 " + (asked.single_alert ? "Alert 1건에 모아 만들거나 열려 있는 Alert에 더하고," : "Alert를 만들고") +
+			" 실행 이력을 남깁니다. 꺼져 있는 규칙도 실행합니다. 만든 Alert는 지울 수 없습니다.");
 		// 좁은 화면에서는 "실행"이 방금 누른 버튼의 자리에 뜬다. 두 번 누르면 둘째 누름이 거기에 닿으므로 잠깐 뒤에 켠다.
 		// 앞에 열었던 창의 타이머가 새 창을 일찍 켜지 않게 지운다.
 		clearTimeout(arming);
@@ -705,17 +772,24 @@
 			const same = now && now.updated_at === rule.updated_at;
 			$result.append(same ? null : $("<p>").append($("<span>").addClass("state state-warning").text((now ?
 				"화면을 연 뒤 다른 곳에서 규칙이 바뀌었습니다. 지금 내용을 다시 읽었습니다." : "평가한 규칙이 화면의 규칙과 같은지 확인하지 못했습니다.") +
-				" 이 결과가 어느 검색식의 것인지 알 수 없어 검색 링크를 만들지 않았습니다.")), result(same ? rule : null, data, run), ingestNote());
+				" 이 결과가 어느 검색식의 것인지 알 수 없어 검색 링크를 만들지 않았습니다.")), result(run ? rule : now || rule, data, run, same), ingestNote());
 		}
 	}
 
-	// rule은 평가한 규칙이다. 알 수 없으면 null이다.
-	function result(rule, data, run) {
-		const { detections } = data;
+	// asked는 단위와 억제 시간을 읽을 규칙이다. 실행은 부탁한 규칙이고, 미리보기는 "실행하면"이 앞으로의 일이라 지금 저장된 규칙이다. 그사이 규칙이 바뀌었으면(same이 아니면) 검색식을 믿을 수 없어 링크를 만들지 않는다.
+	function result(asked, data, run, same) {
+		const { detections } = data, rule = same ? asked : null;
+		const single = asked.single_alert && detections.length > 0;
 		const most = detections.some(function (found) { return found.distinct_count; }) ? "서로 다른 값이 많은" : "건수가 많은";
 		return [
-			$("<p>").addClass("note").text(format.range(data.from, data.to) + "의 이벤트를 저장된 규칙으로 평가했습니다. " +
-				(!run ? "Alert는 만들지 않았습니다." : detections.length ? "Alert를 만들거나 갱신했습니다. 억제 시간 안에 이미 닫은 Alert는 바뀌지 않습니다." : "")),
+			$("<p>").addClass("note").append(document.createTextNode(format.range(data.from, data.to) + "의 이벤트를 저장된 규칙으로 평가했습니다. " +
+				(!run ? "Alert는 만들지 않았습니다." : !detections.length ? "" : single ?
+					"Alert 1건을 만들었거나, 열려 있는 Alert에 그룹을 더하거나 값을 갱신했습니다. 억제 시간 안에 이미 닫은 Alert에 있던 그룹은 다시 나오지 않습니다. " :
+					"Alert를 만들거나 갱신했습니다. 억제 시간 안에 이미 닫은 Alert는 바뀌지 않습니다.")),
+				run && single ? $("<a>").attr("href", format.link("alerts", { rule_id: asked.id })).text("이 규칙의 Alert") : null),
+			// 미리보기는 어느 그룹이 억제 중인지 모른다. 몇 개가 몇 건에 드는지는 적지 않는다.
+			!run && single ? $("<p>").addClass("note").append($("<b>").text("실행하면 이 가운데 억제 중이 아닌 그룹이 Alert 하나에 모입니다."),
+				" 이 규칙의 닫지 않은 Alert가 억제 시간(" + format.interval(asked.cooldown_seconds) + ") 안에 있으면 거기에 더하고, 없으면 새로 만듭니다. 억제 중인 그룹은 새로 나오지 않고, 이미 든 Alert가 열려 있으면 값만 바뀝니다.") : null,
 			data.truncated ? $("<p>").append($("<span>").addClass("state state-warning")
 				.text("그룹이 너무 많아 " + most + " " + format.count(detections.length) + "개만 다뤘습니다. 나머지는 탐지에서 빠집니다. 조건을 더하거나 임계치를 올리세요.")) : null,
 			detections.length > MAX_RESULTS ? $("<p>").addClass("note").text(most + " 앞 " + MAX_RESULTS + "개만 표시합니다.") : null,

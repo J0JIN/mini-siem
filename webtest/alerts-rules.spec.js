@@ -1077,6 +1077,61 @@ test("목록을 이어 읽고, 조건은 새로고침과 뒤로 가기에서 남
 	await expect(page.locator("#alerts-status")).toHaveText(/^앞 50건/);
 });
 
+// PUT은 전체 교체다. 화면이 single_alert를 빼고 보내면 서버가 조용히 끈다. 규칙을 바꾸는 길을 모두 지난 뒤에도 남는지 서버의 값으로 확인한다.
+test("규칙에 하나로 만든 규칙은 화면에서 켜고 끄고 고쳐도 단위가 남고, 폼에서 바꾸면 바뀐다", async ({ page, request }) => {
+	const short = "e2e " + source.slice(4, 12);
+	const saved = async () => (await (await request.get("/api/v1/rules/" + id)).json());
+	const id = await create(request, { name: short, single_alert: true });
+	await page.goto("/#/rules");
+	const row = page.locator(`#rules-list li[data-id="${id}"]`);
+	await expect(row.locator("small")).toHaveText(/ · Alert는 규칙에 하나$/);
+
+	// 목록에서 켜고 끈다.
+	await row.getByRole("switch").click();
+	await expect(notice(page)).toHaveText(/규칙을 켰습니다\.$/);
+	expect(await saved()).toMatchObject({ enabled: true, single_alert: true });
+	await row.getByRole("switch").click();
+	await expect(notice(page)).toHaveText(/규칙을 껐습니다\.$/);
+	expect(await saved()).toMatchObject({ enabled: false, single_alert: true });
+
+	// 폼에서 다른 필드를 고치고, 폼에서 켠다.
+	await row.getByRole("link").click();
+	const one = page.getByRole("radio", { name: /^규칙에 하나/ }), each = page.getByRole("radio", { name: /^그룹마다 하나/ });
+	await expect(one).toBeChecked();
+	await expect(page.locator("#rule-cooldown_seconds-hint")).toContainText("10분이면 09:00에 만든 Alert는 09:10까지 새 그룹을 받습니다.");
+	await page.getByLabel("임계치").fill("6");
+	await page.getByRole("button", { name: "저장" }).click();
+	await expect(notice(page)).toHaveText("저장했습니다. 규칙은 꺼져 있습니다.");
+	expect(await saved()).toMatchObject({ threshold: 6, single_alert: true });
+	await page.locator("#rule-state").getByRole("switch").click();
+	await expect(notice(page)).toHaveText(/규칙을 켰습니다\.$/);
+	expect(await saved()).toMatchObject({ enabled: true, single_alert: true });
+
+	// 그룹 필드를 비운 채로는 서버가 거부한다. 까닭은 이미 보이는 경고 줄이 말하므로 서버의 오류 상자는 만들지 않고, 묶음에 틀렸다고 표시한다.
+	await page.getByLabel("그룹 필드").fill("");
+	await expect(page.locator("#rule-unit-warning")).toBeVisible();
+	await page.getByRole("button", { name: "저장" }).click();
+	await expect(page.locator("#rule-form-error")).toContainText("Alert의 단위");
+	await expect(page.locator("#rule-unit")).toHaveAttribute("aria-invalid", "true");
+	await expect(page.locator("#rule-single_alert-error")).toBeEmpty();
+	await expect(page.locator("#rule-unit-warning")).toBeVisible();
+	await expect(one).toBeFocused();
+	expect(await saved()).toMatchObject({ group_by: "username", single_alert: true });
+
+	// 단위를 바꿔 저장한다. 그룹 필드가 비어 있으면 다시 고를 수 없다.
+	await each.check();
+	await expect(one).toBeDisabled();
+	await page.getByRole("button", { name: "저장" }).click();
+	await expect(notice(page)).toHaveText("저장했습니다. 켜진 규칙이라 바로 적용됩니다.");
+	expect(await saved()).toMatchObject({ group_by: "", single_alert: false, enabled: true });
+	// 그룹 필드의 이름이 길어도 단위의 설명이 화면을 밀어내지 않는다.
+	await page.getByLabel("그룹 필드").fill("attributes." + "a".repeat(80));
+	for (const width of [1280, 320]) {
+		await page.setViewportSize({ width, height: 800 });
+		await expectNoSideScroll(page);
+	}
+});
+
 // 규칙에 하나(single_alert): 실제 서버가 그룹을 Alert 하나에 모으고, 화면이 본 수를 보내 닫는 사이 늘어난 그룹을 놓치지 않는다.
 test("규칙에 하나인 규칙의 Alert는 그룹을 모아 보이고, 새 그룹을 알리며, 닫는 사이 그룹이 늘면 닫지 않는다", async ({ page, request }) => {
 	const run = async (...users) => {
@@ -1119,7 +1174,7 @@ test("규칙에 하나인 규칙의 Alert는 그룹을 모아 보이고, 새 그
 	await run("choi");
 	await drawer(page).getByRole("button", { name: "닫힘으로 변경" }).click();
 	const box = page.locator("#alert-state .alert-grown");
-	await expect(box).toContainText("닫지 않았습니다. 누르는 사이 그룹 1개가 더해졌습니다 (3개 → 4개)");
+	await expect(box).toContainText("닫지 않았습니다. 그 뒤 그룹 1개가 더해졌습니다 (3개 → 4개)");
 	await expect(box.locator("li .mono")).toHaveText('username="choi"');
 	await expect(box).toBeFocused();
 	await expect(state).toHaveText("조사 중");

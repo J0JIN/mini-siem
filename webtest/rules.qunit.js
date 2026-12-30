@@ -48,7 +48,7 @@ QUnit.module("rules.js", function (hooks) {
 	function rule(fields) {
 		return {
 			id: "r1", name: "규칙", description: "설명", enabled: false, query: "action=failure", window_seconds: 300, threshold: 5, group_by: "src_ip", distinct_field: "",
-			severity: 4, cooldown_seconds: 600, schedule_seconds: 15, created_at: UPDATED, updated_at: UPDATED, last_run: null, ...fields,
+			severity: 4, cooldown_seconds: 600, schedule_seconds: 15, single_alert: false, created_at: UPDATED, updated_at: UPDATED, last_run: null, ...fields,
 		};
 	}
 
@@ -348,7 +348,7 @@ QUnit.module("rules.js", function (hooks) {
 		assert.true($("#rule-form fieldset").prop("disabled"));
 		const post = take(POST);
 		assert.deepEqual(post.body, { name: HTML, severity: 3, description: "", query: "action=failure", group_by: "", distinct_field: "", threshold: 5,
-			window_seconds: 300, schedule_seconds: 60, cooldown_seconds: 600, enabled: false });
+			window_seconds: 300, schedule_seconds: 60, cooldown_seconds: 600, single_alert: false, enabled: false });
 		const changed = hashChanged();
 		await post.reply(201, rule({ name: HTML }));
 		await changed;
@@ -608,13 +608,14 @@ QUnit.module("rules.js", function (hooks) {
 		$("#rule-revert").trigger("click");
 	});
 
-	QUnit.test("폼은 세 묶음이고 입력란의 순서는 그대로이며, 저장하는 중에는 묶음의 입력란이 모두 잠긴다", async function (assert) {
+	QUnit.test("폼은 네 묶음이고 억제 시간은 Alert의 단위와 한 묶음이며, 저장하는 중에는 묶음의 입력란이 모두 잠긴다", async function (assert) {
 		await openRule();
 		const ids = function (selector) { return $(selector).map(function () { return this.id.slice(5); }).get(); };
 		assert.deepEqual($("#rule-form .rule-group").map(function () { return $(this).children("legend").text() + ": " + ids($(this).find("input, select, textarea")).join(" "); }).get(), [
-			"기본: name severity description", "탐지 조건: query group_by distinct_field threshold window_seconds", "실행: schedule_seconds cooldown_seconds"]);
+			"기본: name severity description", "탐지 조건: query group_by distinct_field threshold window_seconds", "Alert 만들기: single_alert   cooldown_seconds", "실행: schedule_seconds"]);
 		const fields = ids("#rule-form :is(input, select, textarea)");
-		assert.deepEqual(fields, ["name", "severity", "description", "query", "group_by", "distinct_field", "threshold", "window_seconds", "schedule_seconds", "cooldown_seconds"]);
+		// 단위의 값은 숨은 입력란(single_alert)에 있고 이름 없는 둘은 그것을 고르는 라디오다.
+		assert.deepEqual(fields, ["name", "severity", "description", "query", "group_by", "distinct_field", "threshold", "window_seconds", "single_alert", "", "", "cooldown_seconds", "schedule_seconds"]);
 		const locked = function () { return ids("#rule-form :is(input, select, textarea):disabled"); };
 		assert.deepEqual(locked(), []);
 		type("threshold", "7");
@@ -1303,5 +1304,245 @@ QUnit.module("rules.js", function (hooks) {
 		await changed;
 		await take(LIST).reply(200, { items: [] });
 		assert.equal($("#rules-error").children().length, 0);
+	});
+	// ---- Alert의 단위 (single_alert) ----
+	// PUT은 전체 교체라 이 값을 빼면 서버가 false로 만든다. 규칙을 바꾸는 길마다 본문을 확인한다.
+
+	function unit(value) { $("[name=rule-unit][value=" + value + "]").prop("checked", true).trigger("input"); }
+	function units() { return $("[name=rule-unit]").map(function () { return this.checked; }).get(); }
+	const SINGLE = { single_alert: true };
+
+	QUnit.test.each("규칙에 하나인 규칙을 켜고 꺼도 단위를 그대로 보낸다", { "목록에서 켬": [false, true], "목록에서 끔": [true, true], "폼에서 켬": [false, false], "폼에서 끔": [true, false] },
+		async function (assert, [enabled, inList]) {
+			if (inList) await list(rule({ ...SINGLE, enabled: enabled }));
+			else await openRule({ ...SINGLE, enabled: enabled });
+			toggleButton(inList ? "r1" : "").trigger("click");
+			await take(GET).reply(200, rule({ ...SINGLE, enabled: enabled }));
+			const put = take(PUT);
+			assert.deepEqual(put.body, body({ ...SINGLE, enabled: !enabled }));
+			assert.strictEqual(put.body.single_alert, true);
+			await put.reply(200, rule({ ...SINGLE, enabled: !enabled }));
+			if (inList) assert.true(text("#rules-list small").endsWith(" · Alert는 규칙에 하나"));
+		});
+
+	QUnit.test("다른 필드만 고쳐 저장해도 단위를 그대로 보내고, 단위를 바꾸면 바꾼 값을 보낸다", async function (assert) {
+		await openRule(SINGLE);
+		assert.deepEqual(units(), [false, true]);
+		assert.deepEqual($("[name=rule-unit]").map(function () { return $("#" + $(this).attr("aria-labelledby")).text(); }).get(), ["그룹마다 하나", "규칙에 하나"], "이름은 짧은 글만이다. 설명은 따로 잇는다");
+		assert.true($("#" + $("[name=rule-unit]").eq(1).attr("aria-describedby")).text().startsWith("억제 시간 동안"));
+		type("threshold", "7");
+		submit();
+		await take(GET).reply(200, rule(SINGLE));
+		let put = take(PUT);
+		assert.deepEqual(put.body, body({ ...SINGLE, threshold: 7 }));
+		await put.reply(200, rule({ ...SINGLE, threshold: 7 }));
+		unit(false);
+		assert.false($("#rule-dirty").prop("hidden"), "단위만 바꿔도 저장하지 않은 수정이다");
+		submit();
+		await take(GET).reply(200, rule({ ...SINGLE, threshold: 7 }));
+		put = take(PUT);
+		assert.deepEqual(put.body, body({ threshold: 7, single_alert: false }));
+		await put.reply(200, rule({ threshold: 7 }));
+		assert.deepEqual(units(), [true, false]);
+		assert.true($("#rule-dirty").prop("hidden"));
+	});
+
+	QUnit.test("새 규칙은 그룹마다 하나가 기본이고, 규칙에 하나를 고르면 그렇게 만든다", async function (assert) {
+		await visit("#/rules?id=new");
+		assert.deepEqual(units(), [true, false]);
+		assert.true($("[name=rule-unit]").eq(1).prop("disabled"), "그룹 필드가 비어 고를 수 없다");
+		assert.true(text("#rule-single_alert-hint").startsWith("그룹 필드가 비어 있어 \"규칙에 하나\"를 고를 수 없습니다."));
+		type("name", "n");
+		type("query", "a=b");
+		type("group_by", "username");
+		assert.false($("[name=rule-unit]").eq(1).prop("disabled"));
+		assert.equal(text("#rule-single_alert-hint"), "이미 만든 Alert는 바뀌지 않습니다.");
+		unit(true);
+		assert.true($("#rule-unit-change").prop("hidden"), "저장된 값이 없으면 바꾼 것이 아니다");
+		submit();
+		const post = take(POST);
+		assert.deepEqual([post.body.single_alert, post.body.group_by, post.body.enabled], [true, "username", false]);
+		const changed = hashChanged();
+		await post.reply(201, rule({ ...SINGLE, group_by: "username" }));
+		await changed;
+		await take(GET).reply(200, rule({ ...SINGLE, group_by: "username" }));
+		assert.deepEqual(units(), [false, true]);
+	});
+
+	QUnit.test("단위에 따라 억제 시간의 뜻과 그룹 필드의 안내가 바뀌고, 저장된 값과 다르면 무슨 일이 생기는지 적는다", async function (assert) {
+		await openRule();
+		assert.true(text("#rule-cooldown_seconds-hint").startsWith("10분. 같은 그룹의 Alert를 이 시간 동안 새로 만들지 않습니다. 평가 구간(300초) 이상"));
+		assert.deepEqual([text("#rule-group-unit"), $("#rule-unit-change").prop("hidden")], ["", true]);
+		assert.true($("[name=rule-unit]").eq(1).siblings("small").text().endsWith("예: src_ip 17개가 걸리면 \"src_ip 17개\"인 Alert 1건"));
+		unit(true);
+		assert.true(text("#rule-cooldown_seconds-hint").startsWith("10분. 이 시간 동안 새로 걸린 그룹을 Alert 하나에 더합니다. 10분이면 09:00에 만든 Alert는 09:10까지 새 그룹을 받습니다. 그 뒤에도"));
+		assert.true(text("#rule-cooldown_seconds-hint").endsWith("평가 구간(300초) 이상, 30일(2,592,000초) 이하"));
+		assert.equal(text("#rule-group-unit"), "그룹 필드를 바꾸면 그 뒤의 그룹은 새 Alert에 모입니다.");
+		assert.equal(text("#rule-unit-change"), "단위를 바꿔 저장하면, 지금 억제 중인 그룹이 새 방식으로 한 번 더 나옵니다. Alert 1건으로 나옵니다. 놓치는 것은 없습니다.");
+		// 예의 시각은 입력한 값으로 셈한다. 받침이 없는 "초" 뒤는 "면"이다.
+		const said = function (seconds) { type("cooldown_seconds", seconds); return text("#rule-cooldown_seconds-hint").match(/더합니다\. (.*?)그 뒤에도/)[1]; };
+		assert.equal(said("90"), "90초면 09:00에 만든 Alert는 09:01:30까지 새 그룹을 받습니다. ");
+		assert.equal(said("7200"), "2시간이면 09:00에 만든 Alert는 11:00까지 새 그룹을 받습니다. ");
+		assert.equal(said("86400"), "24시간이면 09:00에 만든 Alert는 다음 날 09:00까지 새 그룹을 받습니다. ");
+		assert.equal(said("2592000"), "720시간이면 09:00에 만든 Alert는 30일 뒤 09:00까지 새 그룹을 받습니다. ");
+		assert.equal(said(""), "", "셈할 수 없으면 예를 적지 않는다");
+		type("group_by", "username");
+		assert.true($("[name=rule-unit]").eq(0).siblings("small").text().endsWith("예: username 17개가 걸리면 Alert 17건"), "필드 이름 뒤에 조사를 붙이지 않는다");
+		$("#rule-revert").trigger("click");
+		assert.deepEqual([units(), $("#rule-unit-change").prop("hidden")], [[true, false], true], "수정 취소는 단위도 되돌린다");
+
+		// 끌 때의 글
+		await visit("#/blank");
+		await openRule(SINGLE);
+		unit(false);
+		assert.equal(text("#rule-unit-change"), "단위를 바꿔 저장하면, 지금 억제 중인 그룹이 새 방식으로 한 번 더 나옵니다. 그룹 수만큼 나옵니다(17개면 Alert 17건). 놓치는 것은 없습니다.");
+		$("#rule-revert").trigger("click");
+	});
+
+	QUnit.test("경고가 보이지 않는 다른 까닭의 단위 오류는 상자로 보이고, 다시 읽어 저장된 단위가 바뀌면 바꿔 저장한다는 글도 다시 그린다", async function (assert) {
+		await openRule();
+		assert.deepEqual([text("#rule-unit-change"), text("#rule-unit-warning-text")], ["", ""], "해당하지 않는 글은 비어 있다. 숨겨도 설명으로는 읽힌다");
+		unit(true);
+		assert.true(text("#rule-unit-change").startsWith("단위를 바꿔 저장하면"));
+		submit();
+		await take(GET).reply(200, rule());
+		await take(PUT).reply(400, { code: "invalid_rule", message: "m", request_id: "r",
+			details: { errors: [{ field: "cooldown_seconds", message: "c" }, { field: "single_alert", message: "서버의 까닭 " + HTML }] } });
+		assert.equal(text("#rule-single_alert-error"), "서버의 까닭 " + HTML);
+		assert.equal($("#rule-single_alert-error img").length, 0);
+		assert.true(text("#rule-form-error").includes("2곳을 고치세요: Alert의 단위, 재알림 억제 시간 (초)"), "화면의 순서로 적는다");
+		assert.equal(document.activeElement, $("[name=rule-unit]")[1], "focus는 화면에서 먼저인 단위다");
+		type("threshold", "9");
+		assert.equal($("#rule-unit").attr("aria-invalid"), "true", "상자로 보인 오류는 저장할 때까지 둔다");
+		// 켜려는데 그사이 다른 곳에서 단위를 바꿨다. 폼은 그대로이고, 이제 저장된 값과 같으므로 글은 사라진다.
+		toggleButton().trigger("click");
+		await take(GET).reply(200, rule({ ...SINGLE, updated_at: new Date().toISOString() }));
+		assert.deepEqual([units(), $("#rule-threshold").val(), text("#rule-unit-change"), $("#rule-unit-change").prop("hidden")], [[false, true], "9", "", true]);
+		$("#rule-revert").trigger("click");
+	});
+
+	QUnit.test("규칙에 하나를 고른 채 그룹 필드를 비우면 고른 것을 바꾸지 않고 경고하며, 서버의 오류는 단위에 보인다", async function (assert) {
+		await openRule(SINGLE);
+		assert.true($("#rule-unit-warning").prop("hidden"));
+		type("group_by", "");
+		assert.deepEqual(units(), [false, true], "몰래 바꾸지 않는다");
+		assert.false($("[name=rule-unit]").eq(1).prop("disabled"));
+		assert.false($("#rule-unit-warning").prop("hidden"));
+		assert.equal(text("#rule-unit-warning"), "그룹 필드가 비어 있으면 \"규칙에 하나\"로 저장할 수 없습니다. 그룹 필드를 쓰거나 \"그룹마다 하나\"를 고르세요.");
+		submit();
+		await take(GET).reply(200, rule(SINGLE));
+		const put = take(PUT);
+		assert.deepEqual([put.body.single_alert, put.body.group_by], [true, ""], "판정은 서버가 한다");
+		await put.reply(400, { code: "invalid_rule", message: "m", request_id: "r", details: { errors: [{ field: "single_alert", message: "서버의 까닭 " + HTML }] } });
+		assert.equal(text("#rule-single_alert-error"), "", "보이는 경고 줄이 같은 말을 한다. 서버의 오류 상자를 따로 만들지 않는다");
+		assert.true(text("#rule-form-error").includes("1곳을 고치세요: Alert의 단위"));
+		assert.equal(document.activeElement, $("[name=rule-unit]")[1], "고른 라디오로 간다");
+		assert.deepEqual([$("#rule-unit").attr("aria-invalid"), $("[name=rule-unit][aria-invalid]").length], ["true", 0], "단추 하나가 아니라 묶음이 틀렸다");
+		assert.true($("#rule-unit").attr("aria-describedby").split(" ").includes("rule-unit-warning-text"), "경고는 낭독기에도 읽힌다");
+		// 그룹 필드를 채우면 까닭이 없어진다. 저장하기 전에도 표시를 지운다.
+		type("group_by", "src_ip");
+		assert.deepEqual([$("#rule-unit").attr("aria-invalid"), $("#rule-unit-warning").prop("hidden"), text("#rule-unit-warning-text")], [undefined, true, ""], "숨긴 경고는 글도 비운다");
+		type("group_by", "");
+		unit(false);
+		assert.true($("#rule-unit-warning").prop("hidden"));
+		assert.equal(text("#rule-unit-change"), "단위를 바꿔 저장하면, 지금 억제 중인 그룹이 새 방식으로 한 번 더 나옵니다. Alert 1건으로 나옵니다. 놓치는 것은 없습니다.", "그룹 필드가 비면 어느 쪽이든 1건이다");
+		assert.true($("[name=rule-unit]").eq(1).prop("disabled"), "이제 고를 수 없다");
+		submit();
+		assert.equal($("#rule-form [aria-invalid]").length, 0);
+		await take(GET).reply(200, rule(SINGLE));
+		await take(PUT).reply(200, rule({ group_by: "" }));
+	});
+
+	QUnit.test("다른 곳에서 단위를 바꿨으면 저장도 켜기도 덮지 않고 바뀐 값을 이름으로 보인다", async function (assert) {
+		await openRule();
+		type("threshold", "7");
+		submit();
+		await take(GET).reply(200, rule(SINGLE));
+		assert.equal(network.count(), 0, "저장하지 않았다");
+		assert.equal(text("#rule-form-error li"), "Alert의 단위: 규칙에 하나");
+		button("내 수정을 버리고 저장된 내용 불러오기").trigger("click");
+		assert.deepEqual(units(), [false, true]);
+
+		await visit("#/blank");
+		await list(rule());
+		toggleButton("r1").trigger("click");
+		await take(GET).reply(200, rule(SINGLE));
+		assert.equal(network.count(), 0, "켜지 않았다");
+		assert.true(text("#rules-notice").startsWith("다른 곳에서 '규칙' 규칙을 고쳤습니다. 켜거나 끄지 않고"));
+		assert.true(text("#rules-list small").endsWith(" · Alert는 규칙에 하나"));
+	});
+
+	QUnit.test("저장하지 않고 떠난 단위의 수정도 돌아오면 되살린다", async function (assert) {
+		await openRule();
+		unit(true);
+		await visit("#/rules");
+		await take(LIST).reply(200, { items: [rule()] });
+		assert.false(text("#rules-list small").includes("규칙에 하나"), "저장된 값은 그대로다");
+		await openRule();
+		assert.deepEqual(units(), [false, true]);
+		assert.equal(text("#rules-notice"), "저장하지 않은 수정을 되살렸습니다.");
+		$("#rule-revert").trigger("click");
+		assert.deepEqual(units(), [true, false]);
+	});
+
+	QUnit.test("규칙에 하나인 규칙의 미리보기, 실행을 묻는 창, 실행한 뒤의 글은 Alert 하나에 모인다고 적는다", async function (assert) {
+		await openRule(SINGLE);
+		$("#rule-preview").trigger("click");
+		await take("POST /api/v1/rules/r1/preview").reply(200, { ...SPAN, truncated: false, detections: [found(), found({ group_key: "src_ip=10.0.0.9" })] });
+		await take(GET).reply(200, rule(SINGLE));
+		assert.equal(text("#rule-check-status"), "미리보기 결과: 임계치를 넘은 그룹 2개", "결과의 글은 지금과 같다");
+		assert.true(text("#rule-result").includes("실행하면 이 가운데 억제 중이 아닌 그룹이 Alert 하나에 모입니다. 이 규칙의 닫지 않은 Alert가 억제 시간(10분) 안에 있으면 거기에 더하고, 없으면 새로 만듭니다."));
+		assert.false(text("#rule-result").includes("1건"), "미리보기는 어느 그룹이 억제 중인지 모른다");
+		$("#rule-run").trigger("click");
+		assert.equal(text("#rule-run-what"), "임계치를 넘은 그룹이 있으면 Alert 1건에 모아 만들거나 열려 있는 Alert에 더하고, 실행 이력을 남깁니다. 꺼져 있는 규칙도 실행합니다. 만든 Alert는 지울 수 없습니다.");
+		await confirmRun(SINGLE);
+		await take("POST /api/v1/rules/r1/run").reply(200, { ...SPAN, truncated: false, detections: [found()] });
+		await takeSummary();
+		await take(GET).reply(200, rule(SINGLE));
+		assert.true(text("#rule-result").includes("Alert 1건을 만들었거나, 열려 있는 Alert에 그룹을 더하거나 값을 갱신했습니다. 억제 시간 안에 이미 닫은 Alert에 있던 그룹은 다시 나오지 않습니다."));
+		assert.equal($("#rule-result p a").attr("href"), format.link("alerts", { rule_id: "r1" }));
+		assert.false(text("#rule-result").includes("실행하면 이 가운데"));
+		// 평가한 뒤 규칙이 바뀌어 있어도(검색 링크는 없음) 글의 단위는 평가를 부탁한 규칙의 것이다.
+		$("#rule-preview").trigger("click");
+		await take("POST /api/v1/rules/r1/preview").reply(200, { ...SPAN, truncated: false, detections: [found()] });
+		await take(GET).reply(200, rule({ ...SINGLE, updated_at: "2026-12-25T00:00:00Z" }));
+		assert.true(text("#rule-result").includes("검색 링크를 만들지 않았습니다"));
+		assert.true(text("#rule-result").includes("Alert 하나에 모입니다"));
+	});
+
+	QUnit.test.each("화면을 연 뒤 다른 곳에서 단위가 바뀐 규칙을 미리 보면 글은 지금 저장된 단위와 억제 시간을 따른다", { "하나로 바뀜": true, "그룹마다로 바뀜": false }, async function (assert, single) {
+		await openRule(single ? {} : SINGLE);
+		$("#rule-preview").trigger("click");
+		await take("POST /api/v1/rules/r1/preview").reply(200, { ...SPAN, truncated: false, detections: [found()] });
+		await take(GET).reply(200, rule({ ...SINGLE, single_alert: single, cooldown_seconds: 1200, updated_at: "2026-12-25T00:00:00Z" }));
+		assert.true(text("#rule-result").includes("검색 링크를 만들지 않았습니다"));
+		assert.equal(text("#rule-result").includes("Alert 하나에 모입니다"), single);
+		assert.equal(text("#rule-result").includes("억제 시간(20분)"), single);
+	});
+
+	QUnit.test("실행한 뒤의 글은 그사이 다른 곳에서 단위가 바뀌어도 실행을 부탁한 규칙의 단위를 따른다", async function (assert) {
+		await openRule(SINGLE);
+		$("#rule-run").trigger("click");
+		await confirmRun(SINGLE);
+		await take("POST /api/v1/rules/r1/run").reply(200, { ...SPAN, truncated: false, detections: [found()] });
+		await takeSummary();
+		await take(GET).reply(200, rule({ ...SINGLE, single_alert: false, updated_at: "2026-12-25T00:00:00Z" }));
+		assert.true(text("#rule-result").includes("Alert 1건을 만들었거나"));
+	});
+
+	QUnit.test("그룹마다 하나인 규칙의 미리보기, 창, 실행한 뒤의 글은 지금과 같다", async function (assert) {
+		await openRule();
+		$("#rule-preview").trigger("click");
+		await take("POST /api/v1/rules/r1/preview").reply(200, { ...SPAN, truncated: false, detections: [found()] });
+		await take(GET).reply(200, rule());
+		assert.false(text("#rule-result").includes("Alert 하나에"));
+		$("#rule-run").trigger("click");
+		assert.equal(text("#rule-run-what"), "임계치를 넘은 그룹이 있으면 Alert를 만들고 실행 이력을 남깁니다. 꺼져 있는 규칙도 실행합니다. 만든 Alert는 지울 수 없습니다.");
+		await confirmRun();
+		await take("POST /api/v1/rules/r1/run").reply(200, { ...SPAN, truncated: false, detections: [found()] });
+		await takeSummary();
+		await take(GET).reply(200, rule());
+		assert.true(text("#rule-result").includes("Alert를 만들거나 갱신했습니다. 억제 시간 안에 이미 닫은 Alert는 바뀌지 않습니다."));
+		assert.equal($("#rule-result p a").length, 0);
 	});
 });

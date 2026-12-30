@@ -812,7 +812,7 @@
 	}
 
 	function grownTitle(from, to) {
-		return "닫지 않았습니다. 누르는 사이 그룹 " + format.count(to - from) + "개가 더해졌습니다 (" + format.count(from) + "개 → " + format.count(to) + "개)";
+		return "닫지 않았습니다. 그 뒤 그룹 " + format.count(to - from) + "개가 더해졌습니다 (" + format.count(from) + "개 → " + format.count(to) + "개)";
 	}
 
 	// 닫지 못한 뒤에 더해진 그룹의 수다. 지금 목록의 앞에서 이만큼이 그것이다. "보내는 수 = from + 이 수"가 늘 참이다.

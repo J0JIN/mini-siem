@@ -2559,9 +2559,18 @@ dialog::backdrop {
 	grid-column: 1 / -1;
 }
 
+/* 억제 시간의 안내는 길다. 칸은 온 폭으로 쓰고 입력란만 다른 칸과 같은 반 폭으로 둔다. */
+#rule-cooldown_seconds {
+	max-width: calc(50% - 8px);
+}
+
 @media (max-width: 720px) {
 	.rule-group {
 		grid-template-columns: minmax(0, 1fr);
+	}
+
+	#rule-cooldown_seconds {
+		max-width: none;
 	}
 }
 
@@ -2603,6 +2612,56 @@ dialog::backdrop {
 .field > [aria-invalid] {
 	border-width: 2px;
 	border-color: var(--error);
+}
+
+/* Alert의 단위: 선택지마다 얻고 잃는 것을 적는다. 고른 쪽은 라디오의 점에 더해 테두리와 왼쪽 선으로도 보인다. */
+.field-name {
+	display: block;
+	margin-bottom: 2px;
+	font-weight: 600;
+}
+
+.units {
+	display: grid;
+	gap: 6px;
+	overflow-wrap: anywhere; /* 설명에 그룹 필드의 이름이 든다. 길면 화면이 가로로 넘친다. */
+}
+
+.units label {
+	display: block;
+	padding: 6px 8px 6px 28px;
+	border: 1px solid var(--border);
+	border-left-width: 3px;
+	border-radius: var(--radius);
+}
+
+.units label:has(:checked) {
+	border-color: var(--accent);
+}
+
+/* 묶음이 틀렸다. 다른 입력란의 오류처럼 붉은 테두리다. 묶음에는 테두리가 없어 고른 선택지에 그린다. 글은 경고 줄이 말한다. */
+.units[aria-invalid] label:has(:checked) {
+	border-color: var(--error);
+}
+
+.units label:has(:disabled) {
+	color: var(--muted);
+}
+
+.units input {
+	float: left;
+	margin: 3px 0 0 -20px;
+}
+
+.units small {
+	display: block;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.unit-note {
+	margin: 4px 0 0;
+	font-size: 12px;
 }
 
 .field > small {
@@ -2909,6 +2968,11 @@ button.danger {
 
 /* 위의 배경색을 덮도록 뒤에 둔다. */
 @media (forced-colors: active) {
+	.units label:has(:checked),
+	.units[aria-invalid] label:has(:checked) {
+		border-color: Highlight;
+	}
+
 	#search-table tr:has(> td > [aria-current]),
 	#alerts-list li:has(> [aria-current]) {
 		outline: 2px solid Highlight;
