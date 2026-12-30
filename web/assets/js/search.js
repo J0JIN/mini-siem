@@ -962,8 +962,9 @@
 				return newSearch(query, { q: query, ...nearby }, "앞뒤 30분");
 			})];
 		// 옆 상세를 연 동안 남는 열. 열 선택에서 끈 열은 남지 않는다. host는 1366px부터다(CSS).
-		const kept = ["시각", "심각도", ...["src_ip", "host"].filter(function (name) { return prefs.columns.includes(name); })
-			.map(function (name) { return name === "host" ? $("<span>").addClass("from-1366").text(", host") : ", " + name; })];
+		// ponytail: 상세를 연 채 열 선택을 바꾸면 이 글은 다음 이벤트를 열 때 맞춰진다.
+		const kept = ["src_ip", "host"].filter(function (name) { return prefs.columns.includes(name); })
+			.map(function (name) { return name === "host" ? $("<span>").addClass("from-1366").text(", host") : ", " + name; });
 
 		return [
 			$("<p>").addClass("event-head").append(
@@ -976,7 +977,7 @@
 			$said,
 			$("<p>").addClass("note").text("밑줄 친 값을 누르면 지금 검색에 조건으로 더합니다." +
 				(navigator.clipboard ? " 복사는 값만 클립보드에 넣고 검색을 바꾸지 않습니다." : "")),
-			$("<p>").attr("id", "search-narrow-note").addClass("note").append("상세를 연 동안에는 표에 ", kept[0], ", ", kept[1], ...kept.slice(2),
+			$("<p>").attr("id", "search-narrow-note").addClass("note").append("상세를 연 동안에는 표에 시각, 심각도", kept,
 				", message 열만 보입니다. 분포와 다른 열은 닫으면 돌아옵니다."),
 			$("<p>").attr("id", "search-wide-note").addClass("note").text("상세를 연 동안에는 분포를 숨깁니다. 닫으면 돌아옵니다."),
 			$("<h3>").append("새 검색 ", $("<small>").text("지금 조건을 버리고 아래 조건으로 다시 찾습니다")),

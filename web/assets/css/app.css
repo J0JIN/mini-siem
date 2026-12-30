@@ -1435,6 +1435,11 @@ dialog::backdrop {
 	font-size: 0.75rem;
 }
 
+/* 버튼이 줄을 키우면 1280×800에서 새 검색이 화면 아래로 밀린다. */
+.event-key .copy {
+	margin-block: -3px;
+}
+
 .drawer h3 small {
 	margin-left: 0.4rem;
 	font-weight: 400;

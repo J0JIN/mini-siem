@@ -721,7 +721,7 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
 			await page.keyboard.press("Enter");
 			await expect(page.locator("#saved-error")).toContainText("같은 이름의 저장된 검색이 있습니다");
 			await page.getByLabel("검색식").fill("host=(");
-			await panel.getByRole("button", { name: "지금 입력한 검색 저장" }).click();
+			await panel.getByRole("button", { name: "모두가 보는 목록에 저장" }).click();
 			await expect(page.locator("#saved-error mark")).toHaveText("(");
 			await expectNoSideScroll(page);
 
@@ -781,7 +781,7 @@ test.describe("옆 상세", () => {
 		expect(Math.abs(now - y), `y가 ${y}에서 ${now}로 움직였다`).toBeLessThan(2);
 	}
 
-	test("1280px에서는 결과 옆에 열고 표에 세 열만 남긴다", async ({ page }) => {
+	test("1280px에서는 결과 옆에 열고 표에 견줄 열만 남긴다", async ({ page }) => {
 		await page.setViewportSize({ width: 1280, height: 800 });
 		await openSearch(page, `source=${source}`);
 		const all = await columns(page);
@@ -789,9 +789,27 @@ test.describe("옆 상세", () => {
 		await page.locator("#search-facets > summary").click(); // 접어 둔 분포는 닫은 뒤에도 접혀 있다.
 		await open(page, 5);
 		expect(await isModal(page)).toBe(false);
-		expect(await columns(page)).toEqual(["timestamp", "severity", "message"]);
+		expect(await columns(page)).toEqual(["timestamp", "severity", "src_ip", "message"]);
 		await expect(page.locator("#search-facets")).toBeHidden();
-		await expect(page.locator("#search-narrow-note")).toBeVisible();
+		await expect(page.locator("#search-narrow-note")).toHaveText("상세를 연 동안에는 표에 시각, 심각도, src_ip, message 열만 보입니다. 분포와 다른 열은 닫으면 돌아옵니다.", { useInnerText: true });
+		const fits = () => page.locator("#search-table").evaluate((el) => el.scrollWidth <= el.clientWidth);
+		expect(await fits(), "표가 가로로 넘치지 않는다").toBe(true);
+		// 1366px부터는 host도 남는다.
+		await page.setViewportSize({ width: 1366, height: 800 });
+		expect(await columns(page)).toEqual(["timestamp", "severity", "host", "src_ip", "message"]);
+		await expect(page.locator("#search-narrow-note")).toHaveText(/시각, 심각도, src_ip, host, message 열만/);
+		expect(await fits(), "표가 가로로 넘치지 않는다").toBe(true);
+		expect((await rows(page).first().locator(".cell-message").boundingBox()).width).toBeGreaterThanOrEqual(160);
+		await expectNoSideScroll(page);
+		await page.setViewportSize({ width: 1365, height: 800 });
+		expect(await columns(page)).toEqual(["timestamp", "severity", "src_ip", "message"]);
+		await page.setViewportSize({ width: 1280, height: 800 });
+		// 열 선택에서 끈 열은 남기지 않는다.
+		const toggle = () => page.evaluate(() => document.querySelector('#search-columns input[value="src_ip"]').click());
+		await toggle();
+		expect(await columns(page)).toEqual(["timestamp", "severity", "message"]);
+		await toggle();
+		expect(await columns(page)).toEqual(["timestamp", "severity", "src_ip", "message"]);
 		await expect(time(page, 5)).toHaveAttribute("aria-current", "true");
 		await expect(page.locator("#search-table [aria-current]")).toHaveCount(1);
 		await expect(page.locator("#event-position")).toHaveText("6 / 100");
@@ -957,7 +975,7 @@ test.describe("옆 상세", () => {
 		}
 	});
 
-	test("맨 위에 있던 모달 상세를 넓혀도 새로 생긴 안내 줄이 가려지지 않는다", async ({ page }) => {
+	test("맨 위에 있던 모달 상세를 넓혀도 맨 위에 있고, 폭에 맞는 안내 줄이 생긴다", async ({ page }) => {
 		await page.setViewportSize({ width: 1279, height: 400 });
 		await openSearch(page, `source=${source}`);
 		await open(page, 0);
@@ -966,7 +984,8 @@ test.describe("옆 상세", () => {
 			await page.setViewportSize({ width, height: 400 });
 			await expect.poll(() => isModal(page)).toBe(!note);
 			expect(await drawer(page).evaluate((el) => [el.scrollTop, el.scrollHeight > el.clientHeight])).toEqual([0, true]);
-			if (note) await expect(page.locator(note)).toBeInViewport({ ratio: 1 });
+			await expect(drawer(page).locator(".event-head")).toBeInViewport({ ratio: 1 });
+			if (note) await expect(page.locator(note)).toBeVisible(); // 안내는 맨 위의 값과 message 아래로 옮겼다.
 		}
 	});
 
