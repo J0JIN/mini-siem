@@ -1,0 +1,417 @@
+<!doctype html>
+<html lang="ko" data-t="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UI-RULES-004 시안 (Alert를 규칙당 하나로) - MiniSIEM</title>
+<!-- 격리된 시안이다. 제품 코드가 아니고 데이터는 모두 합성이다(IP는 문서용 대역).
+     # 뒤로 고른다. 위의 막대로도 바꿀 수 있다.
+     t=light|dark
+     s=form   : 규칙 폼. unit=group|rule(고른 단위), gb=<그룹 필드>(비우면 gb=), saved=group|rule(저장된 값)
+     s=rules  : 규칙 목록, 미리보기와 실행의 글
+     s=overview : Overview의 한 줄. ov=0|1|3(새 그룹이 있는 조사 중 Alert의 수)
+     s=alerts : Alert 목록과 상세. id=1(그룹 17개) 2(그룹 312개) 3(그룹 1개) 4·5(보통 Alert),
+                c1=new|fresh|inv(1번 Alert: 조사 중에 새 그룹 8개 | 아직 아무도 확인하지 않음 | 17개를 확인하고 조사 중),
+                gk=<그룹 값>(그룹 값으로 찾기), race=1(닫는 사이 그룹이 늘어남), hit=1(닫기가 409를 받은 뒤), all=1(모두 보기), sort=added|events, q=<찾는 값> -->
+<style>
+:root {
+	color-scheme: light;
+	--bg: #f3f4f6; --surface: #ffffff; --sunken: #f7f8fa; --hover: #eef0f7; --selected: #e4e8fa;
+	--text: #1a1f26; --text-2: #454e5a; --muted: #5d6773; --border: #d8dce2; --control: #78828d;
+	--accent: #3a4fc0; --on-accent: #ffffff; --error: #b3121d; --ok: #1a6e37; --warn: #a84300; --warn-bg: #fff4e5;
+	--sev5-bg: #b3121d; --sev5-fg: #ffffff; --sev4-bg: #f0a04b; --sev4-fg: #1a1f26; --sev4-line: #b85a00; --sev3-fg: #6f4e00; --sev3-line: #8a6500;
+	--bar: #5b6bb0;
+	--radius: 4px;
+	--sans: "Pretendard Variable", Pretendard, "Segoe UI", system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
+	--mono: ui-monospace, "SF Mono", Consolas, "Cascadia Mono", "D2Coding", monospace;
+}
+html[data-t="dark"] {
+	color-scheme: dark;
+	--bg: #0f1215; --surface: #1b2026; --sunken: #161a1f; --hover: #232a36; --selected: #2a3150;
+	--text: #e3e6ea; --text-2: #bcc3cb; --muted: #98a2ad; --border: #363e48; --control: #7d8792;
+	--accent: #98a8ff; --on-accent: #10141a; --error: #ff8b8b; --ok: #6cc788; --warn: #f59a5c; --warn-bg: #33260f;
+	--sev5-bg: #e5484d; --sev5-fg: #14171b; --sev4-bg: #e8904a; --sev4-fg: #14171b; --sev4-line: #e8904a; --sev3-fg: #e0b34d; --sev3-line: #e0b34d;
+	--bar: #8794d6;
+}
+* { box-sizing: border-box; }
+html { font: 13px/1.45 var(--sans); background: var(--bg); color: var(--text); }
+body { margin: 0; }
+button, select, input, textarea { font: inherit; color: inherit; }
+button, select, input { min-height: 28px; padding: 0 10px; border: 1px solid var(--control); border-radius: var(--radius); background: var(--surface); }
+textarea { width: 100%; padding: 6px 8px; border: 1px solid var(--control); border-radius: var(--radius); background: var(--surface); }
+button { cursor: pointer; }
+button:disabled { color: var(--muted); border-color: var(--border); cursor: default; }
+button.primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 600; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+a { color: var(--accent); }
+ul { margin: 0; padding: 0; list-style: none; }
+h2, h3, p, dl, dd { margin: 0; }
+.mono { font-family: var(--mono); font-size: 0.923em; }
+.muted, .note { color: var(--muted); }
+.note { margin: 4px 0; font-size: 0.923rem; }
+.num { font-variant-numeric: tabular-nums; }
+.vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* 시안을 고르는 막대. 제품에는 없다. */
+#mock { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; padding: 6px 12px; background: var(--text); color: var(--bg); font-size: 12px; }
+#mock a { color: inherit; padding: 2px 6px; border-radius: 3px; text-decoration: none; border: 1px solid transparent; }
+#mock a[aria-current] { border-color: currentColor; font-weight: 700; }
+#mock b { opacity: 0.7; font-weight: 400; }
+
+/* 틀 */
+#top { position: sticky; top: 0; z-index: 2; display: flex; gap: 16px; align-items: center; height: 44px; padding: 0 16px; border-bottom: 1px solid var(--border); background: var(--surface); }
+#top strong { font-size: 14px; }
+#top .right { margin-left: auto; color: var(--text-2); }
+#shell { display: grid; grid-template-columns: 176px minmax(0, 1fr); }
+#nav { position: sticky; top: 44px; align-self: start; padding: 8px 0; }
+#nav a { display: block; padding: 7px 16px 7px 20px; color: var(--text-2); text-decoration: none; }
+#nav a[aria-current] { background: var(--selected); color: var(--text); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
+main { min-width: 0; padding: 12px 16px 48px; border-left: 1px solid var(--border); min-height: calc(100vh - 80px); }
+@media (max-width: 720px) { #shell { grid-template-columns: minmax(0, 1fr); } #nav { position: static; display: flex; } main { border-left: 0; padding: 8px; } }
+.panel { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.panel > h2 { padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 14px; }
+.panel > h2 small { font-weight: 400; color: var(--muted); font-size: 12px; margin-left: 8px; }
+h3 { font-size: 1rem; }
+
+/* 심각도와 상태: 제품과 같다. */
+.severity { display: inline-block; min-height: 18px; padding: 0 7px 1px; border-radius: 3px; font-size: 0.923rem; font-weight: 600; white-space: nowrap; line-height: calc(1.5em - 1px); }
+.severity-5 { background: var(--sev5-bg); color: var(--sev5-fg); }
+.severity-4 { background: var(--sev4-bg); color: var(--sev4-fg); }
+.severity-3 { padding: 0 6px 1px; border: 1px solid var(--sev3-line); color: var(--sev3-fg); }
+.severity-2, .severity-1 { color: var(--text-2); font-weight: 400; }
+.st { white-space: nowrap; }
+.st::before { content: ""; display: inline-block; width: 11px; height: 11px; margin-right: 6px; border: 2px solid currentColor; border-radius: 50%; vertical-align: -1px; }
+.st-open { font-weight: 600; }
+.st-open::before { background: radial-gradient(currentColor 0 2.5px, transparent 3px); }
+.st-investigating { color: var(--text-2); }
+.st-investigating::before { background: linear-gradient(90deg, currentColor 50%, transparent 50%); }
+.st-closed { color: var(--muted); }
+.st-closed::before { background: currentColor; }
+
+/* ---- 규칙 폼 ---- */
+.rform fieldset { margin: 0 0 12px; padding: 10px 12px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; }
+.rform legend { padding: 0 6px; font-weight: 600; }
+.rform .field { display: grid; gap: 2px; align-content: start; }
+.rform .wide { grid-column: 1 / -1; }
+.rform label, .rform .lab { color: var(--text-2); font-size: 12px; font-weight: 600; }
+.rform small { color: var(--muted); }
+.rform input[type=text], .rform input[type=number] { width: 100%; font-family: var(--mono); }
+@media (max-width: 720px) { .rform fieldset { grid-template-columns: minmax(0, 1fr); } }
+/* 두 선택지는 라디오다. 선택지마다 무엇이 달라지는지 아래에 적는다. */
+.unit { display: grid; gap: 6px; }
+.unit label { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 0 6px; align-items: start; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius); color: var(--text); font-size: 1rem; font-weight: 400; cursor: pointer; }
+.unit label:has(:checked) { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.unit label:has(:disabled) { color: var(--muted); cursor: default; }
+.unit input { min-height: 0; width: 14px; height: 14px; margin: 3px 0 0; padding: 0; }
+.unit b { display: block; }
+.unit span { grid-column: 2; color: var(--text-2); font-size: 12px; }
+.warn { margin: 4px 0 0; padding: 6px 8px; border: 1px solid var(--warn); border-radius: var(--radius); background: var(--warn-bg); }
+.warn::before { content: "⚠ "; color: var(--warn); }
+.state::before { content: "⚠ "; color: var(--warn); }
+
+/* ---- 규칙 목록과 미리보기 ---- */
+.rlist li { display: grid; grid-template-columns: 4.4rem 4.6rem minmax(0, 1fr) auto; gap: 0 0.75rem; align-items: baseline; padding: 6px 12px; }
+.rlist li + li { border-top: 1px solid var(--border); }
+.rlist small { display: block; color: var(--text-2); }
+.rlist .on { font-weight: 600; }
+.det li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; padding: 4px 0; border-top: 1px solid var(--border); }
+.det small { grid-column: 1 / -1; color: var(--muted); font-family: var(--mono); }
+
+/* ---- Alerts ---- */
+.bar { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; min-height: 28px; margin: 0 0 6px; font-weight: 600; }
+#work { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 12px; align-items: start; }
+.alist { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.alist li { display: grid; grid-template-columns: 9.3rem 4.6rem minmax(0, 1fr) 5.2rem 6.6rem; align-items: baseline; gap: 0 0.75rem; padding: calc((28px - 1.45em) / 2) 12px; }
+.alist li + li { border-top: 1px solid var(--border); }
+.alist .time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.alist a { overflow-wrap: anywhere; color: var(--text); text-decoration-color: color-mix(in srgb, currentColor 49%, transparent); text-underline-offset: 3px; }
+.alist .cnt { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.alist .sub { grid-column: 1 / -1; color: var(--text-2); font-size: 12px; }
+.alist .sub:empty { display: none; }
+.alist .sub span + span::before { content: " · "; color: var(--muted); font-weight: 400; }
+.alist li[aria-current] { background: var(--selected); box-shadow: inset 3px 0 0 var(--accent); }
+.added { font-weight: 600; }
+.added::before { content: "＋ "; }
+@media (min-width: 1280px) {
+	#work.side { grid-template-columns: minmax(0, 1fr) 440px; }
+	#drawer { position: sticky; top: 52px; max-height: calc(100vh - 76px); overflow-y: auto; }
+}
+@media (min-width: 1600px) { #work.side { grid-template-columns: minmax(0, 1fr) 480px; } }
+@media (min-width: 1280px) and (max-width: 1599px) { #work.side .alist li { grid-template-columns: 9.3rem 4.6rem minmax(0, 1fr) 5.2rem; } #work.side .alist .cnt { display: none; } }
+@media (max-width: 1100px) {
+	.alist li { grid-template-columns: 4.6rem 5.4rem minmax(0, 1fr) auto; row-gap: 1px; padding-block: 6px; }
+	.alist a { grid-column: 1 / -1; order: -1; } .alist .time { order: 1; } .alist .cnt { order: 2; } .alist .sub { order: 3; }
+}
+@media (max-width: 1279px) { #drawer { position: fixed; inset: 0 0 0 auto; z-index: 5; width: min(40rem, 100%); overflow-y: auto; border-radius: 0; box-shadow: 0 0 0 100vmax rgb(0 0 0 / 40%); } }
+#drawer { padding: 0 12px 12px; }
+#drawer header { position: sticky; top: 0; z-index: 1; display: flex; gap: 8px; align-items: center; padding: 10px 0 8px; background: var(--surface); }
+#drawer header h2 { flex: 1; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+#drawer h3 { margin: 12px 0 4px; scroll-margin-top: var(--head, 52px); }
+#drawer dl { display: grid; grid-template-columns: 6rem minmax(0, 1fr); }
+#drawer dt, #drawer dd { padding: 4px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+#drawer dt { color: var(--muted); }
+.glance { display: flex; flex-wrap: wrap; gap: 2px 14px; align-items: baseline; padding: 6px 0 2px; border-top: 1px solid var(--border); }
+.glance a { color: var(--text); text-underline-offset: 3px; }
+.acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px 0 8px; }
+.errbox { margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--error); border-left-width: 4px; border-radius: var(--radius); }
+.figs { display: flex; flex-wrap: wrap; gap: 8px 28px; align-items: end; padding: 10px 12px; }
+.figs .big b { display: block; font-size: 26px; line-height: 1.2; }
+.figs span b { margin-left: 6px; }
+.ovnew { margin: 0; padding: 4px 12px 8px; }
+.ovnew a { color: var(--text); text-underline-offset: 3px; }
+.errbox strong, .infobox strong { display: block; }
+.infobox { margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--control); border-left: 4px solid var(--text); border-radius: var(--radius); background: var(--sunken); }
+.filters { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: end; padding: 10px 12px; margin-bottom: 8px; }
+.filters label { display: grid; gap: 2px; color: var(--text-2); font-size: 12px; }
+
+/* 그룹 목록. 한 그룹이 두 줄이다: 값과 이벤트 수 / 처음 ~ 마지막 시각과 더해진 시각. */
+.gtools { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin: 4px 0; }
+.gtools input { flex: 1; min-width: 8rem; }
+.gbox { border: 1px solid var(--border); border-radius: var(--radius); }
+.gbox.all { max-height: 21rem; overflow-y: auto; }
+.glist li { padding: 4px 8px; border-top: 1px solid var(--border); }
+.glist li:first-child { border-top: 0; }
+.glist .g1 { display: flex; gap: 8px; align-items: baseline; }
+.glist .g1 a, .glist .g1 > .mono { min-width: 0; overflow-wrap: anywhere; }
+.glist .cnt { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.glist small { display: block; color: var(--muted); font-variant-numeric: tabular-nums; }
+.glist li.new { box-shadow: inset 3px 0 0 var(--text); }
+.mark { flex: none; padding: 0 5px; border: 1px solid var(--text); border-radius: 3px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.glist li.cutline { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; padding: 6px 8px; background: var(--sunken); box-shadow: inset 0 2px 0 var(--text); }
+.glist li.cutline span { font-weight: 600; }
+.glist li.cutline small { flex-basis: 100%; }
+@media (forced-colors: active) {
+	.alist li[aria-current] { outline: 2px solid Highlight; outline-offset: -2px; }
+	.st::before { forced-color-adjust: none; color: CanvasText; }
+	.glist li.new, .unit label:has(:checked) { outline: 1px solid CanvasText; outline-offset: -1px; }
+}
+</style>
+</head>
+<body>
+<div id="mock"></div>
+<div id="top"><strong>MiniSIEM</strong><span class="right">수집 정상 · 열린 Alert 3건 · analyst01</span></div>
+<div id="shell"><nav id="nav" aria-label="화면"></nav><main id="main"></main></div>
+<script>
+"use strict";
+const DEF = { t: "light", s: "form", unit: "rule", gb: "src_ip", saved: "group", id: "", c1: "new", ov: "1", gk: "", race: "", hit: "", all: "", sort: "added", q: "" };
+const state = () => ({ ...DEF, ...Object.fromEntries(new URLSearchParams(location.hash.slice(1))) });
+function setHash(change) {
+	const next = { ...state(), ...change };
+	for (const k of Object.keys(next)) if (next[k] === DEF[k]) delete next[k];
+	history.replaceState(null, "", "#" + new URLSearchParams(next));
+}
+const go = change => { setHash(change); render(); };
+addEventListener("hashchange", render);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const SEV = ["", "정보", "낮음", "보통", "높음", "치명"], ST = { open: "열림", investigating: "조사 중", closed: "닫힘" };
+const sev = n => `<span class="severity severity-${n}">${n} ${SEV[n]}</span>`;
+const st = s => `<span class="st st-${s}">${ST[s]}</span>`;
+const cnt = n => n.toLocaleString("ko-KR");
+const p2 = n => String(n).padStart(2, "0");
+
+// ---- 규칙 폼 ----
+// 억제 시간의 뜻은 Alert의 단위에 따라 달라진다. 안내 글이 그것을 따라 바뀐다.
+function sceneForm(s) {
+	const g = s.gb, rule = s.unit === "rule";
+	const changed = s.unit !== s.saved;
+	return `<p><a href="#">규칙 목록으로</a></p><h2 style="font-size:16px;margin-bottom:8px">반복 로그인 실패</h2>
+	<form class="rform" onsubmit="return false">
+	<fieldset><legend>탐지 조건</legend>
+		<div class="field wide"><label for="r-q">검색식</label><input id="r-q" type="text" value="category=authentication action=failure"></div>
+		<div class="field"><label for="r-gb">그룹 필드</label><input id="r-gb" type="text" value="${esc(g)}" autocomplete="off"><small>이 필드의 값마다 따로 셉니다. 비우면 전체를 한 그룹으로 셉니다.${rule && g ? " 그룹 필드를 바꾸면 그 뒤의 그룹은 새 Alert에 모입니다." : ""}</small></div>
+		<div class="field"><label for="r-th">임계치</label><input id="r-th" type="number" value="5"><small>그룹의 이벤트가 이 수 이상이면 탐지합니다.</small></div>
+		<div class="field"><label for="r-w">평가 구간 (초)</label><input id="r-w" type="number" value="300"><small>5분. 최근 이만큼을 봅니다.</small></div>
+	</fieldset>
+	<fieldset><legend>실행</legend>
+		<div class="field"><label for="r-s">실행 간격 (초)</label><input id="r-s" type="number" value="15"><small>15초. 켜져 있으면 이 간격으로 실행합니다.</small></div>
+	</fieldset>
+	<fieldset><legend>Alert 만들기</legend>
+		<div class="field wide" role="radiogroup" aria-labelledby="r-unit-l" aria-describedby="r-unit-h">
+			<span class="lab" id="r-unit-l">Alert의 단위</span>
+			<div class="unit">
+				<label><input type="radio" name="unit" value="group" ${rule ? "" : "checked"}><b>그룹마다 하나</b>
+					<span>임계치를 넘은 그룹마다 Alert를 따로 만듭니다. 상태와 담당자를 그룹마다 따로 정합니다.${g ? ` 예: ${esc(g)} 17개가 걸리면 Alert 17건` : ""}</span></label>
+				<label><input type="radio" name="unit" value="rule" ${rule ? "checked" : ""} ${!g && !rule ? "disabled" : ""}><b>규칙에 하나</b>
+					<span>억제 시간 동안 임계치를 넘은 그룹을 Alert 하나에 모읍니다. 상태와 담당자는 하나이고, 그룹 하나만 닫거나 다른 사람에게 줄 수 없습니다. 조사 중에 새 그룹이 더해지면 상태는 그대로 두고 "새 그룹"으로 표시합니다.${g ? ` 예: ${esc(g)} 17개가 걸리면 "${esc(g)} 17개"인 Alert 1건` : ""}</span></label>
+			</div>
+			<small id="r-unit-h">${!g && !rule ? "그룹 필드가 비어 있어 \"규칙에 하나\"를 고를 수 없습니다. 전체를 한 그룹으로 세므로 Alert는 이미 하나씩 생깁니다." : "이미 만든 Alert는 바뀌지 않습니다."}</small>
+			${!g && rule ? `<p class="warn" role="alert">그룹 필드가 비어 있으면 "규칙에 하나"로 저장할 수 없습니다. 그룹 필드를 쓰거나 "그룹마다 하나"를 고르세요.</p>` : ""}
+			${changed && !(!g && rule) ? `<p class="note"><span class="state"></span>단위를 바꿔 저장하면, 지금 억제 중인 그룹이 새 방식으로 한 번 더 나옵니다. ${rule ? "Alert 1건으로 나옵니다." : "그룹 수만큼 나옵니다(17개면 Alert 17건)."} 놓치는 것은 없습니다.</p>` : ""}
+		</div>
+		<div class="field wide"><label for="r-c">재알림 억제 시간 (초)</label><input id="r-c" type="number" value="600" style="max-width:12rem">
+			<small>10분. ${rule ?
+				"이 시간 동안 새로 걸린 그룹을 Alert 하나에 더합니다. 10분이면 09:00에 만든 Alert는 09:10까지 새 그룹을 받습니다. 그 뒤에도 이어지면 새 Alert가 생기고, 이미 든 그룹도 다시 걸리면 거기에 듭니다." :
+				"같은 그룹의 Alert를 이 시간 동안 새로 만들지 않습니다."} 평가 구간(300초) 이상, 30일(2,592,000초) 이하</small></div>
+	</fieldset>
+	<div class="acts"><button type="submit" class="primary">저장</button><button type="button">수정 취소</button></div></form>
+	<p class="note">시안: 그룹 필드를 지우거나 단위를 바꾸면 안내 글이 바뀝니다. 저장된 값은 "${s.saved === "rule" ? "규칙에 하나" : "그룹마다 하나"}"로 쳤습니다.</p>`;
+}
+
+// ---- 규칙 목록과 미리보기 ----
+function sceneRules() {
+	const rows = [[4, "반복 로그인 실패", "src_ip마다 5분 동안 5건 이상 · 15초마다 실행 · Alert는 규칙에 하나"], [4, "같은 호스트의 반복 악성코드 차단", "host마다 5분 동안 3건 이상 · 15초마다 실행 · Alert는 규칙에 하나"],
+		[3, "여러 IP에서 같은 계정 사용", "username마다 10분 동안 서로 다른 src_ip 3개 이상 · 1분마다 실행"], [5, "치명 이벤트", "5분 동안 1건 이상 · 15초마다 실행"]];
+	return `<p class="bar">규칙 4개 중 4개 켜짐 · 2026-12-30 09:09:38 기준</p>
+	<ul class="rlist panel" aria-label="규칙">${rows.map(r => `<li><span class="on">켜짐</span>${sev(r[0])}<div><a href="#">${r[1]}</a><small>${r[2]}</small></div><span class="muted">성공 · 2026-12-30 09:09:34</span></li>`).join("")}</ul>
+	<p class="note">"그룹마다 하나"(기본)인 규칙의 줄은 지금과 같습니다. "규칙에 하나"일 때만 끝에 적습니다.</p>
+	<section class="panel" style="margin-top:16px;padding:10px 12px"><h3>저장된 규칙 시험 <small class="muted" style="font-weight:400">반복 로그인 실패 · Alert는 규칙에 하나</small></h3>
+		<div class="acts"><button type="button">미리보기</button><button type="button">지금 실행…</button></div>
+		<p role="status" style="font-weight:600">미리보기 결과: 임계치를 넘은 그룹 17개</p>
+		<p class="note">2026-12-30 09:04:38 ~ 09:09:38의 이벤트를 저장된 규칙으로 평가했습니다. Alert는 만들지 않았습니다.</p>
+		<p class="note"><b>실행하면 이 가운데 억제 중이 아닌 그룹이 Alert 하나에 모입니다.</b> 이 규칙의 닫지 않은 Alert가 억제 시간(10분) 안에 있으면 거기에 더하고, 없으면 새로 만듭니다. 억제 중인 그룹은 이미 든 Alert에서 값만 바뀝니다.</p>
+		<ul class="det">${GROUPS.slice(0, 4).map(g => `<li><a class="mono" href="#">${g.key}</a><span class="num">${g.events}건</span><small>2026-12-30 ${g.first}.435 ~ 2026-12-30 ${g.last}.983</small></li>`).join("")}<li class="muted">… (나머지 13개)</li></ul>
+		<h3 style="margin-top:12px">지금 실행한 뒤의 글</h3>
+		<p role="status" style="font-weight:600">실행 결과: 임계치를 넘은 그룹 17개</p>
+		<p class="note">2026-12-30 09:04:38 ~ 09:09:38의 이벤트를 저장된 규칙으로 평가했습니다. Alert 1건을 만들었거나, 열려 있는 Alert에 그룹을 더했습니다. 억제 시간 안에 이미 닫은 Alert에 있던 그룹은 다시 나오지 않습니다. <a href="#">이 규칙의 Alert</a></p>
+		<h3 style="margin-top:12px">실행을 묻는 창의 글</h3>
+		<p class="note" style="color:var(--text)">임계치를 넘은 그룹이 있으면 Alert 1건에 모아 만들거나 열려 있는 Alert에 더하고, 실행 이력을 남깁니다. 꺼져 있는 규칙도 실행합니다. 만든 Alert는 지울 수 없습니다.</p>
+	</section>`;
+}
+
+// ---- Alert ----
+const IPS = ["203.0.113.80", "203.0.113.217", "203.0.113.139", "203.0.113.108", "198.51.100.64", "198.51.100.171", "192.0.2.78", "192.0.2.14", "203.0.113.5",
+	"198.51.100.9", "192.0.2.201", "203.0.113.66", "198.51.100.230", "192.0.2.133", "203.0.113.251", "198.51.100.47", "192.0.2.90"];
+// 서버는 최근에 더해진 순서로 준다. 앞의 8개는 09:06:04에, 뒤의 9개는 Alert를 만든 09:05:49에 더해졌다.
+const GROUPS = IPS.map((ip, i) => ({ key: "src_ip=" + ip, events: 5 + (i * 7) % 9, first: `09:0${1 + i % 4}:${p2(2 + i * 3)}`, last: `09:05:${p2(57 - i * 2)}`, added: i < 8 ? "09:06:04" : "09:05:49" }));
+const LATE = [{ key: "src_ip=198.51.100.88", events: 6, first: "09:08:51", last: "09:09:44", added: "09:09:49" }, { key: "src_ip=192.0.2.240", events: 5, first: "09:09:02", last: "09:09:47", added: "09:09:49" }];
+const MANY = Array.from({ length: 312 }, (_, i) => ({ key: `host="ws-${String(1312 - i).padStart(4, "0")}"`, events: 3 + (i * 5) % 4, first: `08:${p2(58 - i % 50)}:${p2(i % 60)}`, last: `09:0${i % 6}:${p2((i * 7) % 60)}`, added: `09:0${5 - Math.floor(i / 60)}:${p2([49, 34, 19, 4][i % 4])}`, hashed: i === 3 }));
+const ALERTS = [
+	{ n: 1, sev: 4, at: "09:05:49", rule: "반복 로그인 실패", field: "src_ip", who: "분석가 A", groups: GROUPS, q: "category=authentication action=failure" },
+	{ n: 2, sev: 4, at: "09:01:19", rule: "같은 호스트의 반복 악성코드 차단", field: "host", status: "open", confirmed: 0, who: "", groups: MANY, q: "category=malware action=blocked" },
+	{ n: 3, sev: 3, at: "09:05:49", rule: "여러 IP에서 같은 계정 사용", field: "username", distinct: "src_ip", status: "open", confirmed: 0, who: "", groups: [{ key: 'username="svc-backup-nightly"', events: 14, distinct: 4, first: "08:58:10", last: "09:05:31", added: "09:05:49" }], q: "category=authentication action=success" },
+	{ n: 4, sev: 5, at: "09:06:10", rule: "치명 이벤트", status: "open", who: "", plain: true, events: 2, q: "severity=5" },
+	{ n: 5, sev: 4, at: "08:41:07", rule: "반복 로그인 실패(예전 설정)", status: "closed", who: "", plain: true, key: "src_ip=203.0.113.5", events: 9, q: "category=authentication action=failure" },
+].sort((a, b) => b.at.localeCompare(a.at));
+// 1번 Alert의 세 경우. new: 9개를 보고 조사 중으로 바꾼 뒤 8개가 더해짐(상태는 그대로). fresh: 아직 아무도 상태를 바꾸지 않음. inv: 17개를 확인하고 조사 중.
+const C1 = { new: ["investigating", 9], fresh: ["open", 0], inv: ["investigating", 17] };
+let done = null; // 시안에서 1번 Alert의 상태를 바꾼 결과: [상태, 확인한 그룹 수]
+function view(a, s) {
+	if (a.plain) return { ...a, groups: [], fresh: 0 };
+	const groups = a.n === 1 && s.hit ? [...LATE, ...a.groups] : a.groups;
+	const [status, confirmed] = a.n === 1 ? done || C1[s.c1] : [a.status, a.confirmed];
+	// "새 그룹"은 마지막으로 확인한 수(confirmed_group_count) 뒤에 더해진 그룹이다. 0이면 아무도 확인하지 않았으므로 표시하지 않는다. 닫는 사이에 더해진 것(409)은 늘 표시한다.
+	const fresh = a.n === 1 && done ? 0 : Math.max(confirmed ? groups.length - confirmed : 0, groups.length - a.groups.length);
+	return { ...a, groups, status, confirmed, fresh, isNew: new Set(groups.slice(0, fresh).map(g => g.key)),
+		title: groups.length > 1 ? `${a.rule}: ${a.field} ${cnt(groups.length)}개` : `${a.rule}: ${groups[0].key}`, sum: groups.reduce((n, g) => n + g.events, 0) };
+}
+
+function sceneAlerts(s) {
+	const gk = s.gk.trim(), bad = gk && !/^[\w.]+=\S+$/.test(gk); // 값만 적거나 조건이 둘이면 서버가 400을 준다.
+	const plain = k => (k || "").replace(/"/g, ""); // 서버는 따옴표가 없어도 찾는다.
+	const list = ALERTS.map(a => view(a, s)).filter(a => !gk || bad || plain(a.key) === plain(gk) || a.groups.some(g => plain(g.key) === plain(gk)));
+	const cur = list.find(a => String(a.n) === s.id);
+	const rows = list.map(a => `<li data-n="${a.n}" ${cur === a ? 'aria-current="true"' : ""}><span class="time">2026-12-30 ${a.at}</span>${sev(a.sev)}<a href="#" data-id="${a.n}">${esc(a.plain ? a.rule.replace("(예전 설정)", "") + (a.key ? ": " + a.key : "") : a.title)}</a>${st(a.status)}
+		<span class="cnt">${a.plain ? `이벤트 ${cnt(a.events)}건` : `그룹 ${cnt(a.groups.length)}개`}</span>
+		<span class="sub">${a.who ? `<span>담당자 ${a.who}</span>` : ""}${a.fresh ? `<span class="added">새 그룹 ${a.fresh}개</span>` : ""}${gk && !bad && !a.plain && a.groups.length > 1 ? `<span>${esc(gk)} 포함</span>` : ""}</span></li>`).join("");
+	return `<form class="panel filters" onsubmit="return false"><label>상태<select><option>전체</option></select></label><label>심각도<select><option>전체</option></select></label>
+		<label>규칙<select><option>전체</option></select></label>
+		<label>그룹<input type="text" id="f-gk" class="mono" value="${esc(s.gk)}" placeholder="src_ip=203.0.113.5" autocomplete="off" spellcheck="false" aria-describedby="f-gk-h f-gk-e" ${bad ? 'aria-invalid="true"' : ""} style="width:15rem"></label>
+		<label>만든 시각<select><option>전체</option></select></label><button type="submit" class="primary" id="f-go">조회</button>
+		<small id="f-gk-h" class="note" style="flex-basis:100%;margin:0">그룹은 필드=값으로 적습니다. 예: src_ip=203.0.113.5, username=alice</small>
+		<div id="f-gk-e" role="alert" style="flex-basis:100%">${bad ? `<p class="errbox" style="margin:0"><strong>그룹: 조회하지 않았습니다</strong>필드=값 하나로 적으세요. 값만 적거나 조건을 둘 이상 적을 수 없습니다.</p>` : ""}</div></form>
+		<p class="bar" role="status">Alert ${list.length}건${gk && !bad ? ` · 그룹 ${esc(gk)}` : ""} · 2026-12-30 09:09:38 기준 (UTC+09:00)</p>
+		<div id="work" class="${cur ? "side" : ""}"><ul class="alist" aria-label="Alert, 만든 시각의 최신순">${rows || `<li><span class="sub">조건에 맞는 Alert가 없습니다.</span></li>`}</ul>${cur ? drawer(cur, s) : ""}</div>`;
+}
+
+const amount = (g, a) => (a.distinct ? `서로 다른 ${a.distinct} ${g.distinct}개 · ` : "") + `이벤트 ${g.events}건`;
+function groupSection(a, s) {
+	let gs = a.groups;
+	const total = gs.length, q = s.q.trim().toLowerCase();
+	if (q) gs = gs.filter(g => g.key.toLowerCase().includes(q));
+	if (s.sort === "events") gs = [...gs].sort((x, y) => y.events - x.events);
+	const shown = s.all || q ? gs : gs.slice(0, Math.max(10, a.fresh));
+	const line = s.sort === "added" && !q && a.fresh > 0 && total > a.fresh; // 새 그룹과 확인한 그룹 사이의 금
+	const ok = a.confirmed > 0 && !s.hit;                                    // 확인 버튼은 조사 중이고 확인한 적이 있는 Alert에만 있다.
+	const li = (g, i) => `<li class="${a.isNew.has(g.key) ? "new" : ""}"><div class="g1">${g.hashed ? `<span class="mono">${esc(g.key.slice(0, 12))}… <small style="display:inline">(값이 길어 줄여 저장됨. 검색으로 바로 찾을 수 없음)</small></span>` : `<a class="mono" href="#" ${i === 0 ? 'id="g-first"' : ""} title="이 그룹의 이벤트를 Search에서 찾기">${esc(g.key)}</a>`}${a.isNew.has(g.key) ? `<span class="mark">새로</span>` : ""}<span class="cnt">${amount(g, a)}</span></div>
+		<small>12-30 ${g.first} ~ ${g.last} · ${g.added}에 더해짐</small></li>` +
+		(line && i === a.fresh - 1 ? `<li class="cutline" id="g-cut"><span>여기까지 새 그룹 ${a.fresh}개</span>${ok ? `<button type="button" id="g-ok">새 그룹 확인</button><small>누르면 모든 사람의 화면에서 새 그룹 표시가 사라집니다. 상태는 바뀌지 않습니다.</small>` : ""}</li>` : "");
+	return `<h3 id="d-groups" tabindex="-1">그룹 <small class="muted" style="font-weight:400">${a.field} ${cnt(total)}개${a.fresh ? ` · 새 그룹 ${a.fresh}개` : ""}</small></h3>
+		${a.fresh && ok ? `<p class="infobox"><b>새 그룹 ${a.fresh}개</b> · 마지막으로 확인한 ${a.confirmed}개 뒤에 더해졌습니다. <a href="#g-first" id="g-jump">아래 목록으로</a></p>` : ""}
+		<p class="note">값을 누르면 그 그룹의 이벤트를 Search에서 찾습니다(규칙의 검색식 + 그 값, 그룹의 처음 ~ 마지막 시각).${total === 1 ? " 억제 시간 동안 새로 걸린 그룹이 여기에 더해집니다." : ""}</p>
+		${total > 10 ? `<div class="gtools"><input type="search" id="g-q" value="${esc(s.q)}" placeholder="값으로 찾기" aria-label="그룹의 값으로 찾기"><label>순서 <select id="g-sort"><option value="added" ${s.sort === "added" ? "selected" : ""}>최근에 더해진 순</option><option value="events" ${s.sort === "events" ? "selected" : ""}>이벤트 많은 순</option></select></label></div>` : ""}
+		<div class="gbox ${s.all || q ? "all" : ""}" ${s.all || q ? 'tabindex="0" role="group" aria-label="그룹 목록"' : ""}><ul class="glist">${shown.map(li).join("") || `<li class="muted">"${esc(s.q)}"가 든 그룹이 없습니다.</li>`}</ul></div>
+		${a.fresh && ok && !line ? `<p class="note">새 그룹 확인은 "최근에 더해진 순"으로 모두 보일 때 할 수 있습니다. <button type="button" id="g-back" style="min-height:24px">최근에 더해진 순으로 보기</button></p>` : ""}
+		<p class="note" role="status">${q ? `${cnt(total)}개 중 ${cnt(gs.length)}개` : shown.length < total ? `${cnt(total)}개 중 ${s.sort === "events" ? "이벤트가 많은" : "최근에 더해진"} ${shown.length}개 <button type="button" id="g-all" style="min-height:24px">모두 보기 (${cnt(total)}개)</button>` : total > 10 ? `${cnt(total)}개 모두 <button type="button" id="g-less" style="min-height:24px">줄여 보기</button>` : ""}</p>`;
+}
+
+function drawer(a, s) {
+	const gs = a.groups, n = gs.length;
+	const next = a.status === "open" ? ["조사 중", "닫힘"] : a.status === "investigating" ? ["닫힘"] : ["조사 중"];
+	const hit = a.n === 1 && s.hit && !done;
+	return `<aside id="drawer" class="panel" aria-label="Alert 상세"><header><h2>${esc(a.plain ? a.rule : a.title)}</h2><button type="button" data-close>상세 닫기</button></header>
+		<p class="glance">${st(a.status)}<a href="#">담당자 ${a.who || "없음"}</a>${a.plain ? "" : `<a href="#d-groups">그룹 ${cnt(n)}개${a.fresh ? ` <b>(새 그룹 ${a.fresh})</b>` : ""}</a>`}<a href="#">근거 ${a.plain ? 2 : Math.min(100, n)}건</a><a href="#">메모 0건</a></p>
+		${hit ? `<div class="errbox" role="alert" id="hit" tabindex="-1"><strong>닫지 않았습니다. 누르는 사이 그룹 ${LATE.length}개가 더해졌습니다 (${n - LATE.length}개 → ${n}개)</strong>
+			<ul class="glist" style="margin:4px 0">${LATE.map(g => `<li><div class="g1"><a class="mono" href="#">${g.key}</a><span class="cnt">${amount(g, a)}</span></div><small>12-30 ${g.first} ~ ${g.last} · ${g.added}에 더해짐</small></li>`).join("")}</ul>
+			확인한 뒤 "닫힘으로 변경"을 다시 누르세요. 그룹이 계속 더해지는 동안에는 닫지 말고 잦아든 뒤에 닫는 편이 낫습니다.</div>` :
+""}
+		<div class="acts">${next.map(x => `<button type="button" data-set="${x}">${x}으로 변경</button>`).join("")}</div>
+		${a.plain || a.status === "closed" ? "" : `<p class="note" style="margin-top:-4px">상태를 바꾸면 이 Alert의 그룹 ${cnt(n)}개를 확인한 것으로 남깁니다. 닫으면 이미 든 그룹은 억제가 끝날 때까지 다시 나오지 않고, 새로 걸린 그룹은 새 Alert가 됩니다.</p>`}
+		<div style="padding:8px 0 12px;border-block:1px solid var(--border)"><dl>
+			<dt>Alert 심각도</dt><dd>${sev(a.sev)}</dd>
+			<dt>규칙</dt><dd>${a.rule} &nbsp;<a href="#">규칙 보기</a> &nbsp;<a href="#">이 규칙의 Alert</a></dd>
+			${a.plain ? `<dt>그룹</dt><dd class="mono">${a.key || "<i>(그룹 없음)</i>"}</dd><dt>이벤트 수</dt><dd>${a.events}건</dd>` : `<dt>단위</dt><dd>규칙에 하나 · ${a.field} 값마다 센 그룹을 이 Alert에 모았습니다</dd>
+			<dt>그룹별 최근 건수의 합</dt><dd>${cnt(a.sum)}건 <small class="muted">· 그룹마다 마지막으로 센 수를 더한 값입니다. 센 때가 서로 달라 전체 이벤트 수가 아닙니다.</small></dd>`}
+			<dt>최초 탐지</dt><dd class="mono">2026-12-30 08:58:10.435</dd><dt>최근 탐지</dt><dd class="mono">2026-12-30 09:0${hit ? "9:47" : "5:57"}.983</dd>
+			<dt>만든 시각</dt><dd class="mono">2026-12-30 ${a.at}.497</dd></dl>
+			${a.plain ? "" : groupSection(a, s)}
+			<h3>관련 이벤트 검색</h3><p><a class="mono" href="#">${a.q}${a.plain && a.key ? " " + a.key : ""}</a>${a.plain ? "" : ` <small class="muted">· 모든 그룹</small>`}</p>
+			<p class="note">${a.plain ? "규칙의 검색식과 그룹으로 찾습니다." : "규칙의 검색식만으로 찾습니다. 그룹 하나만 보려면 위의 그룹에서 값을 누르세요."} 탐지한 뒤에 들어온 이벤트도 나올 수 있습니다.</p>
+			<h3>근거 이벤트</h3><p class="note">${a.plain ? "최근 2건입니다." : `이 Alert가 마지막으로 바뀐 평가의 이벤트를 그룹마다 돌아가며 ${Math.min(100, n)}건 골랐습니다. 그룹이 100개를 넘거나 오래 이어지면 이벤트가 없는 그룹이 있습니다. 그때는 그룹의 값을 눌러 찾으세요.`} (근거의 모양은 UI-GLOBAL-009 그대로다. 시안에서는 줄였다.)</p></div>
+		<h3>담당자 <b>${a.who || "(없음)"}</b></h3><p class="note">(지금과 같다)</p><h3>메모</h3><p class="note">(지금과 같다)</p></aside>`;
+}
+
+// ---- Overview: 한 줄. 0건이면 없다. ----
+function sceneOverview(s) {
+	return `<p class="bar" style="font-weight:400"><span>구간 <select><option>최근 24시간</option></select></span><span class="muted">2026-12-30 09:09:11 기준 · 30초마다 갱신</span></p>
+	<section class="panel"><h2>Alert<small>고른 구간과 관계없이 지금의 값</small></h2>
+		<div class="figs"><span class="big">열린 Alert<b>3건</b></span><span>${sev(5)}<b>1건</b></span><span>${sev(4)}<b>1건</b></span><span>${sev(3)}<b>1건</b></span><span class="muted">2 낮음 0건</span><span class="muted">1 정보 0건</span></div>
+		${s.ov === "0" ? "" : `<p class="ovnew"><a href="#" data-go='{"s":"alerts"}'><span class="added">조사 중인 Alert ${s.ov}건에 새 그룹이 있습니다</span></a> <span class="muted">· 확인한 뒤에 더해진 그룹</span></p>`}
+		<div class="ov-h" style="padding:4px 12px 6px;color:var(--text-2);font-size:12px;font-weight:600">최근 Alert (만든 시각)</div><ul class="alist" style="border-width:1px 0 0;border-radius:0">${ALERTS.map(a => view(a, { ...s, hit: "" })).map(a => `<li><span class="time">2026-12-30 ${a.at}</span>${sev(a.sev)}<a href="#">${esc(a.plain ? a.rule.replace("(예전 설정)", "") + (a.key ? ": " + a.key : "") : a.title)}</a>${st(a.status)}<span class="cnt">${a.plain ? `이벤트 ${cnt(a.events)}건` : `그룹 ${cnt(a.groups.length)}개`}</span></li>`).join("")}</ul></section>
+	<p class="note" style="margin-top:8px">0건이면 이 줄은 없습니다. 열린 Alert의 수에는 조사 중인 Alert가 들지 않으므로, 이 줄이 조사 중인 Alert의 변화를 알리는 하나뿐인 자리입니다.</p>`;
+}
+const SCENES = { overview: ["Overview", sceneOverview], form: ["규칙 폼", sceneForm], rules: ["규칙 목록과 미리보기", sceneRules], alerts: ["Alert 목록과 상세", sceneAlerts] };
+function render() {
+	const s = state();
+	document.documentElement.dataset.t = s.t;
+	const pick = (k, values, names) => values.map((v, i) => `<a href="#" data-go='${JSON.stringify({ [k]: v })}' ${s[k] === v ? 'aria-current="true"' : ""}>${names[i]}</a>`).join("");
+	document.getElementById("mock").innerHTML = `<b>시안</b><span>${pick("s", Object.keys(SCENES), Object.values(SCENES).map(x => x[0]))}</span><span>${pick("t", ["light", "dark"], ["밝게", "어둡게"])}</span>` +
+		(s.s === "form" ? `<span>${pick("saved", ["group", "rule"], ["저장된 값: 그룹마다", "저장된 값: 규칙에 하나"])}</span>` : "") +
+		(s.s === "alerts" ? `<span><b>1번 Alert</b> ${pick("c1", ["new", "fresh", "inv"], ["조사 중 · 새 그룹 8개", "아무도 확인 안 함", "확인하고 조사 중"])}</span><span>${pick("race", ["", "1"], ["닫기: 그대로", "닫는 사이 그룹이 늘어남"])}</span>` : "") +
+		(s.s === "overview" ? `<span><b>새 그룹이 있는 조사 중 Alert</b> ${pick("ov", ["0", "1", "3"], ["0건", "1건", "3건"])}</span>` : "");
+	document.getElementById("nav").innerHTML = [["overview", "Overview"], ["form", "Rules"], ["alerts", "Alerts"]].map(([k, n]) => `<a href="#" data-go='{"s":"${k}"}' ${s.s === k || (k === "form" && s.s === "rules") ? 'aria-current="page"' : ""}>${n}</a>`).join("");
+	const main = document.getElementById("main"), keepTop = document.getElementById("drawer")?.scrollTop;
+	main.innerHTML = SCENES[s.s][1](s);
+	const d = document.getElementById("drawer");
+	if (d) { if (keepTop) d.scrollTop = keepTop; d.style.setProperty("--head", d.querySelector("header").offsetHeight + 4 + "px"); }
+	document.querySelectorAll("[data-go]").forEach(a => a.onclick = e => { e.preventDefault(); done = null; go({ ...JSON.parse(a.dataset.go), hit: "" }); });
+	main.querySelectorAll("a[href='#']").forEach(a => a.onclick ||= e => e.preventDefault());
+	const refocus = sel => document.querySelector(sel)?.focus({ preventScroll: true });
+	// 규칙 폼
+	main.querySelectorAll("[name=unit]").forEach(r => r.onchange = () => { go({ unit: r.value }); refocus(`[name=unit][value=${r.value}]`); });
+	const gb = document.getElementById("r-gb"); if (gb) gb.oninput = () => { const at = gb.selectionStart; go({ gb: gb.value.trim() }); const n = document.getElementById("r-gb"); n.focus(); n.setSelectionRange(at, at); };
+	// Alert
+	main.querySelectorAll("[data-id]").forEach(a => a.onclick = e => { e.preventDefault(); done = null; const v = s.gk.split("=").slice(1).join("=").replace(/"/g, ""); go({ id: a.dataset.id, all: "", q: a.dataset.id === "5" ? "" : v, sort: "added", hit: "" });
+		if (v) document.getElementById("d-groups")?.scrollIntoView({ block: "start" }); /* 찾은 그룹이 창 안에 보이게 */ });
+	main.querySelector("[data-close]")?.addEventListener("click", () => { const id = s.id; go({ id: "", hit: "" }); refocus(`[data-id="${id}"]`); });
+	// 상태 변경: 본 그룹의 수와 서버의 수가 다르면 409다. 바꾸지 않고, 응답에 든 더해진 그룹을 그 자리에 보인다. 다시 누르면 바꾼다.
+	main.querySelectorAll("[data-set]").forEach(b => b.onclick = () => {
+		const to = b.dataset.set;
+		if (s.id !== "1") return;
+		if (to === "닫힘" && s.race && !s.hit) { go({ hit: to }); document.getElementById("hit").focus(); return; }
+		done = [to === "닫힘" ? "closed" : "investigating", 17 + (s.hit ? 2 : 0)];
+		render(); refocus("[data-set]");
+	});
+	document.getElementById("g-ok")?.addEventListener("click", () => { done = ["investigating", 17]; render(); const h = document.getElementById("d-groups"); h.focus({ preventScroll: true }); });
+	document.getElementById("g-back")?.addEventListener("click", () => { go({ sort: "added", q: "" }); refocus("#g-ok"); });
+	document.getElementById("g-jump")?.addEventListener("click", e => { e.preventDefault(); const x = document.getElementById("g-first"); x.scrollIntoView({ block: "center" }); x.focus({ preventScroll: true }); });
+	document.getElementById("f-go")?.addEventListener("click", () => go({ gk: document.getElementById("f-gk").value.trim(), id: "" }));
+	main.querySelectorAll(".glance a[href^='#d-'], .errbox a").forEach(a => a.onclick = e => { e.preventDefault(); const t = document.querySelector(a.getAttribute("href")); t.scrollIntoView({ block: "start" }); t.focus({ preventScroll: true }); });
+	const gq = document.getElementById("g-q"); if (gq) gq.oninput = () => { go({ q: gq.value }); const n = document.getElementById("g-q"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); };
+	const gsel = document.getElementById("g-sort"); if (gsel) gsel.onchange = () => { go({ sort: gsel.value }); refocus("#g-sort"); };
+	document.getElementById("g-all")?.addEventListener("click", () => { go({ all: "1" }); refocus("#g-less"); });
+	document.getElementById("g-less")?.addEventListener("click", () => { go({ all: "" }); refocus("#g-all"); });
+}
+render();
+</script>
+</body>
+</html>
