@@ -2136,6 +2136,12 @@ dialog::backdrop {
 	display: none;
 }
 
+/* 누를 곳은 24px. 줄 높이는 그대로 두려고 늘린 만큼을 margin으로 되돌린다. */
+#alert-glance button {
+	min-height: 24px;
+	margin-block: -2.6px; /* 글의 높이 18.8px에서 늘린 5.2px의 절반 */
+}
+
 /* 긴 이름은 이 줄에서만 줄인다. 전체는 아래의 담당자에 있다. */
 .glance-name {
 	display: inline-block;

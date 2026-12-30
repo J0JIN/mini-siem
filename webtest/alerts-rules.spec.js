@@ -695,6 +695,7 @@ test("긴 목록의 아래쪽 줄을 옆 상세로 연 뒤 상세 안에서 Tab�
 	expect(start, "문서를 내린 자리").toBeGreaterThan(100);
 
 	// 맨 위 줄의 "메모"를 누르면 상세 안만 그 제목으로 가고 문서는 그대로다.
+	expect(await drawer(page).locator("#alert-glance button").evaluateAll((all) => Math.min(...all.map((el) => el.getBoundingClientRect().height))), "누를 곳의 높이").toBeGreaterThanOrEqual(24);
 	await drawer(page).locator("#alert-glance button").last().click();
 	await expect(drawer(page).locator("#alert-notes-title")).toBeFocused();
 	expect(await drawer(page).evaluate((el) => el.scrollTop), "상세 안은 내려간다").toBeGreaterThan(0);
