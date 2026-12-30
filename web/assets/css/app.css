@@ -2028,6 +2028,122 @@ dialog::backdrop {
 	min-width: 0;
 }
 
+/* 색에 기대지 않는다. 글과 "＋"다. */
+.alert-new {
+	color: var(--text);
+}
+
+/* ---- 묶음 Alert의 그룹 ---- */
+
+.filter-group input {
+	width: 15rem;
+}
+
+#alerts-group-hint {
+	margin: 0.25rem 0 0;
+}
+
+.field-error {
+	margin: 0.25rem 0 0;
+	padding-left: 0.5rem;
+	border-left: 3px solid var(--error);
+}
+
+#alert-groups-tools {
+	flex-wrap: wrap;
+	margin: 0.25rem 0;
+}
+
+#alert-groups-find {
+	width: 9rem;
+}
+
+#alert-groups-count:empty {
+	display: none;
+}
+
+.groups li {
+	padding: 0.25rem 0 0.25rem 0.5rem;
+	border-bottom: 1px solid var(--border);
+	border-left: 3px solid transparent;
+	font-variant-numeric: tabular-nums;
+}
+
+/* 새 그룹은 "새로"라는 글이 알리고, 선은 덧붙인 것이다. */
+.groups li.new {
+	border-left-color: var(--accent);
+}
+
+.group-top {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0 0.5rem;
+	align-items: baseline;
+	min-width: 0;
+}
+
+.group-top > :is(a, .mono) {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.group-top .number {
+	margin-left: auto;
+	white-space: nowrap;
+}
+
+.group-new {
+	font-size: 0.75rem;
+}
+
+.group-times {
+	color: var(--muted);
+	font-size: 0.8125rem;
+}
+
+.groups .groups-mark {
+	padding-left: 0.5rem;
+	border-left-color: transparent;
+	border-bottom: 2px solid var(--border-strong, var(--muted));
+}
+
+.groups-mark small {
+	display: block;
+	color: var(--muted);
+}
+
+.groups-all {
+	max-height: 21rem;
+	overflow-y: auto;
+	border: 1px solid var(--border);
+}
+
+.groups-new {
+	margin: 0.25rem 0;
+	padding: 0.25rem 0.5rem;
+	border: 1px solid var(--border);
+	border-left: 3px solid var(--accent);
+}
+
+.alert-grown ul {
+	margin: 0.25rem 0;
+	padding: 0;
+}
+
+@media (max-width: 720px) {
+	#alerts-form .filter-group,
+	#alerts-form .filter-group input {
+		width: 100%;
+	}
+}
+
+@media (forced-colors: active) {
+	.groups li.new,
+	.groups-new {
+		border-left-color: CanvasText;
+	}
+}
+
 .alert-draft {
 	--i: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'><path d='M10.5 3 13 5.5 5.8 12.7 2.8 13.2l.5-3z'/><path d='m9 4.5 2.5 2.5'/></svg>");
 	font-size: 0.75rem;
