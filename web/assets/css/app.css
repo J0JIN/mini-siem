@@ -2418,9 +2418,18 @@ dialog::backdrop {
 	grid-column: 1 / -1;
 }
 
+/* 억제 시간의 안내는 길다. 칸은 온 폭으로 쓰고 입력란만 다른 칸과 같은 반 폭으로 둔다. */
+#rule-cooldown_seconds {
+	max-width: calc(50% - 8px);
+}
+
 @media (max-width: 720px) {
 	.rule-group {
 		grid-template-columns: minmax(0, 1fr);
+	}
+
+	#rule-cooldown_seconds {
+		max-width: none;
 	}
 }
 
@@ -2474,6 +2483,7 @@ dialog::backdrop {
 .units {
 	display: grid;
 	gap: 6px;
+	overflow-wrap: anywhere; /* 설명에 그룹 필드의 이름이 든다. 길면 화면이 가로로 넘친다. */
 }
 
 .units label {

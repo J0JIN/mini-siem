@@ -1121,6 +1121,8 @@ test("규칙에 하나로 만든 규칙은 화면에서 켜고 끄고 고쳐도 
 	await page.getByRole("button", { name: "저장" }).click();
 	await expect(notice(page)).toHaveText("저장했습니다. 켜진 규칙이라 바로 적용됩니다.");
 	expect(await saved()).toMatchObject({ group_by: "", single_alert: false, enabled: true });
+	// 그룹 필드의 이름이 길어도 단위의 설명이 화면을 밀어내지 않는다.
+	await page.getByLabel("그룹 필드").fill("attributes." + "a".repeat(80));
 	for (const width of [1280, 320]) {
 		await page.setViewportSize({ width, height: 800 });
 		await expectNoSideScroll(page);

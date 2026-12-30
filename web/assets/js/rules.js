@@ -66,7 +66,7 @@
 					<!-- 단위에 따라 억제 시간의 뜻이 달라져 둘을 한 묶음에 둔다. 값은 숨은 입력란에 있고 라디오는 그것을 고르는 손잡이다. -->
 					<fieldset class="rule-group"><legend>Alert 만들기</legend>
 						<div class="field wide">
-							<div id="rule-unit" class="units" role="radiogroup" aria-labelledby="rule-unit-name" aria-describedby="rule-single_alert-error rule-single_alert-hint rule-unit-change">
+							<div id="rule-unit" class="units" role="radiogroup" aria-labelledby="rule-unit-name" aria-describedby="rule-single_alert-error rule-single_alert-hint rule-unit-warning-text rule-unit-change">
 								<span id="rule-unit-name" class="field-name">Alert의 단위</span>
 								<input type="hidden" id="rule-single_alert">
 								<!-- 이름은 굵은 글만이고 설명은 따로 잇는다. label의 글 전체가 이름이 되면 길고, 설명 속의 낱말이 다른 입력란의 이름과 겹친다. -->
@@ -74,11 +74,11 @@
 								<label><input type="radio" name="rule-unit" value="true" aria-labelledby="rule-unit-true" aria-describedby="rule-unit-true-what"> <b id="rule-unit-true">규칙에 하나</b> <small id="rule-unit-true-what"></small></label>
 							</div>
 							<small id="rule-single_alert-hint"></small>
-							<p id="rule-unit-warning" class="unit-note" hidden><span class="state state-warning"></span></p>
+							<p id="rule-unit-warning" class="unit-note" hidden><span id="rule-unit-warning-text" class="state state-warning"></span></p>
 							<p id="rule-unit-change" class="unit-note" hidden></p>
 							<div id="rule-single_alert-error"></div>
 						</div>
-						${field("cooldown_seconds", '<input type="number" min="1">', "")}
+						${field("cooldown_seconds", '<input type="number" min="1">', "", true)}
 					</fieldset>
 					<fieldset class="rule-group"><legend>실행</legend>
 						${field("schedule_seconds", '<input type="number" min="1">', "")}
@@ -282,6 +282,7 @@
 			}
 			editing.rule = rule;
 			if (!dirty()) fill(rule); // 고치는 중이면 폼은 두고, 저장할 때 달라진 것을 알린다.
+			else drawForm(); // 저장된 값에 견준 안내(단위를 바꿔 저장하면…)는 다시 그린다. 쓰던 글은 건드리지 않는다.
 			drawRule();
 		}
 	}
@@ -518,10 +519,15 @@
 		$units.eq(1).prop("disabled", !group && !single);
 		$("#rule-single_alert-hint").text(!group && !single ? "그룹 필드가 비어 있어 \"규칙에 하나\"를 고를 수 없습니다. 전체를 한 그룹으로 세므로 Alert는 이미 하나씩 생깁니다." :
 			"이미 만든 Alert는 바뀌지 않습니다.");
-		$("#rule-unit-warning").prop("hidden", !!group || !single).children().text("그룹 필드가 비어 있으면 \"규칙에 하나\"로 저장할 수 없습니다. 그룹 필드를 쓰거나 \"그룹마다 하나\"를 고르세요.");
+		// 숨긴 글도 aria-describedby로는 읽힌다. 해당하지 않으면 글을 비운다.
+		const stuck = !group && single;
+		$("#rule-unit-warning").prop("hidden", !stuck).children().text(stuck ? "그룹 필드가 비어 있으면 \"규칙에 하나\"로 저장할 수 없습니다. 그룹 필드를 쓰거나 \"그룹마다 하나\"를 고르세요." : "");
+		// 경고가 대신하던 오류는 까닭이 없어지면 표시도 지운다. 상자로 보인 다른 오류는 저장할 때까지 둔다.
+		if (!stuck && !$("#rule-single_alert-error").children().length) $("#rule-unit").removeAttr("aria-invalid");
 		const turned = !!editing.rule && single !== editing.rule.single_alert;
-		$("#rule-unit-change").prop("hidden", !turned).text("단위를 바꿔 저장하면, 지금 억제 중인 그룹이 새 방식으로 한 번 더 나옵니다. " +
-			(single ? "Alert 1건으로 나옵니다." : "그룹 수만큼 나옵니다(17개면 Alert 17건).") + " 놓치는 것은 없습니다.");
+		// 그룹 필드가 비면 전체가 한 그룹이라 어느 쪽이든 1건이다.
+		$("#rule-unit-change").prop("hidden", !turned).text(!turned ? "" : "단위를 바꿔 저장하면, 지금 억제 중인 그룹이 새 방식으로 한 번 더 나옵니다. " +
+			(single || !group ? "Alert 1건으로 나옵니다." : "그룹 수만큼 나옵니다(17개면 Alert 17건).") + " 놓치는 것은 없습니다.");
 		$("#rule-group-unit").text(single ? "그룹 필드를 바꾸면 그 뒤의 그룹은 새 Alert에 모입니다." : "");
 		$("#rule-revert").prop("hidden", !changed);
 		$("#rule-dirty").prop("hidden", !changed || !editing.rule);
@@ -556,7 +562,7 @@
 
 	function clearProblems() {
 		$("#rule-form-error").empty();
-		$("[name=rule-unit]").removeAttr("aria-invalid");
+		$("#rule-unit").removeAttr("aria-invalid");
 		for (const name of FIELDS) {
 			input(name).removeAttr("aria-invalid");
 			$("#rule-" + name + "-error").empty();
@@ -621,7 +627,10 @@
 	function showProblems(error, mine) {
 		const problems = (error.details.errors || []).filter(function ({ field }) { return FIELDS.includes(field); });
 		for (const { field, message, position } of problems) {
-			const $input = control(field).attr("aria-invalid", "true");
+			const $input = control(field);
+			(field === "single_alert" ? $("#rule-unit") : $input).attr("aria-invalid", "true"); // 고른 단추 하나가 아니라 묶음이 틀렸다.
+			// 그룹 필드가 비어 거부된 것은 이미 보이는 경고 줄이 같은 말을 한다. 상자를 따로 만들지 않는다.
+			if (field === "single_alert" && !$("#rule-unit-warning").prop("hidden")) continue;
 			const $box = $("<div>").addClass("error-box").append($("<p>").text((position ? position + "번째 글자: " : "") + message));
 			if (position) {
 				const marked = format.markQuery(mine.query, position);
@@ -762,24 +771,24 @@
 			const same = now && now.updated_at === rule.updated_at;
 			$result.append(same ? null : $("<p>").append($("<span>").addClass("state state-warning").text((now ?
 				"화면을 연 뒤 다른 곳에서 규칙이 바뀌었습니다. 지금 내용을 다시 읽었습니다." : "평가한 규칙이 화면의 규칙과 같은지 확인하지 못했습니다.") +
-				" 이 결과가 어느 검색식의 것인지 알 수 없어 검색 링크를 만들지 않았습니다.")), result(same ? rule : null, data, run, now || rule), ingestNote());
+				" 이 결과가 어느 검색식의 것인지 알 수 없어 검색 링크를 만들지 않았습니다.")), result(rule, data, run, same), ingestNote());
 		}
 	}
 
-	// rule은 평가한 규칙이다. 알 수 없으면 null이다. latest는 지금 아는 가장 새 규칙으로, 단위를 여기서 읽는다.
-	function result(rule, data, run, latest) {
-		const { detections } = data;
-		const single = latest.single_alert && detections.length > 0;
+	// asked는 평가를 부탁한 규칙이다. 단위는 여기서 읽는다. 그사이 규칙이 바뀌었으면(same이 아니면) 검색식을 믿을 수 없어 링크를 만들지 않는다.
+	function result(asked, data, run, same) {
+		const { detections } = data, rule = same ? asked : null;
+		const single = asked.single_alert && detections.length > 0;
 		const most = detections.some(function (found) { return found.distinct_count; }) ? "서로 다른 값이 많은" : "건수가 많은";
 		return [
 			$("<p>").addClass("note").append(document.createTextNode(format.range(data.from, data.to) + "의 이벤트를 저장된 규칙으로 평가했습니다. " +
 				(!run ? "Alert는 만들지 않았습니다." : !detections.length ? "" : single ?
-					"Alert 1건을 만들었거나, 열려 있는 Alert에 그룹을 더했습니다. 억제 시간 안에 이미 닫은 Alert에 있던 그룹은 다시 나오지 않습니다. " :
+					"Alert 1건을 만들었거나, 열려 있는 Alert에 그룹을 더하거나 값을 갱신했습니다. 억제 시간 안에 이미 닫은 Alert에 있던 그룹은 다시 나오지 않습니다. " :
 					"Alert를 만들거나 갱신했습니다. 억제 시간 안에 이미 닫은 Alert는 바뀌지 않습니다.")),
-				run && single ? $("<a>").attr("href", format.link("alerts", { rule_id: latest.id })).text("이 규칙의 Alert") : null),
+				run && single ? $("<a>").attr("href", format.link("alerts", { rule_id: asked.id })).text("이 규칙의 Alert") : null),
 			// 미리보기는 어느 그룹이 억제 중인지 모른다. 몇 개가 몇 건에 드는지는 적지 않는다.
 			!run && single ? $("<p>").addClass("note").append($("<b>").text("실행하면 이 가운데 억제 중이 아닌 그룹이 Alert 하나에 모입니다."),
-				" 이 규칙의 닫지 않은 Alert가 억제 시간(" + format.interval(latest.cooldown_seconds) + ") 안에 있으면 거기에 더하고, 없으면 새로 만듭니다. 억제 중인 그룹은 이미 든 Alert에서 값만 바뀝니다.") : null,
+				" 이 규칙의 닫지 않은 Alert가 억제 시간(" + format.interval(asked.cooldown_seconds) + ") 안에 있으면 거기에 더하고, 없으면 새로 만듭니다. 억제 중인 그룹은 새로 나오지 않고, 이미 든 Alert가 열려 있으면 값만 바뀝니다.") : null,
 			data.truncated ? $("<p>").append($("<span>").addClass("state state-warning")
 				.text("그룹이 너무 많아 " + most + " " + format.count(detections.length) + "개만 다뤘습니다. 나머지는 탐지에서 빠집니다. 조건을 더하거나 임계치를 올리세요.")) : null,
 			detections.length > MAX_RESULTS ? $("<p>").addClass("note").text(most + " 앞 " + MAX_RESULTS + "개만 표시합니다.") : null,
