@@ -1106,6 +1106,8 @@ test("규칙에 하나인 규칙의 Alert는 그룹을 모아 보이고, 새 그
 	await page.getByRole("button", { name: "조회" }).click();
 	await expect(row.locator(".number")).toHaveText("그룹 3개");
 	await expect(row.locator(".alert-new")).toHaveText("＋ 새 그룹 1개");
+	await expect(drawer(page)).toBeHidden(); // 조회하면 상세가 닫힌다. 다시 연다.
+	await row.locator("a").click();
 	await expect(page.locator("#alert-groups-title")).toHaveText("그룹 · username 3개 · 새 그룹 1개");
 	await expect(page.locator("#alert-groups-list li.new .mono")).toHaveText('username="park"');
 	await expect(state).toHaveText("조사 중");
