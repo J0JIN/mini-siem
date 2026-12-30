@@ -119,7 +119,8 @@ test("상세의 값마다 만든 조건은 그 이벤트를 찾는다", async ({
 	const base = `source=${source}`;
 	await openSearch(page, base);
 	const drawer = page.getByRole("dialog");
-	const buttons = drawer.locator("dl button.value");
+	const buttons = drawer.locator("#event-body button.value"); // 심각도는 맨 위의 줄에, message는 상자에 있어 목록(dl) 밖이다.
+	const name = (el) => el.closest("dd")?.previousElementSibling.textContent ?? (el.closest(".event-message") ? "message" : "severity");
 	const open = async () => {
 		await rows(page).first().locator(".time").click();
 		await expect(drawer.locator("pre")).toBeVisible();
@@ -134,7 +135,7 @@ test("상세의 값마다 만든 조건은 그 이벤트를 찾는다", async ({
 	expect(count).toBe(16 + 1 + 16); // 필드 16개(태그 2개), attributes 16개
 	for (let i = 0; i < count; i++) {
 		if (i > 0) await open();
-		const field = await buttons.nth(i).evaluate((el) => el.closest("dd").previousElementSibling.textContent);
+		const field = await buttons.nth(i).evaluate(name);
 		await buttons.nth(i).click();
 		// source는 이미 있는 조건이라 더하지 않는다. ingested_at은 함께 보낸 이벤트가 모두 같다.
 		const want = field === "source" || field === "ingested_at" ? /^이벤트 121건/ : /^이벤트 1건/;
@@ -890,14 +891,17 @@ test.describe("옆 상세", () => {
 	for (const width of [1280, 1600]) {
 	test(`${width}px: 열거나 닫거나 줄을 바꿔도 누른 줄이 화면의 같은 자리에 있다`, async ({ page }) => {
 		// 위의 세 줄을 IPv6로 바꿔 두 줄로 만든다. 1280px에서는 열이 줄면 한 줄이 되어 아래 줄이 올라온다.
+		// 1280px에서 src_ip는 상세를 열어도 남으므로, 그때 숨는 dst_ip에 넣는다.
+		const field = width === 1280 ? "dst_ip" : "src_ip";
 		await page.route("**/api/v1/events/search", async (route) => {
 			const response = await route.fetch();
 			const body = await response.json();
-			for (const item of body.items.slice(0, 3)) item.src_ip = IPV6;
+			for (const item of body.items.slice(0, 3)) item[field] = IPV6;
 			await route.fulfill({ response, json: body });
 		});
 		await page.setViewportSize({ width, height: 600 });
 		await openSearch(page, `source=${source}`);
+		if (field === "dst_ip") await page.evaluate(() => document.querySelector('#search-columns input[value="dst_ip"]').click());
 		const height = async (i) => (await rows(page).nth(i).boundingBox()).height;
 		const tall = await height(0);
 		expect(tall, "IPv6가 든 줄은 두 줄이어야 이 검사에 뜻이 있다").toBeGreaterThan(await height(5) + 10);
