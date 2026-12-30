@@ -671,6 +671,32 @@ th {
 	visibility: hidden;
 }
 
+.histogram-legend {
+	display: flex;
+	align-items: center;
+	gap: 0.4rem;
+	margin: 0 0 0 3.4rem;
+	color: var(--muted);
+	font-size: 0.6875rem;
+}
+
+.histogram-legend i {
+	width: 12px;
+	height: 10px;
+	outline: 1px solid var(--bar);
+	outline-offset: -1px;
+	background: repeating-linear-gradient(135deg, var(--bar) 0 3px, transparent 3px 6px);
+}
+
+/* 머리글이 붙는 폭에서는 위의 글을 한 줄로 묶는다. 막대에 focus가 올 때 글의 줄 수가 바뀌면 막대가 움직여 머리글 밑으로 들어간다. */
+@media (min-width: 721px) {
+	.histogram-readout {
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+}
+
 .histogram-bars > div {
 	flex: 1 1 0;
 	min-width: 0;
@@ -2563,6 +2589,12 @@ button.danger {
 
 	.histogram-bars > .selected > div {
 		background: Highlight;
+	}
+
+	.histogram-legend i {
+		forced-color-adjust: none;
+		outline-color: CanvasText;
+		background: repeating-linear-gradient(135deg, CanvasText 0 3px, Canvas 3px 6px);
 	}
 
 	.histogram-bars > .part > div {

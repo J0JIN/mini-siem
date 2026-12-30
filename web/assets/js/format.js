@@ -129,6 +129,8 @@
 
 		const $readout = $("<p>").addClass("histogram-readout");
 		const $ticks = $("<div>").addClass("histogram-ticks").attr("aria-hidden", "true");
+		// 빗금의 뜻. 위의 글에 넣으면 글이 길어져 줄이 바뀌고, 막대를 고를 때마다 막대가 위아래로 움직인다.
+		const $legend = $("<p>").addClass("histogram-legend").append($("<i>").attr("aria-hidden", "true"), $("<span>").text("빗금은 조회 범위에 일부만 든 구간"));
 		const $bars = $("<div>").addClass("histogram-bars").toggleClass("pickable", !!pick).attr({ role: "slider", tabindex: 0, "aria-valuemin": 0 });
 		// 맨 위와 가운데의 값, 최고점의 세모. 막대를 누르는 것을 가로채지 않게 CSS가 pointer-events를 끈다.
 		const $max = $("<span>"), $half = $("<span>"), $peak = $("<i>").addClass("histogram-peak").text("▼");
@@ -214,7 +216,8 @@
 			const parts = buckets.some(function (b, i) { return partial(i); });
 			idle = "구간 " + interval(seconds) + " · 최대 " + count(max) + "건" +
 				(peak < 0 ? "" : "(" + range(counted(peak)[0]).slice(5, seconds < 60 ? 19 : 16) + (partial(peak) ? " · 부분 구간" : "") + ")") +
-				(parts ? " · 빗금은 조회 범위에 일부만 든 구간" : "") + (hint ? " · " + hint : "");
+				(hint ? " · " + hint : "");
+			$legend.prop("hidden", !parts);
 			$slots = buckets.map(function (b, i) {
 				return $("<div>").toggleClass("part", partial(i)).append($("<div>").css("height", b.count ? Math.max(3, b.count / max * 100) + "%" : 0));
 			});
@@ -254,7 +257,7 @@
 				event.preventDefault();
 				select(Math.min(Math.max(next, 0), buckets.length - 1));
 			});
-		return { $el: $("<section>").addClass("histogram").append($readout, $plot, $ticks), draw: draw };
+		return { $el: $("<section>").addClass("histogram").append($readout, $plot, $ticks, $legend), draw: draw };
 	}
 
 	// ---- JSON 원문 ----

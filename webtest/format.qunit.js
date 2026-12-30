@@ -174,7 +174,8 @@ QUnit.module("format.js", function () {
 		assert.equal(c.at("ArrowRight"), local("2026-12-24T09:30:00Z", "2026-12-24T10:00:00Z") + " · 9건");
 		assert.equal(c.at("End"), local("2026-12-24T10:00:00Z", to) + " · 9건 · 부분 구간(30분 중 10분 6초)");
 		// 최대가 여러 막대면 가장 새 것이다.
-		assert.equal(c.idle, "구간 30분 · 최대 9건(" + local("2026-12-24T10:00:00Z").slice(5, 16) + " · 부분 구간) · 빗금은 조회 범위에 일부만 든 구간 · 안내");
+		assert.equal(c.idle, "구간 30분 · 최대 9건(" + local("2026-12-24T10:00:00Z").slice(5, 16) + " · 부분 구간) · 안내");
+		assert.deepEqual([c.$el.find(".histogram-legend").prop("hidden"), c.$el.find(".histogram-legend").text()], [false, "빗금은 조회 범위에 일부만 든 구간"]);
 		assert.equal(parseFloat(c.$el.find(".histogram-peak")[0].style.left).toFixed(2), "83.33", "셋째 막대의 가운데");
 		assert.false(c.$el.find(".histogram-peak").prop("hidden"));
 		assert.deepEqual(c.$el.find(".histogram-level span").map(function () { return $(this).text(); }).get(), ["9", "5"], "맨 위와 가운데의 값");
@@ -191,6 +192,7 @@ QUnit.module("format.js", function () {
 		const buckets = [{ start: "2026-12-24T09:00:00Z", count: 3 }, { start: "2026-12-24T09:30:00Z", count: 1 }];
 		const even = chart({ interval_seconds: 1800, buckets: buckets }, "2026-12-24T09:00:00Z", "2026-12-24T10:00:00Z");
 		assert.equal(even.$bars.children(".part").length, 0);
+		assert.true(even.$el.find(".histogram-legend").prop("hidden"));
 		assert.equal(even.idle, "구간 30분 · 최대 3건(" + local("2026-12-24T09:00:00Z").slice(5, 16) + ") · 안내");
 		assert.equal(even.at("End"), local("2026-12-24T09:30:00Z", "2026-12-24T10:00:00Z") + " · 1건");
 		// 범위를 주지 않으면 막대 전체를 센 것으로 본다.
