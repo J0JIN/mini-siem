@@ -90,6 +90,26 @@ QUnit.module("overview.js", function (hooks) {
 		return [path, Object.fromEntries(new URLSearchParams(query))];
 	}
 
+	QUnit.test("조사 중인 Alert에 새 그룹이 있으면 한 줄로 알리고, 최근 Alert의 묶음 Alert는 그룹 수를 적는다", async function (assert) {
+		await open();
+		const $line = $("#overview-alerts .new-groups");
+		assert.true($line.prop("hidden"), "서버가 값을 주지 않거나 0건이면 줄이 없다");
+		assert.true(text(".recent-alerts li:first").includes("이벤트 "), "보통 Alert는 지금과 같다");
+		await reply(await next(), { alerts: alerts({ investigating_new_groups: 1, recent: [alert(1, { group_count: 17, event_count: 155 }), alert(2)] }) });
+		assert.false($line.prop("hidden"));
+		assert.equal($line.text(), "＋ 조사 중인 Alert 1건에 새 그룹이 있습니다 확인한 뒤에 더해진 그룹");
+		assert.deepEqual(target($line.children("a")[0]), ["#/alerts", { status: "investigating" }]);
+		assert.equal($(".recent-alerts li:first .number").text(), "그룹 17개");
+		assert.true($(".recent-alerts li:last .number").text().startsWith("이벤트 "));
+		// 수가 바뀌면 글만 바뀌고 focus가 남는다. 0건이 되면 사라진다.
+		$line.children("a").trigger("focus");
+		await reply(await next(), { alerts: alerts({ investigating_new_groups: 1234 }) });
+		assert.equal($line.find("b").text(), "＋ 조사 중인 Alert 1,234건에 새 그룹이 있습니다");
+		assert.equal(document.activeElement, $line.children("a")[0]);
+		await reply(await next(), { alerts: alerts({ investigating_new_groups: 0 }) });
+		assert.true($line.prop("hidden"));
+	});
+
 	QUnit.test("값과 분포를 보여 주고, 로그 값은 글자 그대로 넣는다", async function (assert) {
 		await open();
 		assert.deepEqual(figures("alerts"), ["열린 Alert 3건", "5 치명 1건", "4 높음 2건", "3 보통 0건", "2 낮음 0건", "1 정보 0건"]);

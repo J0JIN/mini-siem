@@ -845,6 +845,21 @@ th {
 	padding: 12px;
 }
 
+/* 조사 중인 Alert에 새 그룹이 있다는 한 줄. 줄 전체가 링크다. */
+.overview-body .new-groups {
+	margin: 0;
+	border-top: 1px solid var(--border);
+}
+
+.new-groups a {
+	display: block;
+	padding: 5.6px 12px; /* 한 줄이 31px. 아주 좁으면 자르지 않고 줄을 바꾼다. */
+}
+
+.new-groups small {
+	color: var(--muted);
+}
+
 /* 수치는 이름이 위, 숫자가 아래다. 밑줄은 이름에만 긋는다. */
 .overview-body .figures {
 	display: flex;
