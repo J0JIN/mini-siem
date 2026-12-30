@@ -243,9 +243,10 @@ test("검색식 입력란이 고정된 머리글 뒤에 걸쳐 있으면 focus�
 	const picked = () => q.evaluate((el) => [el.selectionStart, el.selectionEnd]);
 	const at = async (dx, line) => { const box = await q.boundingBox(); return [box.x + dx, box.y + box.height - 8 - line * 20]; }; // 아래에서 line번째 줄
 	// 검색식이 길면 입력란 안에도 스크롤이 생기고 누르면 그것이 움직인다. 누를 때마다 안쪽을 맨 위에 두어 늘 같은 글을 누른다.
+	// 고른 글도 푼다. 남아 있으면 이어지는 끌기가 그 글을 잡아 옮기는 일이 드물게 난다(브라우저의 동작).
 	const outside = async () => {
 		await page.locator("#search-range").focus(); // 입력란 밖에서 시작한다.
-		await q.evaluate((el) => { el.scrollTop = 0; });
+		await q.evaluate((el) => { el.scrollTop = 0; el.setSelectionRange(0, 0); });
 	};
 	const gestures = async () => {
 		const out = [];
