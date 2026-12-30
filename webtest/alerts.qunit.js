@@ -441,7 +441,7 @@ QUnit.module("alerts.js", function (hooks) {
 		const both = { events: [first, event("e2", { timestamp: "2026-12-23T23:59:00Z" })] }; // UTC로는 이쪽이 자정을 넘는다.
 		await openDetail({ event_count: 1240 }, both);
 		const item = function (i) { return $("#alert-body .evidence details").eq(i); };
-		assert.deepEqual(texts($("#alert-body .evidence details").map(function () { return $(this).prop("open"); })).length, 2);
+		assert.equal($("#alert-body .evidence details").length, 2);
 		assert.false(item(0).prop("open"), "기본은 접힘");
 		assert.true($("#alert-body").text().includes("최근 2건입니다. 줄을 누르면 여기서 펼칩니다. 심각도는 이벤트의 것이라 Alert의 심각도와 다를 수 있습니다."));
 		assert.equal($("#alert-body > dl dt").first().text(), "Alert 심각도");
@@ -499,6 +499,7 @@ QUnit.module("alerts.js", function (hooks) {
 		await take("GET /api/v1/events/e2").reply(200, JSON.stringify({ ...event("e2"), raw: { a: 1 } }));
 		assert.equal(item(1).find(".evidence-raw pre").length, 1);
 
+		// "나머지 N건" 안에서 펼친 근거가 있으면 다시 읽을 때 그 묶음도 열어 보이게 한다. 없으면 접힌다(아래).
 		// 다시 읽어도 원본이 남고, 다른 Alert로 가면 잊는다.
 		button("조사 중으로 변경").trigger("click");
 		await take("PATCH /api/v1/alerts/a1/status").reply(200, alert(1, { status: "investigating" }));
@@ -537,8 +538,12 @@ QUnit.module("alerts.js", function (hooks) {
 		assert.equal(glance()[1], "담당자 " + long);
 		await unknown.reply(0);
 		assert.equal(glance()[1], "담당자 " + long, "결과를 모르면 그대로다");
-		await send("assignee", "").reply(200, alert(1, { assignee: "" }));
+		// 이 줄의 버튼에 focus가 있을 때 저장이 끝나 다시 그려도 focus가 그 버튼에 남는다.
+		const saving = send("assignee", "");
+		$("#alert-glance button").eq(2).trigger("focus");
+		await saving.reply(200, alert(1, { assignee: "" }));
 		assert.equal(glance()[1], "담당자 없음");
+		assert.equal(document.activeElement, $("#alert-glance button")[2]);
 		await send("note", "둘째").reply(201, { body: "둘째", created_at: AT });
 		assert.equal(glance()[3], "메모 2건");
 		button("조사 중으로 변경").trigger("click");
@@ -712,7 +717,8 @@ QUnit.module("alerts.js", function (hooks) {
 		assert.true($("#alert-note-form, #alert-assignee-form").prop("hidden"), "읽기 전에는 쓸 수 없다");
 		await reread({ assignee: HTML, notes: [{ body: "첫 줄\n  " + HTML, created_at: AT }, { body: "둘째", created_at: AT }] });
 		assert.deepEqual(texts($("#alerts-list .alert-assignee")), ["담당자 " + HTML, ""]);
-		assert.deepEqual(texts($("#alerts-list .alert-owner")), [HTML, "없음"], "넓은 화면의 담당자 칸. 없으면 없음이라고 적는다");
+		assert.deepEqual(texts($("#alerts-list .alert-owner")), ["담당자 " + HTML, "담당자 없음"], "넓은 화면의 담당자 칸. 없으면 없음이라고 적는다. 열 이름이 낭독기에 숨어 있어 칸마다 담당자를 붙인다");
+		assert.equal($("#alerts-list .alert-owner .visually-hidden").first().text(), "담당자 ");
 		assert.deepEqual($("#alerts-list .alert-owner").map(function () { return this.className; }).get(), ["alert-owner", "alert-owner absent"]);
 		assert.equal($("#alert-assigned").text(), HTML);
 		assert.equal($("#alert-assignee").val(), HTML);
@@ -738,7 +744,7 @@ QUnit.module("alerts.js", function (hooks) {
 		assert.equal($("#alert-assignee").val(), "김하나", "서버가 저장한 값이다");
 		assert.equal(message("assignee"), "담당자를 저장했습니다.");
 		assert.deepEqual(texts($("#alerts-list .alert-assignee")), ["담당자 김하나", ""]);
-		assert.deepEqual(texts($("#alerts-list .alert-owner")), ["김하나", "없음"]);
+		assert.deepEqual(texts($("#alerts-list .alert-owner")), ["담당자 김하나", "담당자 없음"]);
 		assert.false(button("담당자 저장").prop("disabled"));
 		await send("assignee", "").reply(200, alert(1));
 		assert.equal($("#alert-assigned").text(), "(없음)");
@@ -1053,6 +1059,22 @@ QUnit.module("alerts.js", function (hooks) {
 		assert.true(item(1).find(".evidence-raw pre").height() > 100, "입력란 위가 100px 넘게 늘었다");
 		seen(assert, at, "원본이 온 뒤");
 		assert.equal($("#alert-note").val(), "쓰던 메모");
+
+		// 상세가 맨 위(scrollTop 0)에 있고 입력란이 보일 때도 밀리지 않는다.
+		$(drawer()).css("height", "3000px"); // 모두 보여 스크롤이 없다.
+		const tall = drawer().scrollHeight;
+		$(drawer()).css("height", (place() + 60) + "px"); // 입력란까지만 보인다.
+		drawer().scrollTop = 0;
+		const top = place();
+		assert.true(tall > drawer().clientHeight && top < drawer().clientHeight, "맨 위에서 입력란이 보인다");
+		item(2).children("summary")[0].click();
+		await new Promise(function (resolve) { setTimeout(resolve, 0); });
+		$("#alert-note").trigger("focus");
+		drawer().scrollTop = 0;
+		const before = place();
+		item(2).find(".evidence-raw button").trigger("click");
+		await take("GET /api/v1/events/e2").reply(200, rawOf(2));
+		assert.true(Math.abs(place() - before) <= 1, "맨 위에서도 입력란의 자리 " + before + " → " + place());
 		type("note", "");
 	});
 
@@ -1072,6 +1094,16 @@ QUnit.module("alerts.js", function (hooks) {
 		assert.true($("#alert-body dl").text().includes("src_ip=10.0.0.9"), "새 값으로 바뀐다");
 		assert.false($("#alert-body")[0].inert);
 		assert.false($("#alert-body .evidence-more")[0].open);
+		// 그 안의 근거를 펼쳐 두었으면 다시 읽어도 묶음이 열려 있다.
+		$("#alert-body .evidence-more")[0].open = true;
+		$("#alert-body .evidence-more details").first().children("summary")[0].click();
+		await new Promise(function (resolve) { setTimeout(resolve, 0); });
+		button("조사 중으로 변경").trigger("click");
+		await take("PATCH /api/v1/alerts/a1/status").reply(409, { code: "alert_status_conflict", message: "m", details: {}, request_id: "r" });
+		await takeSummary();
+		await take("GET /api/v1/alerts/a1").reply(200, detail({}, MANY));
+		await take("GET /api/v1/rules/" + RULE).reply(200, rule());
+		assert.deepEqual([$("#alert-body .evidence-more")[0].open, $("#alert-body .evidence-more details").first().prop("open")], [true, true]);
 		assert.equal($("#alert-note").val(), "메모");
 		type("note", "");
 	});

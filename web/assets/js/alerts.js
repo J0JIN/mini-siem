@@ -437,7 +437,11 @@
 	function assigneeText(name) { return name && "담당자 " + name; }
 
 	// 넓은 화면의 담당자 칸. 없으면 "없음"을 적어 비어 보이지 않게 한다.
-	function owner($el, name) { return $el.text(name || "없음").toggleClass("absent", !name).attr("title", name || null); }
+	// 열 이름은 낭독기에 숨겨 두어, 칸마다 "담당자"를 붙여 읽힌다.
+	function owner($el, name) {
+		return $el.empty().append($("<span>").addClass("visually-hidden").text("담당자 "), document.createTextNode(name || "없음"))
+			.toggleClass("absent", !name).attr("title", name || null);
+	}
 
 	// 줄의 담당자는 칸과 아랫줄 두 곳에 있고 폭에 따라 하나만 보인다.
 	function rowAssignee(id, name) {
@@ -577,18 +581,23 @@
 	function drawGlance() {
 		const to = function (id, ...content) {
 			return button("").addClass("value").append(content).on("click", function () {
-				const el = document.getElementById(id);
-				el.scrollIntoView({ block: "start" }); // 붙어 있는 머리와 안내에 가리지 않는다(상세의 scroll-padding-top).
+				// 상세 안만 옮긴다. scrollIntoView는 뒤의 문서까지 옮겨 목록에서 보던 줄을 잃는다.
+				// 붙어 있는 머리와 안내에 가리지 않게 상세의 scroll-padding-top만큼 아래에 둔다.
+				const el = document.getElementById(id), dialog = $drawer[0];
+				dialog.scrollTop += el.getBoundingClientRect().top - dialog.getBoundingClientRect().top - (parseFloat(getComputedStyle(dialog).scrollPaddingTop) || 0);
 				el.focus({ preventScroll: true });
 			});
 		};
 		const { status, assignee, ids, events, notes } = glance;
-		$("#alert-glance").empty().append(
+		// 저장한 뒤에 다시 그린다. 이 줄의 버튼에 있던 focus를 잃으면 body로 가서 Esc가 상세를 닫지 못한다.
+		const $glance = $("#alert-glance"), focused = $glance.children("button").index(document.activeElement);
+		$glance.empty().append(
 			format.alertState(status, $("<b>")), // 목록과 같은 표시
 			ids === undefined ? null : [
 				to("alert-assignee-title", "담당자 ", assignee ? $("<span>").addClass("glance-name").text(assignee) : "없음"),
 				to("alert-evidence-title", "근거 " + format.count(ids) + "건" + (events > ids ? "(이벤트 " + format.count(events) + "건 중)" : "")),
 				to("alert-notes-title", "메모 " + format.count(notes) + "건")]);
+		if (focused >= 0) ($glance.children("button")[focused] || $("#alert-close")[0]).focus({ preventScroll: true });
 	}
 
 	const CHANGING = "상태를 바꾸는 중…";
@@ -826,8 +835,8 @@
 			events.length ? $("<p>").addClass("note").text("최근 " + format.count(events.length) + "건입니다. 줄을 누르면 여기서 펼칩니다. 심각도는 이벤트의 것이라 Alert의 심각도와 다를 수 있습니다.") : null,
 			missing.length ? $("<p>").addClass("note").text("근거 " + format.count(missing.length) + "건은 보관 기간(30일)이 지나 볼 수 없습니다.") : null,
 			list(events.slice(0, EVIDENCE_SHOWN)),
-			// 접은 것은 기억하지 않는다. 다시 그리면 접힌다.
-			rest.length ? $("<details>").addClass("evidence-more").append($("<summary>").text("나머지 " + format.count(rest.length) + "건 보기"), list(rest)) : null);
+			// 접은 것은 기억하지 않는다. 다시 그리면 접힌다. 안에 펼쳐 둔 근거가 있을 때만 열어 그것이 보이게 한다.
+			rest.length ? $("<details>").addClass("evidence-more").prop("open", rest.some(function (event) { return opened.has(event.id); })).append($("<summary>").text("나머지 " + format.count(rest.length) + "건 보기"), list(rest)) : null);
 	}
 
 	// 근거 한 건. 줄을 누르면 그 자리에서 펼친다. 필드는 상세 응답에 다 있어 요청하지 않고, 원본만 눌렀을 때 읽는다.
@@ -868,9 +877,10 @@
 			// 상세를 다시 읽어 본문을 새로 그렸을 수 있다. 지금 있는 자리를 찾는다.
 			const $old = $body.find(".evidence-raw").filter(function () { return this.dataset.id === event.id; });
 			const focused = $old.is(function () { return this.contains(document.activeElement); }), $new = rawPart(event);
-			// 담당자나 메모를 쓰는 중이면 위에서 늘어난 만큼 입력란이 밀리지 않게 한다. 아니면 누른 자리가 그대로 있는 것이 맞다.
+			// 담당자나 메모를 쓰는 중이면 위에서 늘어난 만큼 입력란이 밀리지 않게 한다(상세가 맨 위에 있어도). 아니면 누른 자리가 그대로 있는 것이 맞다.
 			const typing = $(document.activeElement).closest("#alert-assignee-form, #alert-note-form").length;
-			(typing ? keepWork : function (change) { change(); })(function () { $old.replaceWith($new); });
+			if (typing) keepWork(function () { $old.replaceWith($new); }, true);
+			else $old.replaceWith($new);
 			if (focused) ($new.find("pre, button")[0] || $new[0]).focus({ preventScroll: true });
 		};
 		show({ loading: true });

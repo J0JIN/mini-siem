@@ -339,7 +339,7 @@ test("목록은 폭에 따라 줄을 나누고, 상세는 사실과 근거가 �
 		await expect(page.locator(".alerts-head")).toBeVisible({ visible: width >= 1101 });
 		await expect(row("kim").locator(".alert-owner")).toBeVisible({ visible: width >= 1280 });
 		if (width >= 1280) {
-			await expect(row("kim").locator(".alert-owner")).toHaveText("없음");
+			await expect(row("kim").locator(".alert-owner")).toHaveText("담당자 없음"); // "담당자 "는 낭독기에만 읽힌다.
 			const names = await page.locator(".alerts-head > span").evaluateAll((all) => all.filter((el) => el.offsetParent).map((el) => [el.textContent, Math.round(el.getBoundingClientRect().left)]));
 			expect(names.map(([name]) => name)).toEqual(["만든 시각 ↓", "심각도", "제목", "담당자", "상태", "이벤트 수"]);
 			const cells = await row("kim").locator("> :not(.alert-sub)").evaluateAll((all) => all.map((el) => Math.round(el.getBoundingClientRect().left)));
@@ -693,6 +693,13 @@ test("긴 목록의 아래쪽 줄을 옆 상세로 연 뒤 상세 안에서 Tab�
 	const scrollY = () => page.evaluate(() => Math.round(scrollY));
 	const start = await scrollY();
 	expect(start, "문서를 내린 자리").toBeGreaterThan(100);
+
+	// 맨 위 줄의 "메모"를 누르면 상세 안만 그 제목으로 가고 문서는 그대로다.
+	await drawer(page).locator("#alert-glance button").last().click();
+	await expect(drawer(page).locator("#alert-notes-title")).toBeFocused();
+	expect(await drawer(page).evaluate((el) => el.scrollTop), "상세 안은 내려간다").toBeGreaterThan(0);
+	expect(await scrollY(), "맨 위 줄의 링크").toBe(start);
+	await drawer(page).evaluate((el) => { el.scrollTop = 0; });
 
 	// 상세의 조작을 Tab으로 돈다. 문서는 그대로이고 상세 안만 스크롤한다.
 	await drawer(page).getByRole("button", { name: "상세 닫기", exact: true }).focus();
