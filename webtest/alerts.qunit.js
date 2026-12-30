@@ -1940,7 +1940,7 @@ QUnit.module("alerts.js", function (hooks) {
 			assert.equal($("#alerts-list li").length, 2, "앞의 목록");
 			assert.equal(status(), before);
 			assert.false($("#alerts-results").prop("inert"));
-			assert.equal($("#alerts-group-error").text(), "그룹: 조회하지 않았습니다 서버의 까닭 " + HTML);
+			assert.equal($("#alerts-group-error").text(), "그룹: 조회하지 않았습니다 필드=값 하나로 적으세요. 값만 적거나 조건을 둘 이상 적을 수 없습니다. (서버의 까닭 " + HTML + ")");
 			assert.equal($("#alerts-group-error img").length, 0);
 			assert.deepEqual([$("#alerts-group").attr("aria-invalid"), $("#alerts-group").attr("aria-describedby")], ["true", "alerts-group-hint alerts-group-error"]);
 			assert.equal($("#alerts-error").children().length, 0, "목록의 오류 상자는 쓰지 않는다");

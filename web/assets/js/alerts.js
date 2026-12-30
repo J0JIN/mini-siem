@@ -419,8 +419,10 @@
 				$more.append(more);
 				$("#alerts-group").attr({ "aria-invalid": "true", "aria-describedby": "alerts-group-hint alerts-group-error" });
 				// 서버의 글은 글자로만 넣는다. append에 문자열을 주면 HTML로 읽는다.
-				$("#alerts-group-error").append($("<p>").addClass("field-error").append($("<b>").text("그룹: 조회하지 않았습니다"), $("<span>").text(" " +
-					(wrong.map(function ({ message }) { return message; }).join(" ") || "필드=값 하나로 적으세요. 값만 적거나 조건을 둘 이상 적을 수 없습니다."))));
+				// 서버의 까닭은 다른 조건처럼 영어다. 한국어 문장 뒤에 그대로 붙인다.
+				const why = wrong.map(function ({ message }) { return message; }).filter(Boolean).join(", ");
+				$("#alerts-group-error").append($("<p>").addClass("field-error").append($("<b>").text("그룹: 조회하지 않았습니다"),
+					$("<span>").text(" 필드=값 하나로 적으세요. 값만 적거나 조건을 둘 이상 적을 수 없습니다." + (why && " (" + why + ")"))));
 				return;
 			}
 			if (!cursor) {
