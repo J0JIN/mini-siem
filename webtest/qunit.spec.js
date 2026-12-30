@@ -3,6 +3,8 @@ const { pathToFileURL } = require("node:url");
 const { test, expect } = require("@playwright/test");
 
 test("QUnit", async ({ page }) => {
+	// 시험 수백 개를 이 테스트 하나에서 돈다. 하나마다 드는 수십 ms가 쌓여 느린 CI에서는 기본 제한(30초)에 닿는다. 멈춘 것이 아니다.
+	test.setTimeout(120_000);
 	const errors = [];
 	page.on("pageerror", (err) => errors.push(String(err)));
 	await page.goto(pathToFileURL(path.join(__dirname, "qunit.html")).href);
