@@ -143,15 +143,16 @@
 			return [from, Math.max(from, Math.min(start(i) + width, hi))];
 		}
 		function partial(i) { const [from, to] = counted(i); return to - from < width; }
-		// 내림하면 19분 54초가 "19분"이 되어 실제보다 짧게 읽힌다. 남는 초를 적는다.
+		// "5시간 50분", "19분 54초". 내림하면 19분 54초가 "19분"이 되어 실제보다 짧게 읽히므로 남는 초도 적는다.
 		function span(ms) {
-			const seconds = Math.ceil(ms / 1000), rest = seconds % 60;
-			return seconds < 60 ? seconds + "초" : interval(seconds - rest) + (rest ? " " + rest + "초" : "");
+			const seconds = Math.ceil(ms / 1000);
+			return [[Math.floor(seconds / 3600), "시간"], [Math.floor(seconds / 60) % 60, "분"], [seconds % 60, "초"]]
+				.filter(function ([n]) { return n; }).map(function ([n, unit]) { return n + unit; }).join(" ") || "0초";
 		}
 		function label(i) {
 			const [from, to] = counted(i);
 			return range(from, to) + " · " + count(buckets[i].count) + "건" +
-				(partial(i) ? " · 부분 구간(" + interval(width / 1000) + " 중 " + span(to - from) + "만 조회 범위)" : "");
+				(partial(i) ? " · 부분 구간(" + interval(width / 1000) + " 중 " + span(to - from) + ")" : "");
 		}
 		// 눈금은 막대의 경계가 아니라 시각의 자리에 놓는다. 조회 범위를 7개 이하로 나누는 가장 짧은 간격이고 브라우저의 시각에 맞춘다.
 		function ticks(from, to) {

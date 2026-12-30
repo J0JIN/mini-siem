@@ -169,10 +169,10 @@ QUnit.module("format.js", function () {
 		const c = chart(half, from, to);
 		assert.deepEqual(c.$bars.children().map(function () { return this.className; }).get(), ["part", "", "part"]);
 		// 내림해서 19분으로 적으면 실제보다 짧다.
-		assert.equal(c.at("Home"), local(from, "2026-12-24T09:30:00Z") + " · 5건 · 부분 구간(30분 중 19분 54초만 조회 범위)");
+		assert.equal(c.at("Home"), local(from, "2026-12-24T09:30:00Z") + " · 5건 · 부분 구간(30분 중 19분 54초)");
 		assert.equal(c.$bars.attr("aria-valuetext"), c.at("Home"), "낭독기에도 같은 글이다");
 		assert.equal(c.at("ArrowRight"), local("2026-12-24T09:30:00Z", "2026-12-24T10:00:00Z") + " · 9건");
-		assert.equal(c.at("End"), local("2026-12-24T10:00:00Z", to) + " · 9건 · 부분 구간(30분 중 10분 6초만 조회 범위)");
+		assert.equal(c.at("End"), local("2026-12-24T10:00:00Z", to) + " · 9건 · 부분 구간(30분 중 10분 6초)");
 		// 최대가 여러 막대면 가장 새 것이다.
 		assert.equal(c.idle, "구간 30분 · 최대 9건(" + local("2026-12-24T10:00:00Z").slice(5, 16) + " · 부분 구간) · 빗금은 조회 범위에 일부만 든 구간 · 안내");
 		assert.equal(parseFloat(c.$el.find(".histogram-peak")[0].style.left).toFixed(2), "83.33", "셋째 막대의 가운데");
@@ -181,8 +181,10 @@ QUnit.module("format.js", function () {
 
 		// 1분에 못 미치면 초로, 분이 딱 떨어지면 분만 적는다.
 		const short = chart({ interval_seconds: 60, buckets: [{ start: "2026-12-24T09:00:00Z", count: 1 }, { start: "2026-12-24T09:01:00Z", count: 0 }] }, "2026-12-24T09:00:30Z", "2026-12-24T09:01:30Z");
-		assert.true(short.at("Home").endsWith(" · 1건 · 부분 구간(1분 중 30초만 조회 범위)"));
-		assert.true(chart(half, "2026-12-24T09:20:00Z", to).at("Home").endsWith("부분 구간(30분 중 10분만 조회 범위)"));
+		assert.true(short.at("Home").endsWith(" · 1건 · 부분 구간(1분 중 30초)"));
+		assert.true(chart(half, "2026-12-24T09:20:00Z", to).at("Home").endsWith("부분 구간(30분 중 10분)"));
+		const six = { interval_seconds: 21600, buckets: [{ start: "2026-12-24T06:00:00Z", count: 1 }, { start: "2026-12-24T12:00:00Z", count: 1 }] };
+		assert.true(chart(six, "2026-12-24T06:10:00Z", "2026-12-24T18:00:00Z").at("Home").endsWith("부분 구간(6시간 중 5시간 50분)"));
 	});
 
 	QUnit.test("막대그래프: 조회 범위가 막대의 경계에 맞으면 빗금이 없고, 모두 0건이면 최고점이 없다", function (assert) {

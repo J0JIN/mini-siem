@@ -158,7 +158,7 @@ QUnit.module("overview.js", function (hooks) {
 		};
 		tap();
 		assert.equal(location.hash, "#/overview");
-		assert.equal(text(".histogram-readout"), time(FROM, "2026-12-23T12:00:00Z") + " · 1,000건 · 부분 구간(12시간 중 9시간만 조회 범위)", "센 구간은 요약의 시작부터다");
+		assert.equal(text(".histogram-readout"), time(FROM, "2026-12-23T12:00:00Z") + " · 1,000건 · 부분 구간(12시간 중 9시간)", "센 구간은 요약의 시작부터다");
 		const changed = hashChanged();
 		tap();
 		await changed;
@@ -464,7 +464,7 @@ QUnit.module("overview.js", function (hooks) {
 		assert.equal($bars.children(".selected").index(), 1);
 		assert.equal($bars.attr("aria-valuetext"), said);
 		$bars.trigger($.Event("keydown", { key: "ArrowRight" }));
-		assert.equal($bars.attr("aria-valuetext"), time("2026-12-24T12:00:00Z", "2026-12-24T15:00:00Z") + " · 3건 · 부분 구간(12시간 중 3시간만 조회 범위)", "낭독기에도 실제로 센 구간을 알린다");
+		assert.equal($bars.attr("aria-valuetext"), time("2026-12-24T12:00:00Z", "2026-12-24T15:00:00Z") + " · 3건 · 부분 구간(12시간 중 3시간)", "낭독기에도 실제로 센 구간을 알린다");
 
 		$bars.trigger("blur");
 		let changes = 0;
