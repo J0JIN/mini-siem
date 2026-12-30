@@ -1394,6 +1394,68 @@ dialog::backdrop {
 	color: var(--muted);
 }
 
+/* ---- Search 상세: 맨 위의 값, message, 복사 ---- */
+
+.event-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 0 0.75rem;
+	margin: 0.5rem 0 0.25rem;
+}
+
+/* 누가, 어디, 결과의 묶음 사이를 띄운다. */
+.event-key .group-start {
+	margin-top: 0.5rem;
+	border-top: 1px solid var(--border);
+}
+
+.event-message {
+	display: flex;
+	align-items: start;
+	gap: 0.75rem;
+	max-height: 16rem;
+	margin-top: 0.5rem;
+	padding: 0.4rem 0.5rem;
+	overflow-y: auto;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	background: var(--bg);
+}
+
+/* 값보다 조용하게, 줄의 오른쪽 끝에 둔다. 가리킬 때만 보이면 터치와 키보드에서 찾기 어려워 늘 보인다. */
+.copy {
+	flex: none;
+	min-height: 24px;
+	margin-left: auto;
+	padding: 0 0.4rem;
+	border-color: var(--border);
+	background: none;
+	color: var(--muted);
+	font-size: 0.75rem;
+}
+
+/* 버튼이 줄을 키우면 1280×800에서 새 검색이 화면 아래로 밀린다. */
+.event-key .copy {
+	margin-block: -3px;
+}
+
+/* 칸(dd)이 넘치는 것을 자르므로 focus 테두리를 버튼 안쪽에 그린다. */
+.event-key .copy:focus-visible {
+	outline-offset: -2px;
+}
+
+/* 제목과 같은 줄에 둔다. 아래의 #event-drawer small(UTC 값을 다음 줄로)보다 명시도가 높아야 한다. */
+#event-drawer h3 small {
+	display: inline;
+	margin-left: 0.4rem;
+	font-weight: 400;
+}
+
+.event-related {
+	color: var(--muted);
+}
+
 .drawer ul {
 	margin: 0;
 	padding-left: 1.25rem;
@@ -1515,7 +1577,7 @@ dialog::backdrop {
 }
 
 /* 아래쪽 경계(1280px)는 걸지 않는다. 그보다 좁으면 상세가 모달이라 이 규칙들이 걸리지 않는다.
-   자리가 모자란 폭에서는 상세가 열린 동안 분포를 숨긴다. 1600px보다 좁으면 표에도 시각, 심각도, message만 남긴다. 닫으면 돌아온다. */
+   자리가 모자란 폭에서는 상세가 열린 동안 분포를 숨긴다. 1600px보다 좁으면 표에도 시각, 심각도, 견줄 열(src_ip, 1366px부터 host), message만 남긴다. 닫으면 돌아온다. */
 #search-narrow-note,
 #search-wide-note {
 	display: none;
@@ -1537,11 +1599,29 @@ dialog::backdrop {
 	}
 }
 
-@media (max-width: 1599px) {
-	#app-root:has(> #event-drawer[open]:not(:modal)) #search-table table:has(tr.event) :is(th, td):not(:first-child, .col-severity, .col-message, .cell-severity, .cell-message) {
+/* 1600px보다 좁으면 견줄 때 쓰는 src_ip를 남기고, 자리가 되는 1366px부터 host도 남긴다. 열 선택에서 끈 열은 표에 없다.
+   호스트 이름이 길면 표가 넘쳐 열 이름이 붙지 않게 되므로 폭을 묶는다. 전체 값은 상세에 있다. */
+@media (max-width: 1365px) {
+	#app-root:has(> #event-drawer[open]:not(:modal)) #search-table table:has(tr.event) :is(th, td):not(:first-child, .col-severity, .col-src_ip, .col-message, .cell-severity, .cell-src_ip, .cell-message) {
 		display: none;
 	}
 
+	.from-1366 {
+		display: none;
+	}
+}
+
+@media (min-width: 1366px) and (max-width: 1599px) {
+	#app-root:has(> #event-drawer[open]:not(:modal)) #search-table table:has(tr.event) :is(th, td):not(:first-child, .col-severity, .col-src_ip, .col-host, .col-message, .cell-severity, .cell-src_ip, .cell-host, .cell-message) {
+		display: none;
+	}
+
+	#app-root:has(> #event-drawer[open]:not(:modal)) #search-table .cell-host {
+		max-width: 10rem;
+	}
+}
+
+@media (max-width: 1599px) {
 	#event-drawer[open]:not(:modal) #search-narrow-note {
 		display: block;
 	}

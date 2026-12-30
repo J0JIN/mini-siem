@@ -13,8 +13,12 @@
 	const DEFAULT_COLUMNS = ["severity", "source_type", "host", "action", "src_ip", "username", "message"];
 	const DETAIL_FIELDS = ["timestamp", "ingested_at", "id", "tenant_id", "source_type", "source", "host", "severity", "category",
 		"action", "message", "src_ip", "dst_ip", "username", "process_name", "event_code", "tags"];
+	// 상세의 맨 위에 모으는 값. 누가, 어디, 결과의 세 묶음이고 값이 있는 것만 보인다. 복사 버튼은 이 여섯과 message에만 있다.
+	const KEY_FIELDS = [["src_ip", "username"], ["host", "dst_ip"], ["action", "category"]];
+	const REST_FIELDS = ["source_type", "source", "process_name", "event_code", "tags", "id", "tenant_id", "timestamp", "ingested_at"];
 	const RELATED_FIELDS = ["src_ip", "dst_ip", "username", "host", "process_name"];
 	const RELATED_SPAN = HOUR / 2;
+	const AROUND_SPAN = 5 * 60 * 1000;
 	const MAX_ATTRIBUTES = 500; // 이벤트 하나에 수만 개가 있을 수 있다. 나머지는 원본 JSON에서 본다.
 
 	// 내보내기는 받은 부분을 브라우저에 모두 두었다가 파일 하나로 만든다. 건수는 한 번에 1,000건씩 50번이고,
@@ -70,7 +74,7 @@
 			<summary>저장된 검색</summary>
 			<form id="saved-form" class="filters">
 				<label>이름 <input id="saved-name" type="text" required autocomplete="off" aria-describedby="saved-note"></label>
-				<button type="submit">지금 입력한 검색 저장</button>
+				<button type="submit">모두가 보는 목록에 저장</button>
 			</form>
 			<p id="saved-note" class="note">위의 검색식과 기간을 저장합니다. "최근 1시간" 같은 기간은 열 때의 시각에서 다시 셉니다. 이 서버를 쓰는 모두가 같은 목록을 보고 지울 수 있습니다.</p>
 			<div id="saved-error" role="alert"></div>
@@ -198,6 +202,7 @@
 			savePrefs();
 			if (current) $("#search-table").replaceWith(table(current.data));
 			if (opened) mark(); // 새로 그린 줄에 연 줄의 표시를 다시 붙인다.
+			$("#search-narrow-note").empty().append(narrowNote());
 		});
 		for (const size of PAGE_SIZES) $("#search-size").append($("<option>").val(size).text(format.count(size) + "건"));
 		$("#search-size").val(prefs.size).on("change", function () {
@@ -894,18 +899,60 @@
 		return [$("<dt>").text(name), $("<dd>").append($values)];
 	}
 
+	// 값만 클립보드에 넣는다. 검색은 바꾸지 않는다. https나 localhost가 아니면 클립보드를 쓸 수 없어 버튼을 그리지 않는다.
+	function copyButton(name, value, $said) {
+		if (!navigator.clipboard) return null;
+		const what = name === "message" ? "message" : name + " 값";
+		return button("복사").addClass("copy").attr("aria-label", what + " 복사").on("click", function () {
+			const $button = $(this);
+			navigator.clipboard.writeText(String(value)).then(function () { return "복사함"; }, function () { return "복사하지 못함"; }).then(function (done) {
+				$button.text(done);
+				$said.text(what + " " + done);
+				clearTimeout($button.data("back")); // 1.5초 안에 다시 누르면 앞의 것이 글을 일찍 되돌린다.
+				$button.data("back", setTimeout(function () {
+					$button.text("복사");
+					$said.empty(); // 같은 값을 다시 복사하면 같은 글이라, 비워 두어야 낭독기가 다시 읽는다.
+				}, 1500));
+			});
+		});
+	}
+
+	// 이벤트 시각과 수집 시각의 차이. "수집 1.8초 뒤"
+	function ingestLag(event) {
+		const lag = new Date(event.ingested_at) - new Date(event.timestamp);
+		if (isNaN(lag)) return "";
+		const tenths = Math.round(Math.abs(lag) / 100), text = tenths < 600 ? tenths / 10 + "초" : format.duration(tenths * 100); // 59.96초는 "60초"가 아니라 "1분"
+		return lag < 0 ? "수집보다 " + text + " 늦은 시각" : "수집 " + text + " 뒤";
+	}
+
+	// 옆 상세를 연 동안 남는 열의 안내. 열 선택에서 끈 열은 남지 않는다. host는 1366px부터다(CSS).
+	function narrowNote() {
+		// append는 한 겹의 배열만 푼다. 겹치면 안의 요소가 글자("[object Object]")가 된다.
+		return ["상세를 연 동안에는 표에 시각, 심각도", ...["src_ip", "host"].filter(function (name) { return prefs.columns.includes(name); })
+			.map(function (name) { return name === "host" ? $("<span>").addClass("from-1366").text(", host") : ", " + name; }),
+		", message 열만 보입니다. 분포와 다른 열은 닫으면 돌아옵니다."];
+	}
+
 	function eventDetail(text) {
 		const source = Object.fromEntries(format.jsonMembers(text));
 		const event = JSON.parse(text);
+		const $said = $("<p>").addClass("visually-hidden").attr("role", "status");
 
-		const fields = DETAIL_FIELDS.filter(function (name) { return event[name] !== undefined; }).map(function (name) {
+		const field = function (name, copy) {
 			return row(name, [].concat(event[name]).map(function (value) {
 				const time = name === "timestamp" || name === "ingested_at";
-				const $content = name === "severity" ? format.severity(value) : $("<span>").text(time ? format.time(value) : value);
-				const $value = valueButton($content, withCondition(name, value));
-				return time ? [$value, $("<small>").text(value)] : $value;
+				const $value = valueButton($("<span>").text(time ? format.time(value) : value), withCondition(name, value));
+				return time ? [$value, $("<small>").text(value)] : copy ? [$value, copyButton(name, value, $said)] : $value;
 			}).flat());
-		});
+		};
+		const has = function (name) { return event[name] !== undefined; };
+		// 묶음 사이를 띄운다. 값이 없는 묶음은 줄을 남기지 않는다.
+		const key = KEY_FIELDS.map(function (names) { return names.filter(has); }).filter(function (names) { return names.length; })
+			.flatMap(function (names, i) {
+				const cells = names.flatMap(function (name) { return field(name, true); });
+				if (i) cells.slice(0, 2).forEach(function ($cell) { $cell.addClass("group-start"); });
+				return cells;
+			});
 
 		const attributes = flatten(source.attributes, "attributes.");
 		const rest = attributes.length - MAX_ATTRIBUTES;
@@ -918,21 +965,35 @@
 
 		const at = new Date(event.timestamp).getTime();
 		const nearby = { from: new Date(at - RELATED_SPAN).toISOString(), to: new Date(at + RELATED_SPAN).toISOString() };
-		const related = RELATED_FIELDS.filter(function (name) { return event[name]; }).map(function (name) {
-			const query = format.condition(name, event[name]);
-			return $("<li>").append($("<a>").attr("href", format.link("search", { q: query, ...nearby })).text(query).on("click", closeDrawer));
-		});
-
+		const newSearch = function (text, params, note) {
+			return $("<li>").append($("<a>").attr("href", format.link("search", params)).text(text).on("click", closeDrawer), " · " + note);
+		};
+		const related = [
+			newSearch("앞뒤 5분의 모든 이벤트", { q: "", from: new Date(at - AROUND_SPAN).toISOString(), to: new Date(at + AROUND_SPAN).toISOString() }, "조건 없음"),
+			...RELATED_FIELDS.filter(function (name) { return event[name]; }).map(function (name) {
+				const query = format.condition(name, event[name]);
+				return newSearch(query, { q: query, ...nearby }, "앞뒤 30분");
+			})];
 		return [
-			$("<p>").addClass("note").text("값을 누르면 지금 검색에 조건으로 더합니다."),
-			$("<p>").attr("id", "search-narrow-note").addClass("note").text("상세를 연 동안에는 표에 시각, 심각도, message 열만 보입니다. 분포와 다른 열은 닫으면 돌아옵니다."),
+			$("<p>").addClass("event-head").append(
+				has("severity") ? valueButton(format.severity(event.severity), withCondition("severity", event.severity)) : null,
+				$("<span>").addClass("mono").text(format.time(event.timestamp)), $("<small>").text(ingestLag(event))),
+			// 폭이 바뀌어 상세를 다시 열 때 이 목록의 자리를 지킨다. 본문의 첫 dl이어야 한다.
+			$("<dl>").addClass("event-key").append(key),
+			has("message") ? $("<div>").addClass("event-message").append(
+				valueButton($("<span>").text(event.message), withCondition("message", event.message)), copyButton("message", event.message, $said)) : null,
+			$said,
+			$("<p>").addClass("note").text("밑줄 친 값을 누르면 지금 검색에 조건으로 더합니다." +
+				(navigator.clipboard ? " 복사는 값만 클립보드에 넣고 검색을 바꾸지 않습니다." : "")),
+			$("<p>").attr("id", "search-narrow-note").addClass("note").append(narrowNote()),
 			$("<p>").attr("id", "search-wide-note").addClass("note").text("상세를 연 동안에는 분포를 숨깁니다. 닫으면 돌아옵니다."),
-			$("<dl>").append(fields.flat()),
+			$("<h3>").append("새 검색 ", $("<small>").text("지금 조건을 버리고 아래 조건으로 다시 찾습니다")),
+			$("<ul>").addClass("event-related").append(related),
+			$("<h3>").text("나머지 필드"),
+			$("<dl>").append(REST_FIELDS.filter(has).flatMap(function (name) { return field(name); })),
 			$("<h3>").text("attributes"),
-			attributes.length ? $attributes : $("<p>").text("없음"),
+			attributes.length ? $attributes.addClass("event-attributes") : $("<p>").text("없음"),
 			rest > 0 ? $("<p>").addClass("note").text(format.count(rest) + "개가 더 있습니다. 원본 JSON에서 확인하세요.") : null,
-			$("<h3>").text("관련 검색 (앞뒤 30분)"),
-			related.length ? $("<ul>").append(related) : $("<p>").text("이 이벤트에는 IP, 사용자, 호스트, 프로세스가 없습니다."),
 			$("<h3>").text("원본 JSON"),
 			$("<pre>").attr({ tabindex: 0, "aria-label": "원본 JSON" }).text(format.prettyJSON(source.raw)),
 		];
