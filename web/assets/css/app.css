@@ -2083,9 +2083,11 @@ dialog::backdrop {
 	overflow-wrap: anywhere;
 }
 
+/* 한 줄에 다 들면 줄을 바꾸지 않는다. 필드 이름이 길어 혼자서도 넘치면 그때만 끊는다. */
 .group-top .number {
+	max-width: 100%;
 	margin-left: auto;
-	white-space: nowrap;
+	overflow-wrap: anywhere;
 }
 
 .group-new {
@@ -2133,6 +2135,13 @@ dialog::backdrop {
 	min-height: 24px;
 	padding-block: 3px;
 	margin-block: -3px;
+}
+
+/* 더해진 그룹이 다섯을 넘으면 목록만 스크롤한다. 다섯 줄 반이 보여 더 있다는 것이 드러난다. 제목과 끝의 글은 늘 보인다. */
+.alert-grown .grown-all {
+	max-height: min(16.25rem, 35vh);
+	overflow-y: auto;
+	border: 1px solid var(--border);
 }
 
 /* 상세 안의 목록에 붙는 들여쓰기를 지운다. 줄이 제목과 왼쪽을 맞춘다. */

@@ -97,7 +97,7 @@
 
 	let $status, $error, $results, $list, $more, $drawer, $state, $body;
 	let filter;    // 지금 목록의 조건. { key, query, from, to }. key는 주소에서 id를 뺀 것이다.
-	let shown;     // 날짜 입력에 넣은 값. 사용자가 고쳤는지 비교한다.
+	let shown;     // 날짜 입력에 넣은 글과 그 원래 값({ text, value }). 사용자가 고치지 않았으면 원래 값을 그대로 보낸다. 입력란은 초까지만 적는다.
 	let count;     // 목록에 있는 Alert의 수
 	let detailId;  // 열어 둔 Alert. 없으면 null이다.
 	let rulesRead; // 규칙 목록을 읽었거나 읽는 중이다.
@@ -111,8 +111,10 @@
 	let base;      // 화면에 있는 목록을 만든 조건. 그때 폼에 있던 값이다. 목록이 없으면 null이다.
 	let unapplied; // 폼이 base와 다르면 알리는 표시(format.unapplied)
 	let from;      // 마우스로 누른 줄의 링크이거나 ∧∨. { el, id }. 상세를 연 뒤 focus를 거기에 둔다.
-	let good;      // 화면에 있는 목록을 읽은 조회. { filter, said: 상태 글, range: 위의 기간, more: 떼어 둔 "더 보기" }. 그룹 조건이 거부되면 이것으로 되돌린다. 목록이 없으면 null이다.
-	let carried;   // 닫지 못해 받은 그룹을 상세를 다시 읽은 뒤에도 "새로"로 보이게 넘긴다. { id, keys }
+	// 화면에 있는 목록의 것을 한곳에 둔다: { query: 읽은 조건, found: 서버가 돌려준 그룹, said: 상태 글, range: 위의 기간, more: 떼어 둔 "더 보기" }.
+	// filter는 주소와 폼이 묻는 조건이라 그룹 조건이 거부되면 목록과 달라진다. 그때 목록에 딸린 것은 모두 여기서 되살리고 "더 보기"도 이 조건으로 잇는다.
+	// 목록이 없으면 null이다.
+	let good;
 	let found;     // 지금 목록을 그룹으로 찾았으면 서버가 저장된 모양으로 돌려준 그 값. 아니면 ""다.
 	let rolled;    // 상세에 보이는 묶음 Alert(group_count가 1 이상). { alert, groups, rule, added }. 보통 Alert면 null이다.
 	let view;      // 그룹 목록을 보는 방법. { all: 모두 보기, find: 찾는 값, order: "added" | "events" }. 다른 Alert로 가면 처음으로 돌아간다.
@@ -301,7 +303,7 @@
 		shown = {};
 		for (const [name, value] of [["from", from], ["to", to]]) {
 			// 날짜 입력은 형식을 바꿔 돌려주므로 돌려받은 값을 기억한다.
-			shown[name] = $("#alerts-" + name).val(custom && value ? format.time(value).replace(" ", "T") : "").val();
+			shown[name] = { text: $("#alerts-" + name).val(custom && value ? format.time(value).replace(" ", "T") : "").val(), value: value };
 		}
 		showCustom();
 		clearInvalid();
@@ -332,7 +334,7 @@
 					$(input).attr({ "aria-invalid": "true", "aria-describedby": "alerts-error" }).trigger("focus");
 					return;
 				}
-				if (input.value) params[name] = input.value === shown[name] ? filter[name] : new Date(input.value).toISOString();
+				if (input.value) params[name] = input.value === shown[name].text ? shown[name].value : new Date(input.value).toISOString();
 			}
 		} else if (range) {
 			params.range = range;
@@ -377,21 +379,25 @@
 		// 눌렀던 버튼이 사라지므로 focus를 옮겨 둔다.
 		if ([$error[0], $results[0]].some(function (el) { return el.contains(document.activeElement); })) $status.trigger("focus");
 		$error.empty();
-		$("#alerts-group-error").empty();
+		if (!cursor) $("#alerts-group-error").empty(); // 이어 읽는 동안에도 폼의 그룹은 틀린 채다.
 		// 그룹 조건이 거부되면 앞의 목록과 함께 되돌린다. 다른 조회가 먼저 치웠으면 그때 떼어 둔 것이다.
 		const shown = $more.children().detach(), more = good && good.more || shown;
 		if (good) good.more = more;
 		$status.text("불러오는 중…");
 		if (!cursor) $results.attr("aria-busy", "true").prop("inert", true); // 이전 목록은 흐리게 남기고 누를 수 없게 한다.
 
-		const params = new URLSearchParams(filter.query);
+		// 이어 읽을 때는 화면의 목록을 읽은 조건이다. 그룹 조건이 거부된 뒤에는 filter가 그것과 다르다.
+		const query = cursor ? good.query : filter.query;
+		const params = new URLSearchParams(query);
 		params.append("page_size", PAGE_SIZE);
 		if (cursor) params.append("cursor", cursor);
 		const { form } = filter;
 		api.request("GET", "/alerts?" + params, { signal: signal }).then(function (data) {
 			if (signal.aborted) return;
-			base = form;
-			unapplied.draw();
+			if (!cursor) {
+				base = form;
+				unapplied.draw();
+			}
 			found = data.group || "";
 			// 주소로 바로 열면 상세가 목록보다 먼저 올 수 있다. 사용자가 찾는 값을 건드리지 않았으면 그때 좁힌다.
 			if (found && rolled && !view.find && !view.touched) {
@@ -410,9 +416,9 @@
 			count = $list.children().length;
 			$status.text((data.next_cursor ? "앞 " + format.count(count) + "건 표시 · 더 있음" : "Alert " + format.count(count) + "건") +
 				(found && " · 그룹 " + format.clip(found)) + " · " + format.readAt());
-			good = { filter: filter, said: $status.text(), range: $("#time-range").contents().clone() };
+			good = { query: query, found: found, said: $status.text(), range: cursor ? good.range : $("#time-range").contents().clone() };
 			if (!count) {
-				$more.append($("<p>").addClass("empty").text(filter.query.toString() ?
+				$more.append($("<p>").addClass("empty").text(query.toString() ?
 					"조건에 맞는 Alert가 없습니다. 조건을 줄여 보세요." : "만들어진 Alert가 없습니다. 켜진 규칙이 이벤트를 탐지하면 여기에 나타납니다."));
 			}
 			if (data.next_cursor) $more.append(button("더 보기").on("click", function () { load(data.next_cursor); }));
@@ -424,11 +430,10 @@
 			const wrong = error.status === 400 && (error.details.errors || []).filter(function ({ field }) { return field === "group"; });
 			if (wrong && wrong.length) {
 				settle();
-				// 화면의 목록을 읽은 조회로 되돌린다. 조건이 그대로 남으면 "더 보기"가 거부된 조건으로 묻고, 위의 기간도 조회하지 않은 것이 된다.
-				// 폼에는 사용자가 적은 값을 두어 고칠 수 있게 한다.
+				// 목록에 딸린 것을 그 목록을 읽은 조회의 것으로 되돌린다. 폼과 주소(filter)는 사용자가 적은 값 그대로 두어 고칠 수 있게 한다.
 				const kept = good && $list.children().length;
 				if (kept) {
-					filter = good.filter;
+					found = good.found;
 					$more.append(more); // 앞의 "더 보기". 0건의 안내는 되살리지 않는다. 이 조건의 결과처럼 읽힌다.
 				}
 				$status.text(kept ? good.said : "조회하지 않았습니다.");
@@ -577,8 +582,11 @@
 	// 열어 둔 Alert를 다시 읽을 때는 입력하던 담당자와 메모, 그 결과의 안내를 그대로 둔다.
 	// 앞의 본문도 읽는 동안 누를 수 없게만 하고 둔다. 먼저 비우면 상세가 짧아져 스크롤이 맨 위로 튄다.
 	// $failed는 앞의 상태 변경이 실패한 안내다.
-	function openDetail(id, notice, $failed) {
+	// after는 다 읽은 뒤 focus를 둘 곳의 id다.
+	function openDetail(id, notice, $failed, after) {
 		const same = id === detailId;
+		// 그룹을 찾던 입력란은 본문과 함께 다시 만들어진다. 읽는 동안 focus를 "상세 닫기"에 두었다가(body로 가면 Esc가 듣지 않는다) 돌려준다.
+		const back = after || same && $(document.activeElement).filter("#alert-groups-find, #alert-groups-order").attr("id");
 		if (!same) stay = false;
 		const keep = same ? function (change) { return keepWork(change, stay); } : function (change) { change(); };
 		if (!same) startWork(id);
@@ -602,7 +610,8 @@
 		const to = from && from.id === id && !from.el.disabled && ($drawer[0].contains(from.el) || !$drawer[0].matches(":modal")) ? from.el : null;
 		from = null;
 		// 눌렀던 버튼은 위에서 사라졌다.
-		if (same) focusUnlessTyping($("#alert-close"));
+		if (back) $("#alert-close").trigger("focus");
+		else if (same) focusUnlessTyping($("#alert-close"));
 		// 옆 상세에서 마우스로 누르면 focus를 줄에 둔다. 줄을 차례로 눌러 보는 흐름을 끊지 않는다. ∧∨는 그 버튼에 둔다.
 		else if (to) to.focus({ preventScroll: true });
 		else $("#alert-close").trigger("focus");
@@ -616,16 +625,19 @@
 				// 그룹은 서버가 준 순서(최근에 더해진 순)다. 앞의 것이 새 그룹이다.
 				const groups = alert.groups || [];
 				// 닫지 못해 받은 그룹은 다시 읽은 뒤에도 "새로"다. 그 뒤에 더해진 것은 그 앞에 있다.
-				const still = carried && carried.id === alert.id ? groups.findLastIndex(function (group) { return carried.keys.has(group.group_key); }) + 1 : 0;
-				carried = null;
+				const keys = $failed && $failed.data("keys");
+				const still = keys ? groups.findLastIndex(function (group) { return keys.has(group.group_key); }) + 1 : 0;
 				rolled = alert.group_count ? { alert: alert, groups: groups, added: still } : null;
-				// 주소로 바로 열면 startWork가 목록보다 먼저라 찾은 값을 몰랐다. 처음 열 때만, 사용자가 건드리지 않았으면 지금 좁힌다.
-				if (!same && found && !view.find && !view.touched) view.find = found;
+				// 주소로 바로 열면 startWork가 목록보다 먼저라 찾은 값을 몰랐다. 사용자가 건드리지 않았으면 지금 좁힌다(읽지 못해 다시 시도한 때에도).
+				if (found && !view.find && !view.touched) view.find = found;
 				drawState(alert, notice);
-				$state.append($failed);
+				// 닫지 못한 안내는 다시 누를 상태 버튼의 위다.
+				if (keys) $state.children(".actions").before($failed);
+				else $state.append($failed);
 				drawWork(alert);
 				drawBody(alert);
 			});
+			if (back && document.activeElement.id === "alert-close") $("#" + back).trigger("focus");
 			// 그룹으로 찾은 목록에서 처음 열었으면 그 그룹의 줄이 보이게 한다.
 			if (!same && rolled && view.find) jump("alert-groups-title", false);
 			stay = false;
@@ -706,7 +718,7 @@
 			rowGroups(changed);
 			if (detailId !== alert.id) return;
 			// 그사이 다시 읽은 것은 바꾸기 전의 값일 수 있다. 누르는 사이 그룹이 더해졌으면 갖고 있는 목록에 없으니 다시 읽는다.
-			if (signal.aborted || rolled && changed.group_count > rolled.groups.length) return openDetail(alert.id, done);
+			if (signal.aborted || rolled && changed.group_count > rolled.groups.length) return openDetail(alert.id, done, undefined, confirming && "alert-groups-title");
 			if (!rolled) drawState(changed, done);
 			else {
 				Object.assign(rolled, { alert: { ...rolled.alert, ...changed }, added: 0 });
@@ -720,7 +732,8 @@
 			sending.delete("status" + alert.id);
 			if (error.status === 409) MiniSIEM.refresh();
 			if (error.code === "groups_changed" && error.details.alert) return grown(alert, error.details.alert, error.details.groups || [], signal);
-			const failed = format.errorBox({ ...error, title: (error.unsure ? "상태가 바뀌었는지 알 수 없음: " : "상태를 바꾸지 못함: ") + format.clip(alert.title) });
+			const failed = format.errorBox({ ...error, title: (confirming ? (error.unsure ? "새 그룹이 확인되었는지 알 수 없음: " : "새 그룹을 확인하지 못함: ") :
+				error.unsure ? "상태가 바뀌었는지 알 수 없음: " : "상태를 바꾸지 못함: ") + format.clip(alert.title) });
 			if (detailId !== alert.id) return MiniSIEM.report(failed); // 상세를 닫은 뒤다.
 			if (error.status === 409) {
 				openDetail(alert.id, "상태를 바꾸지 않았습니다. 다른 곳에서 먼저 바뀌어 지금 상태를 다시 읽었습니다.");
@@ -753,14 +766,15 @@
 			Object.assign(rolled, { alert: { ...rolled.alert, ...now }, added: rolled.added + added.length,
 				groups: added.concat(rolled.groups.filter(function (group) { return !keys.has(group.group_key); })) });
 		}
+		// 더해진 그룹을 모두 이 상자에 담는다. 아래 목록에 맡기면 그 목록이 좁혀져 있을 때 보지 못한 채 다시 눌러 닫는다.
+		const $added = $("<ul>").addClass("groups plain-list").append(added.map(function (group) { return groupItem(group, true); }));
+		if (added.length > ADDED_SHOWN) $added.addClass("grown-all").attr({ tabindex: 0, "aria-label": "더해진 그룹" });
 		const $box = $("<div>").addClass("error-box alert-grown").attr({ role: "alert", tabindex: -1 }).append(
 			$("<p>").append($("<b>").text(title)),
-			$("<ul>").addClass("groups plain-list").append(added.slice(0, ADDED_SHOWN).map(function (group) { return groupItem(group, true); })),
-			added.length > ADDED_SHOWN ? $("<p>").text("외 " + format.count(added.length - ADDED_SHOWN) + "개 · 아래 그룹 목록의 맨 위") : null,
+			$added,
 			$("<p>").text("확인한 뒤 \"닫힘으로 변경\"을 다시 누르세요. 그룹이 계속 더해지는 동안에는 닫지 말고 잦아든 뒤에 닫는 편이 낫습니다."));
-		if (!shown) { // 그사이 다시 읽었다. 다시 읽은 값으로 그린다.
-			carried = { id: alert.id, keys: new Set(added.map(function (group) { return group.group_key; })) };
-			return openDetail(alert.id, "", $box);
+		if (!shown) { // 그사이 다시 읽었다. 다시 읽은 값으로 그린다. 받은 그룹은 상자가 들고 간다.
+			return openDetail(alert.id, "", $box.data("keys", new Set(added.map(function (group) { return group.group_key; }))));
 		}
 		keepWork(function () {
 			$("#alert-title").text(format.clip(now.title));
@@ -769,6 +783,8 @@
 			$("#alert-sum").text(sumText(rolled.alert));
 			$("#alert-first").text(format.time(now.first_seen));
 			$("#alert-last").text(format.time(now.last_seen));
+			// 기간이 늘었다. 옛 기간으로 찾으면 더해진 그룹의 이벤트가 빠진다. 규칙을 아직 읽는 중이면 그쪽이 그린다.
+			if ("rule" in rolled) $("#alert-related").empty().append(related(rolled.alert, rolled.rule));
 			drawGroups();
 		});
 		focusUnlessTyping($box);
@@ -778,7 +794,6 @@
 
 	function startWork(id) {
 		rolled = null;
-		carried = null;
 		view = { all: false, find: found || "", order: "added" };
 		$drawer.find(".alert-work").prop("hidden", true);
 		for (const kind of Object.keys(WORK)) {
@@ -969,14 +984,15 @@
 
 	// 서버가 준 순서로 모두 보이게 되돌린다. 사용자가 고른 것으로 쳐서(touched) 목록에서 찾던 값으로 다시 좁히지 않는다.
 	function natural() {
-		if (view) Object.assign(view, { order: "added", find: "", touched: true });
+		if (view) Object.assign(view, { order: "added", find: "", touched: true, rewind: true });
 		$("#alert-groups-find").val("");
 		$("#alert-groups-order").val("added");
 	}
 
 	// 틀만 만든다. 찾는 입력란을 다시 그리면 쓰던 글자의 자리를 잃으므로 도구는 한 번만 만들고 drawGroups가 나머지를 채운다.
 	function groupsPart() {
-		const again = function () { keepWork(drawGroups); }; // "모두 보기"는 찾거나 순서를 바꿔도 풀리지 않는다.
+		// "모두 보기"는 찾거나 순서를 바꿔도 풀리지 않는다. 목록의 내용이 바뀌므로 상자는 맨 위에서 시작한다.
+		const again = function () { view.rewind = true; keepWork(drawGroups); };
 		return $("<div>").attr("id", "alert-groups").append(
 			$("<h3>").attr({ id: "alert-groups-title", tabindex: -1 }),
 			$("<div>").attr("id", "alert-groups-new"),
@@ -1007,9 +1023,12 @@
 		// 새 그룹이 10개를 넘어도 새 그룹은 모두 보인다. 금이 늘 그 끝에 있다. 찾은 결과도 자르지 않는다.
 		const limit = view.find ? list.length : inOrder ? Math.max(GROUPS_SHOWN, added) : GROUPS_SHOWN;
 		const shown = view.all ? list : list.slice(0, limit);
-		// 다시 그려도 보던 자리와 focus가 남는다. 규칙이 늦게 오면 링크만 바뀌는데 목록은 새로 만든다.
-		const $was = $("#alert-groups-list ul"), top = $was.prop("scrollTop") || 0, active = document.activeElement;
-		const at = $(active).closest("#alert-groups-list li").attr("data-key");
+		// 규칙이나 상태의 응답으로 다시 그릴 때는 보던 자리와 focus가 남는다. 링크만 바뀌는데 목록은 새로 만든다.
+		// 찾거나 순서를 바꾼 뒤(rewind)에는 다른 목록이므로 맨 위다.
+		const $was = $("#alert-groups-list ul"), top = view.rewind ? 0 : $was.prop("scrollTop") || 0, active = document.activeElement;
+		view.rewind = false;
+		const inside = $("#alert-groups-new, #alert-groups-list, #alert-groups-foot").has(active).length > 0 || $was.is(active);
+		const at = $(active).closest("#alert-groups-list li").attr("data-key"), was = { id: active.id, link: active.tagName === "A", box: $was.is(active), go: $(active).closest("#alert-groups-new").length > 0 };
 
 		$("#alert-groups-title").text("그룹 · " + alert.group_key + " " + format.count(total) + "개" + (added ? " · 새 그룹 " + format.count(added) + "개" : ""));
 		$("#alert-groups-new").empty().append(!added || !alert.confirmed_group_count ? null : $("<p>").addClass("groups-new").append(
@@ -1046,11 +1065,6 @@
 			total === 1 ? $("<p>").addClass("note").text("억제 시간 동안 새로 걸린 그룹이 여기에 더해집니다.") : null);
 
 		$groups[0].scrollTop = top;
-		if (at !== undefined) {
-			const $same = $groups.children().filter(function () { return this.dataset.key === at; });
-			const to = active.tagName === "A" && $same.find("a")[0] || $same.attr("tabindex", -1)[0];
-			if (to) to.focus({ preventScroll: true });
-		}
 
 		const toggle = function (all, text) {
 			return button(text).attr("id", "alert-groups-toggle").on("click", function () {
@@ -1069,6 +1083,15 @@
 					keepWork(drawGroups);
 					$("#alert-confirm").trigger("focus");
 				})) : null);
+		if (inside && !active.isConnected) refocus(at, was); // 있던 것이 지워졌다.
+	}
+
+	// drawGroups가 다시 만든 것 가운데 focus가 있던 것과 같은 것을 찾아 돌려준다. 없으면 그룹 제목이다(body로 가면 Esc가 듣지 않는다).
+	function refocus(at, was) {
+		const $same = at === undefined ? $() : $("#alert-groups-list li").filter(function () { return this.dataset.key === at; });
+		const to = was.link && $same.find("a")[0] || $same.attr("tabindex", -1)[0] || was.id && document.getElementById(was.id) ||
+			was.box && $("#alert-groups-list ul[tabindex=0]")[0] || was.go && $("#alert-groups-new button")[0] || $("#alert-groups-title")[0];
+		to.focus({ preventScroll: true });
 	}
 
 	// 그룹 한 건은 두 줄이다. 값을 누르면 규칙의 검색식과 그 값으로, 그 그룹의 처음 ~ 마지막 시각을 찾는다.
