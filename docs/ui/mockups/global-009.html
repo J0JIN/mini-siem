@@ -1,0 +1,595 @@
+<!doctype html>
+<html lang="ko" data-t="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UI-GLOBAL-009 시안 (Alert 상세, 비교 열, 시간축, 이벤트 상세) - MiniSIEM</title>
+<!-- 격리된 시안이다. 제품 코드가 아니고 데이터는 모두 합성이다(IP는 문서용 대역).
+     # 뒤로 고른다. 위의 막대로도 바꿀 수 있다.
+     t=light|dark, v=before|after
+     s=alerts   : B, C. id=<번호>(상세를 연 채로), ev=<근거 번호,…>(펼친 근거. 0부터), raw=<근거 번호>(원본까지), more=1(더 읽을 것이 있음),
+                  rule=<규칙>(규칙 필터)
+     s=overview : D, F(구역 제목의 기준)
+     s=search   : C, E. open=1(상세를 연 채로)
+     s=chart    : D. range=1h|24h|7d|30d -->
+<style>
+:root {
+	color-scheme: light;
+	--bg: #f3f4f6; --surface: #ffffff; --sunken: #f7f8fa; --hover: #eef0f7; --selected: #e4e8fa;
+	--text: #1a1f26; --text-2: #454e5a; --muted: #5d6773; --border: #d8dce2; --control: #78828d;
+	--accent: #3a4fc0; --on-accent: #ffffff; --error: #b3121d; --ok: #1a6e37; --warn: #a84300; --warn-bg: #fff4e5;
+	--sev5-bg: #b3121d; --sev5-fg: #ffffff; --sev4-bg: #f0a04b; --sev4-fg: #1a1f26; --sev4-line: #b85a00; --sev3-fg: #6f4e00; --sev3-line: #8a6500;
+	--bar: #5b6bb0;
+	--radius: 4px;
+	--sans: "Pretendard Variable", Pretendard, "Segoe UI", system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
+	--mono: ui-monospace, "SF Mono", Consolas, "Cascadia Mono", "D2Coding", monospace;
+}
+html[data-t="dark"] {
+	color-scheme: dark;
+	--bg: #0f1215; --surface: #1b2026; --sunken: #161a1f; --hover: #232a36; --selected: #2a3150;
+	--text: #e3e6ea; --text-2: #bcc3cb; --muted: #98a2ad; --border: #363e48; --control: #7d8792;
+	--accent: #98a8ff; --on-accent: #10141a; --error: #ff8b8b; --ok: #6cc788; --warn: #f59a5c; --warn-bg: #33260f;
+	--sev5-bg: #e5484d; --sev5-fg: #14171b; --sev4-bg: #e8904a; --sev4-fg: #14171b; --sev4-line: #e8904a; --sev3-fg: #e0b34d; --sev3-line: #e0b34d;
+	--bar: #8794d6;
+}
+* { box-sizing: border-box; }
+html { font: 13px/1.45 var(--sans); background: var(--bg); color: var(--text); }
+body { margin: 0; }
+button, select, input, textarea { font: inherit; color: inherit; }
+button, select, input { min-height: 28px; padding: 0 10px; border: 1px solid var(--control); border-radius: var(--radius); background: var(--surface); }
+textarea { width: 100%; padding: 6px 8px; border: 1px solid var(--control); border-radius: var(--radius); background: var(--surface); }
+button { cursor: pointer; }
+button:disabled { color: var(--muted); border-color: var(--border); cursor: default; }
+button.primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 600; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+a { color: var(--accent); }
+ul { margin: 0; padding: 0; list-style: none; }
+h2, h3, p, dl, dd { margin: 0; }
+.mono { font-family: var(--mono); font-size: 0.923em; }
+.muted, .note { color: var(--muted); }
+.note { margin: 4px 0; font-size: 0.923rem; }
+.num { font-variant-numeric: tabular-nums; }
+.vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* 시안을 고르는 막대. 제품에는 없다. */
+#mock { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; padding: 6px 12px; background: var(--text); color: var(--bg); font-size: 12px; }
+#mock a { color: inherit; padding: 2px 6px; border-radius: 3px; text-decoration: none; border: 1px solid transparent; }
+#mock a[aria-current] { border-color: currentColor; font-weight: 700; }
+#mock b { opacity: 0.7; font-weight: 400; }
+
+/* 틀 */
+#top { position: sticky; top: 0; z-index: 2; display: flex; gap: 16px; align-items: center; height: 44px; padding: 0 16px; border-bottom: 1px solid var(--border); background: var(--surface); }
+#top strong { font-size: 14px; }
+#top .right { margin-left: auto; color: var(--text-2); }
+#shell { display: grid; grid-template-columns: 176px minmax(0, 1fr); }
+#nav { position: sticky; top: 44px; align-self: start; padding: 8px 0; }
+#nav a { display: block; padding: 7px 16px 7px 20px; color: var(--text-2); text-decoration: none; }
+#nav a[aria-current] { background: var(--selected); color: var(--text); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
+main { min-width: 0; padding: 12px 16px 48px; border-left: 1px solid var(--border); min-height: calc(100vh - 80px); }
+@media (max-width: 720px) { #shell { grid-template-columns: minmax(0, 1fr); } #nav { position: static; display: flex; } main { border-left: 0; padding: 8px; } }
+.panel { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.panel > h2 { padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 14px; }
+.panel > h2 small { font-weight: 400; color: var(--muted); font-size: 12px; margin-left: 8px; }
+h3 { font-size: 1rem; }
+
+/* 심각도와 상태: 제품과 같다. */
+.severity { display: inline-block; min-height: 18px; padding: 0 7px 1px; border-radius: 3px; font-size: 0.923rem; font-weight: 600; white-space: nowrap; line-height: calc(1.5em - 1px); }
+.severity-5 { background: var(--sev5-bg); color: var(--sev5-fg); }
+.severity-4 { background: var(--sev4-bg); color: var(--sev4-fg); }
+.severity-3 { padding: 0 6px 1px; border: 1px solid var(--sev3-line); color: var(--sev3-fg); }
+.severity-2, .severity-1 { color: var(--text-2); font-weight: 400; }
+.st { white-space: nowrap; }
+.st::before { content: ""; display: inline-block; width: 11px; height: 11px; margin-right: 6px; border: 2px solid currentColor; border-radius: 50%; vertical-align: -1px; }
+.st-open { font-weight: 600; }
+.st-open::before { background: radial-gradient(currentColor 0 2.5px, transparent 3px); }
+.st-investigating { color: var(--text-2); }
+.st-investigating::before { background: linear-gradient(90deg, currentColor 50%, transparent 50%); }
+.st-closed { color: var(--muted); }
+.st-closed::before { background: currentColor; }
+
+/* ---- Alerts ---- */
+.filters { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: end; padding: 10px 12px; margin-bottom: 8px; }
+.filters label { display: grid; gap: 2px; color: var(--text-2); font-size: 12px; }
+.bar { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; min-height: 28px; margin: 0 0 6px; }
+.bar .status { font-weight: 600; }
+#work { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 12px; align-items: start; }
+
+.cols, .alist li.row { display: grid; grid-template-columns: 9.3rem 4.6rem minmax(0, 1fr) 5.2rem 6.4rem; align-items: baseline; gap: 0 0.75rem; padding: calc((28px - 1.45em) / 2) 12px; }
+.cols { padding-block: 4px; border: 1px solid var(--border); border-bottom: 0; border-radius: var(--radius) var(--radius) 0 0; background: var(--sunken); color: var(--text-2); font-size: 12px; font-weight: 600; }
+.cols + .alist { border-radius: 0 0 var(--radius) var(--radius); }
+.alist { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.alist > li + li { border-top: 1px solid var(--border); }
+.alist .time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.alist a.title { overflow-wrap: anywhere; color: var(--text); text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 49%, transparent); text-underline-offset: 3px; }
+.alist .cnt { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.alist .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+.alist .who.none { color: var(--muted); }
+.alist .sub { grid-column: 1 / -1; color: var(--text-2); font-size: 12px; }
+.alist .sub:empty, .alist .who-col, .cols .who-col { display: none; }
+.alist .severity, .olist .severity { justify-self: start; }
+.alist .sub .draft { color: var(--warn); font-weight: 600; }
+.alist li.row[aria-current] { background: var(--selected); box-shadow: inset 3px 0 0 var(--accent); }
+.alist li.row:hover:hover { background: var(--hover); }
+.alist li.row[aria-current]:hover { background: var(--selected); }
+
+/* 1280px부터 담당자가 칸으로 온다. 그보다 좁으면 지금처럼 아랫줄이다. */
+@media (min-width: 1280px) {
+	.after .cols, .after .alist li.row { grid-template-columns: 9.3rem 4.6rem minmax(0, 1fr) 8rem 5.2rem 6.4rem; }
+	.after .alist .who-col, .after .cols .who-col { display: block; }
+	.after .alist .sub .who { display: none; }
+}
+/* 옆 상세가 열린 1280~1599px. 앞: 제목을 윗줄로 올린 두 줄. 뒤: 이벤트 수와 담당자 칸을 빼고 한 줄. */
+@media (min-width: 1280px) {
+	#work.side { grid-template-columns: minmax(0, 1fr) 440px; }
+	#drawer { position: sticky; top: 52px; max-height: calc(100vh - 76px); overflow-y: auto; }
+}
+@media (min-width: 1600px) { #work.side { grid-template-columns: minmax(0, 1fr) 480px; } }
+@media (min-width: 1280px) and (max-width: 1599px) {
+	.after #work.side .cols, .after #work.side .alist li.row { grid-template-columns: 9.3rem 4.6rem minmax(0, 1fr) 5.2rem; }
+	.after #work.side .alist .cnt, .after #work.side .alist .who-col, .after #work.side .cols :is(.c-cnt, .who-col) { display: none; }
+	.after #work.side .alist .sub .who { display: inline; }
+	.before #work.side .alist li.row { grid-template-columns: 4.6rem 5.4rem minmax(0, 1fr) auto; row-gap: 1px; padding-block: 6px; }
+	.before #work.side .alist a.title { grid-column: 1 / -1; order: -1; }
+	.before #work.side .alist .time { order: 1; }
+	.before #work.side .alist .cnt { order: 2; }
+	.before #work.side .alist .sub { order: 3; }
+}
+/* 721~1100px와 720px 이하: 제목을 윗줄에 두는 두 줄(2026-12-28의 결정 그대로). */
+@media (max-width: 1100px) {
+	.cols { display: none; }
+	.cols + .alist { border-radius: var(--radius); }
+	.alist li.row { grid-template-columns: 4.6rem 5.4rem minmax(0, 1fr) auto; row-gap: 1px; padding-block: 6px; }
+	.alist a.title { grid-column: 1 / -1; order: -1; }
+	.alist .time { order: 1; } .alist .cnt { order: 2; } .alist .sub { order: 3; }
+}
+.before .cols { display: none; }
+.before .cols + .alist { border-radius: var(--radius); }
+
+/* 좁으면 상세가 화면을 덮는다(제품에서는 모달). */
+@media (max-width: 1279px) {
+	#drawer { position: fixed; inset: 0 0 0 auto; z-index: 5; width: min(40rem, 100%); overflow-y: auto; border-radius: 0; box-shadow: 0 0 0 100vmax rgb(0 0 0 / 40%); }
+}
+#drawer { padding: 0 12px 12px; }
+#drawer header { position: sticky; top: 0; z-index: 1; display: flex; gap: 8px; align-items: center; padding: 10px 0 8px; background: var(--surface); }
+#drawer header h2 { flex: 1; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+#drawer header .pos { color: var(--muted); font-family: var(--mono); font-size: 12px; white-space: nowrap; }
+#drawer header button { flex: none; }
+#drawer header .sq { width: 28px; padding: 0; }
+#drawer h3 { margin: 12px 0 4px; scroll-margin-top: var(--head, 52px); } /* 붙은 머리 줄의 높이만큼. 제목이 두 줄이면 더 높다 */
+#drawer dl { display: grid; grid-template-columns: 6rem minmax(0, 1fr); }
+#drawer dt { padding: 4px 0; color: var(--muted); border-top: 1px solid var(--border); }
+#drawer dd { padding: 4px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+#drawer dt:first-of-type, #drawer dt:first-of-type + dd { border-top: 0; }
+/* 맨 위의 한 줄: 상태, 담당자, 근거, 메모. 뒤의 셋은 그 자리로 가는 링크다. */
+.glance { display: flex; flex-wrap: wrap; gap: 2px 14px; align-items: baseline; padding: 6px 0 2px; border-top: 1px solid var(--border); }
+.glance a { color: var(--text); text-underline-offset: 3px; }
+.glance .who { max-width: 14em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: bottom; }
+.acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px 0 8px; }
+.zone { padding: 8px 0 12px; border-block: 1px solid var(--border); }
+
+/* 근거. 줄을 누르면 그 자리에서 펼친다. */
+.evi > li { border-bottom: 1px solid var(--border); }
+.evi > li:last-child { border-bottom: 0; }
+.ebtn { display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 0 4px; padding: 5px 0; cursor: pointer; list-style: none; }
+.ebtn::-webkit-details-marker { display: none; }
+.ebtn::before { content: "▸"; }
+details[open] > .ebtn::before { content: "▾"; }
+details[open] > .ebtn .l3 { display: none; } /* 펼치면 message 전체가 아래에 있다 */
+.ebtn:hover { background: var(--hover); }
+.ebtn .l1 { display: flex; gap: 10px; align-items: baseline; }
+.ebtn .l2, .ebtn .l3 { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ebtn .l3 { font-family: var(--mono); font-size: 12px; color: var(--text-2); }
+/* 펼친 근거: 필드는 두 열, 링크는 한두 줄. 두 건을 펼쳐도 함께 보이게 낮춘다. */
+.ebody { margin: 0 0 8px 18px; padding: 5px 10px 6px; border-left: 3px solid var(--border); background: var(--sunken); font-size: 12px; }
+#drawer .ebody dl { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 12px; }
+.ebody dl > div { display: flex; gap: 6px; min-width: 0; }
+#drawer .ebody dt, #drawer .ebody dd { border-top: 0; padding: 1px 0; }
+.ebody dt { flex: none; }
+.ebody dd { min-width: 0; }
+.ebody .msg { margin: 4px 0; font-family: var(--mono); overflow-wrap: anywhere; white-space: pre-wrap; }
+.goes { display: flex; flex-wrap: wrap; gap: 0 10px; align-items: baseline; margin: 2px 0 0; }
+.goes small { color: var(--muted); font-size: inherit; }
+.goes button { min-height: 24px; padding: 0 8px; }
+.ebody pre, #drawer pre { margin: 6px 0 0; padding: 8px; max-height: 14rem; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); font: 12px/1.45 var(--mono); }
+.row2 { display: flex; gap: 8px; margin-top: 4px; }
+.row2 input { flex: 1; min-width: 0; }
+.notes li { padding: 4px 0; border-bottom: 1px solid var(--border); }
+.notes small { color: var(--muted); font-family: var(--mono); }
+
+/* ---- Overview ---- */
+.figs { display: flex; flex-wrap: wrap; gap: 8px 28px; align-items: end; padding: 10px 12px; }
+.figs .big b { display: block; font-size: 26px; line-height: 1.2; }
+.figs span b { margin-left: 6px; }
+.ov-h { display: flex; flex-wrap: wrap; gap: 0 12px; align-items: baseline; padding: 4px 12px 6px; color: var(--text-2); }
+.ov-h h3 { font-size: 12px; font-weight: 600; }
+.ov-h a { margin-left: auto; }
+.olist { border-top: 1px solid var(--border); }
+.olist li { display: grid; grid-template-columns: 8.2rem 4.6rem minmax(0, 1fr) auto 6.4rem; align-items: baseline; gap: 0 0.75rem; padding: calc((28px - 1.45em) / 2) 12px; }
+.olist li + li { border-top: 1px solid var(--border); }
+.olist .time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.olist a { color: var(--text); overflow-wrap: anywhere; text-decoration-color: color-mix(in srgb, currentColor 49%, transparent); text-underline-offset: 3px; }
+.olist .cnt { text-align: right; white-space: nowrap; color: var(--text-2); }
+.olist li { grid-template-columns: 9.3rem 4.6rem minmax(0, 1fr) 5.2rem 6.4rem; }
+@media (max-width: 1100px) {
+	.olist li, .before .olist li { grid-template-columns: 4.6rem minmax(0, 1fr) auto; row-gap: 1px; padding-block: 6px; }
+	.olist a { grid-column: 1 / -1; order: -1; }
+	.olist .time { grid-column: 2; order: 1; } .olist .severity { grid-row: 2; } .olist .cnt { order: 2; }
+}
+
+/* ---- 막대그래프 ---- */
+.hist { padding: 8px 12px; margin-bottom: 12px; }
+.hist .read { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; min-height: 1.45em; }
+.plot { position: relative; margin: 4px 0 0; }
+/* 왼쪽의 값은 막대 자리 밖에 둔다. 눈금, 세모, 점선은 누르기를 가로채지 않는다. */
+[data-after="1"] .plot { margin: 14px 0 0 3.4rem; }
+[data-after="1"] .ticks { margin-left: 3.4rem; }
+.bars { display: flex; height: 6rem; border-bottom: 1px solid var(--control); }
+.bars > div { flex: 1 1 0; min-width: 0; display: flex; align-items: end; padding-right: 1px; cursor: pointer; position: relative; }
+.bars > div > div { width: 100%; border-radius: 2px 2px 0 0; background: var(--bar); }
+.bars > div.sel { background: var(--hover); }
+.bars > div.sel > div { background: var(--text); }
+/* 조회 범위에 일부만 걸친 양 끝의 구간. 빗금으로 구분하고 색에 기대지 않는다. */
+.bars > div.part > div { background: repeating-linear-gradient(135deg, var(--bar) 0 3px, transparent 3px 6px); outline: 1px solid var(--bar); outline-offset: -1px; }
+.bars > div.part.sel > div { background: repeating-linear-gradient(135deg, var(--text) 0 3px, transparent 3px 6px); outline-color: var(--text); }
+.bars > div.part::after { content: ""; position: absolute; inset: auto 1px 0 0; border-bottom: 3px double var(--control); }
+.ymax, .yhalf { position: absolute; left: 0; right: 0; border-top: 1px dashed var(--border); pointer-events: none; }
+.ymax { top: 0; } .yhalf { top: 50%; }
+.ymax span, .yhalf span { position: absolute; right: 100%; top: 0; transform: translateY(-50%); padding-right: 6px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.peak { position: absolute; top: -11px; transform: translateX(-50%); font-size: 9px; line-height: 1; font-style: normal; pointer-events: none; }
+.ticks { pointer-events: none; position: relative; height: 2.2em; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.ticks span { position: absolute; top: 0; padding-top: 6px; transform: translateX(-50%); white-space: nowrap; }
+.ticks span::before { content: ""; position: absolute; left: 50%; top: 0; height: 5px; border-left: 1px solid var(--control); }
+.ticks span.day { color: var(--text-2); font-weight: 600; }
+.ticks span.skip { visibility: hidden; }
+.axis2 { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.before .bars { height: 4.5rem; }
+
+/* ---- Search ---- */
+.sbar { display: flex; gap: 8px; align-items: end; padding: 10px 12px; margin-bottom: 8px; }
+.sbar label { flex: 1; display: grid; gap: 2px; font-size: 12px; color: var(--text-2); }
+.sbar input { font-family: var(--mono); }
+#swork { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 12px; align-items: start; }
+@media (min-width: 1280px) { #swork.side { grid-template-columns: minmax(0, 1fr) 400px; } }
+@media (min-width: 1600px) { #swork.side { grid-template-columns: minmax(0, 1fr) 440px; } }
+.tablebox { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 5px 8px; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--border); }
+th { background: var(--sunken); color: var(--text-2); font-size: 12px; }
+td { font-family: var(--mono); font-size: 12px; }
+td.c-message { width: 99%; max-width: 0; overflow: hidden; text-overflow: ellipsis; }
+td.c-severity { font-family: var(--sans); }
+td button { min-height: 0; padding: 0; border: 0; background: none; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 49%, transparent); text-underline-offset: 3px; font-family: var(--mono); font-size: 12px; }
+tr[aria-current] { background: var(--selected); }
+tr[aria-current] td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+/* 옆 상세가 열린 1280~1599px에서 남기는 열. 앞: 시각, 심각도, message. 뒤: 1280~1365px은 src_ip, 1366px부터 host도. */
+@media (min-width: 1280px) and (max-width: 1599px) {
+	.before #swork.side :is(th, td):not(.c-timestamp, .c-severity, .c-message) { display: none; }
+	.after #swork.side :is(th, td):not(.c-timestamp, .c-severity, .c-message, .c-src_ip, .c-host) { display: none; }
+}
+@media (min-width: 1280px) and (max-width: 1365px) { .after #swork.side :is(th, td).c-host { display: none; } }
+.kept1, .kept2 { display: none; }
+@media (min-width: 1280px) and (max-width: 1365px) { .after .kept1 { display: block; } }
+@media (min-width: 1366px) and (max-width: 1599px) { .after .kept2 { display: block; } }
+@media (min-width: 1280px) and (max-width: 1599px) { .before .kept0 { display: block; } }
+.kept0 { display: none; }
+
+/* 이벤트 상세 */
+.vbtn { min-height: 0; padding: 0; border: 0; background: none; text-align: left; overflow-wrap: anywhere; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 49%, transparent); text-underline-offset: 3px; }
+.vrow { display: flex; gap: 8px; align-items: baseline; }
+.vrow .vbtn { flex: 0 1 auto; min-width: 0; }
+.copy { flex: none; margin-left: auto; min-height: 0; height: 24px; padding: 0 6px; border-color: var(--border); color: var(--text-2); font-size: 11px; }
+.copy:hover, .copy:focus-visible { border-color: var(--control); color: var(--text); }
+#drawer .key dt, #drawer .key dd { border-top: 0; padding: 2px 0; }
+#drawer .key .gap + dd, #drawer .key .gap { padding-top: 8px; }
+.when { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; padding: 2px 0 6px; }
+.fullmsg { display: flex; gap: 8px; align-items: start; margin: 6px 0 0; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--sunken); font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+.newsearch li { padding: 2px 0; }
+.newsearch small { color: var(--muted); }
+@media (forced-colors: active) {
+	.bars > div > div { background: CanvasText; forced-color-adjust: none; }
+	.bars > div.part > div { background: repeating-linear-gradient(135deg, CanvasText 0 3px, Canvas 3px 6px); outline: 1px solid CanvasText; }
+	.alist li.row[aria-current] { outline: 2px solid Highlight; outline-offset: -2px; }
+	.st::before { forced-color-adjust: none; color: CanvasText; }
+}
+</style>
+</head>
+<body>
+<div id="mock"></div>
+<div id="top"><strong>MiniSIEM</strong><span class="mono muted" id="range"></span><span class="right">수집 정상 · 열린 Alert 20건 · analyst01</span></div>
+<div id="shell"><nav id="nav" aria-label="화면"></nav><main id="main"></main></div>
+<script>
+"use strict";
+const DEF = { t: "light", s: "alerts", v: "after", id: "", ev: "", raw: "", more: "", rule: "", open: "", range: "24h" };
+const state = () => ({ ...DEF, ...Object.fromEntries(new URLSearchParams(location.hash.slice(1))) });
+function setHash(change) {
+	const next = { ...state(), ...change };
+	for (const k of Object.keys(next)) if (next[k] === DEF[k]) delete next[k];
+	history.replaceState(null, "", "#" + new URLSearchParams(next));
+}
+const go = change => { setHash(change); render(); };
+addEventListener("hashchange", render);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const SEV = ["", "정보", "낮음", "보통", "높음", "치명"], ST = { open: "열림", investigating: "조사 중", closed: "닫힘" };
+const sev = n => `<span class="severity severity-${n}">${n} ${SEV[n]}</span>`;
+const st = (s, text) => `<span class="st st-${s}">${text || ST[s]}</span>`;
+const cnt = n => n.toLocaleString("ko-KR");
+
+// ---- 합성 Alert 23건: 만든 시각의 최신순. 반복 로그인 실패는 15초 간격의 두 실행(8건 + 9건)이고 분의 경계를 넘는다. ----
+const RULES = { mal: "같은 호스트의 반복 악성코드 차단", crit: "치명 이벤트", login: "반복 로그인 실패", multi: "여러 IP에서 같은 계정 사용" };
+const IPS = ["203.0.113.80", "203.0.113.217", "203.0.113.139", "203.0.113.108", "198.51.100.64", "198.51.100.171", "192.0.2.78", "192.0.2.14", "203.0.113.5",
+	"198.51.100.9", "192.0.2.201", "203.0.113.66", "198.51.100.230", "192.0.2.133", "203.0.113.251", "198.51.100.47", "192.0.2.90"];
+const ALERTS = [];
+["ws-13", "ws-12", "ws-11", "ws-10"].forEach(h => ALERTS.push({ rule: "mal", sev: 4, at: "09:06:11", title: `${RULES.mal}: host="${h}"`, key: `host="${h}"`, status: "open", who: "", events: 4, notes: 0 }));
+ALERTS.push({ rule: "crit", sev: 5, at: "09:06:10", title: RULES.crit, key: "", status: "open", who: "", events: 2, notes: 0 });
+IPS.forEach((ip, i) => {
+	if (i === 8) ALERTS.push({ rule: "multi", sev: 3, at: "09:05:49", title: `${RULES.multi}: username=svc-backup-nightly`, key: "username=svc-backup-nightly", status: "open", who: "", events: 14, notes: 0 });
+	ALERTS.push({ rule: "login", sev: 4, at: i < 8 ? "09:06:04" : "09:05:49", title: `${RULES.login}: src_ip=${ip}`, key: "src_ip=" + ip, status: i === 1 || i === 4 ? "investigating" : i === 11 ? "closed" : "open",
+		who: i === 1 || i === 2 ? "분석가 A" : i === 4 || i === 11 ? "분석가 B" : "", events: 8, notes: i === 1 || i === 4 ? 2 : 0 });
+});
+ALERTS.forEach((a, i) => { a.n = i + 1; });
+const DRAFT = { 9: "저장하지 않은 메모 있음" }; // 시안에서는 9번째 Alert에 쓰던 메모가 있다.
+
+function alertRow(a, s, link) {
+	const who = a.who ? esc("담당자 " + a.who) : "";
+	return `<li class="row" data-n="${a.n}" ${String(a.n) === s.id ? 'aria-current="true"' : ""}>
+		<span class="time">2026-12-30 ${a.at}</span>${sev(a.sev)}<a class="title" href="${link(a)}">${esc(a.title)}</a>
+		<span class="who who-col ${a.who ? "" : "none"}">${a.who ? esc(a.who) : "없음"}</span>${st(a.status)}<span class="cnt">이벤트 ${a.events}건</span>
+		<span class="sub">${a.who ? `<span class="who">${who}</span> ` : ""}${DRAFT[a.n] ? `<span class="draft">${DRAFT[a.n]}</span>` : ""}</span></li>`;
+}
+
+function sceneAlerts(s) {
+	const after = s.v === "after";
+	const list = ALERTS.filter(a => !s.rule || a.rule === s.rule);
+	const cur = list.find(a => String(a.n) === s.id);
+	const link = a => "#" + new URLSearchParams({ ...Object.fromEntries(new URLSearchParams(location.hash.slice(1))), id: a.n });
+	const html = list.map(a => alertRow(a, s, link)).join("");
+	return `<div class="${s.v}">
+	<form class="panel filters"><label>상태<select><option>전체</option></select></label><label>심각도<select><option>전체</option></select></label>
+		<label>규칙<select id="f-rule"><option value="">전체</option>${Object.keys(RULES).map(k => `<option value="${k}" ${s.rule === k ? "selected" : ""}>${RULES[k]}</option>`).join("")}</select></label>
+		<label>만든 시각<select><option>전체</option></select></label><button type="button" class="primary">조회</button></form>
+	<div class="bar"><span class="status" role="status">${s.more ? `앞 ${list.length}건 표시 · 더 있음` : `Alert ${list.length}건`} · 2026-12-30 09:09:38 기준 (UTC+09:00)</span></div>
+	<div id="work" class="${cur ? "side" : ""}"><div>
+		<div class="cols" aria-hidden="true"><span>만든 시각 ↓</span><span>심각도</span><span>제목</span><span class="who-col">담당자</span><span>상태</span><span class="c-cnt" style="text-align:right">이벤트 수</span></div>
+		<ul class="alist" aria-label="Alert, 만든 시각의 최신순">${html}</ul>
+		${s.more ? `<p style="margin:8px 0"><button type="button">더 보기</button></p>` : ""}</div>
+	${cur ? drawerAlert(cur, list, s, after) : ""}</div></div>`;
+}
+
+// ---- 근거 이벤트(합성) ----
+function evidenceOf(a) {
+	const ip = a.key.startsWith("src_ip=") ? a.key.slice(7) : "203.0.113.80";
+	return Array.from({ length: Math.min(a.events, 8) }, (_, i) => a.rule === "mal" ?
+		{ t: `09:05:02.${846 - i * 137}`, sev: 4, source_type: "endpoint", host: a.key.slice(6, -1), username: "user0011", action: "blocked", category: "malware", process_name: "updater.exe", event_code: "1116",
+			message: `malware blocked: sample-${3 - i} path=C:\\Users\\user0011\\AppData\\Local\\Temp\\upd-${3 - i}.exe engine=av` } :
+		{ t: `09:05:5${4 - Math.floor(i / 2)}.${983 - i * 61}`, sev: 3, source_type: "auth", host: "bastion-01", username: "user" + String(41 + i * 37).padStart(4, "0"), src_ip: ip, dst_ip: "10.20.250.20", action: "failure", category: "authentication",
+			process_name: "sshd", message: `failed password for user${String(41 + i * 37).padStart(4, "0")} from ${ip} port ${50615 + i * 211} ssh2` });
+}
+const RAW = e => JSON.stringify({ timestamp: "2026-12-30T00:" + e.t.slice(3) + "Z", source_type: e.source_type, host: e.host, severity: e.sev, category: e.category, action: e.action, message: e.message, src_ip: e.src_ip, username: e.username }, null, 2);
+
+function evidenceList(a, s, after) {
+	const events = evidenceOf(a), shown = events.slice(0, 5), rest = events.slice(5);
+	if (!after) {
+		const li = e => `<li style="padding:4px 0"><a class="mono" href="#">2026-12-30 ${e.t}</a> ${sev(e.sev)}<div>${[e.source_type, e.host, e.username, e.src_ip, e.action].filter(Boolean).join(" · ")}</div><div class="mono" style="font-size:12px">${esc(e.message)}</div></li>`;
+		return `<p class="note">최근 ${events.length}건입니다. 시각을 누르면 Search에서 엽니다.</p><ul class="evi">${shown.map(li).join("")}</ul>${rest.length ? `<details style="margin-top:4px"><summary style="padding:5px 0">나머지 ${rest.length}건 보기</summary><ul class="evi">${rest.map(li).join("")}</ul></details>` : ""}`;
+	}
+	const openEv = new Set(s.ev.split(",").filter(Boolean));
+	const li = (e, i) => {
+		const sec = e.t.slice(6, 8), one = (k, v) => v ? `<a class="mono" href="#">${k}=${esc(v)}</a>` : "";
+		return `<li><details data-ev="${i}" ${openEv.has(String(i)) ? "open" : ""}><summary class="ebtn">
+			<span><span class="l1"><span class="mono">2026-12-30 ${e.t}</span>${sev(e.sev)}</span>
+			<span class="l2">${[e.source_type, e.host, e.username, e.src_ip, e.action].filter(Boolean).join(" · ")}</span><span class="l3">${esc(e.message)}</span></span></summary>
+			<div class="ebody">
+			<dl>${[["src_ip", e.src_ip], ["username", e.username], ["host", e.host], ["dst_ip", e.dst_ip], ["action", e.action], ["category", e.category], ["process_name", e.process_name], ["event_code", e.event_code], ["source_type", e.source_type]]
+				.filter(([, v]) => v).map(([k, v]) => `<div><dt>${k}</dt><dd class="mono">${esc(v)}</dd></div>`).join("")}</dl>
+			<p class="msg">${esc(e.message)}</p>
+			<p class="goes"><a href="#">앞뒤 5분의 모든 이벤트</a><small>조건 없음 · 12-30 09:00:${sec} ~ 09:10:${sec}</small></p>
+			<p class="goes"><small>이 값만 · 앞뒤 30분</small>${one("src_ip", e.src_ip)}${one("username", e.username)}${one("host", e.host)}</p>
+			<p class="goes"><button type="button" data-raw="${i}">${s.raw === String(i) ? "원본 숨기기" : "원본 JSON 보기"}</button><a href="#">Search에서 이 이벤트만 열기</a></p>
+			${s.raw === String(i) ? `<pre tabindex="0" aria-label="원본 JSON">${esc(RAW(e))}</pre>` : ""}</div></details></li>`;
+	};
+	return `<p class="note">최근 ${events.length}건입니다. 줄을 누르면 여기서 펼칩니다. 심각도는 이벤트의 것이라 Alert의 심각도와 다를 수 있습니다.</p>
+		<ul class="evi">${shown.map(li).join("")}</ul>${rest.length ? `<details style="margin-top:4px"><summary style="padding:5px 0">나머지 ${rest.length}건 보기</summary><ul class="evi">${rest.map((e, i) => li(e, i + 5)).join("")}</ul></details>` : ""}`;
+}
+
+function drawerAlert(a, seq, s, after) {
+	const i = seq.indexOf(a), n = Math.min(a.events, 8);
+	const next = a.status === "open" ? ["조사 중", "닫힘"] : a.status === "investigating" ? ["닫힘"] : ["조사 중"];
+	const buttons = next.map(x => `<button type="button">${x}으로 변경</button>`).join("");
+	const head = `<header><h2>${esc(a.title)}</h2><span class="pos">${i + 1} / ${seq.length}</span>
+		<button type="button" class="sq" data-move="-1" aria-label="앞 Alert" ${i === 0 ? "disabled" : ""}>∧</button><button type="button" class="sq" data-move="1" aria-label="다음 Alert" ${i === seq.length - 1 ? "disabled" : ""}>∨</button>
+		<button type="button" data-close>상세 닫기</button></header>`;
+	const top = after ? `<p class="glance">${st(a.status)}
+			<a href="#d-who">담당자 <span class="who">${a.who ? esc(a.who) : "없음"}</span></a><a href="#d-evi">근거 ${n}건</a><a href="#d-notes">메모 ${a.notes}건</a></p>
+		<div class="acts">${buttons}</div>` :
+		`<div class="acts"><span>상태 ${st(a.status)}</span>${buttons}</div>`;
+	return `<aside id="drawer" class="panel" aria-label="Alert 상세">${head}${top}
+		<div class="zone"><dl>
+			<dt>${after ? "Alert 심각도" : "심각도"}</dt><dd>${sev(a.sev)}</dd>
+			<dt>규칙</dt><dd>${esc(RULES[a.rule])} &nbsp;<a href="#">규칙 보기</a> &nbsp;<a href="#">이 규칙의 Alert</a></dd>
+			<dt>그룹</dt><dd class="mono">${a.key ? esc(a.key) : "<i>(그룹 없음)</i>"}</dd>
+			<dt>설명</dt><dd>5분 동안 같은 ${a.rule === "mal" ? "호스트에서 악성코드 차단이 3회" : "출발지에서 로그인 실패가 5회"} 이상 발생했습니다.</dd>
+			<dt>최초 탐지</dt><dd class="mono">2026-12-30 09:05:02.435</dd><dt>최근 탐지</dt><dd class="mono">2026-12-30 09:05:54.983</dd>
+			<dt>이벤트 수</dt><dd>${a.events}건</dd><dt>만든 시각</dt><dd class="mono">2026-12-30 ${a.at}.497</dd></dl>
+			<h3>관련 이벤트 검색</h3><p><a class="mono" href="#">${a.rule === "mal" ? "category=malware action=blocked " : "category=authentication action=failure "}${esc(a.key)}</a></p>
+			<p class="note">규칙의 검색식과 그룹으로 찾습니다. 탐지한 뒤에 들어온 이벤트도 나올 수 있습니다.</p>
+			<h3 id="d-evi" tabindex="-1">근거 이벤트</h3>${evidenceList(a, s, after)}</div>
+		<h3 id="d-who" tabindex="-1">담당자 <b>${a.who ? esc(a.who) : "(없음)"}</b></h3>
+		<div class="row2"><input type="text" value="${esc(a.who)}" aria-label="담당자"><button type="button">담당자 저장</button></div>
+		<p class="note">200바이트까지. 비우고 저장하면 담당자가 없어집니다. 누구나 적을 수 있고 로그인한 사람과 같은지 확인하지 않습니다.</p>
+		<h3 id="d-notes" tabindex="-1">메모</h3>
+		${a.notes ? `<ul class="notes"><li><small>2026-12-30 09:07:12.004</small><p>bastion 접속 기록 확인 중. 같은 대역의 다른 IP도 함께 봄.</p></li><li><small>2026-12-30 09:08:40.551</small><p>계정 잠금 정책이 걸렸는지 인프라 쪽에 문의함.</p></li></ul>` : ""}
+		<textarea rows="3" aria-label="새 메모">${DRAFT[a.n] ? "출발지 대역이 지난주와 같음. 차단 목록" : ""}</textarea>
+		<p class="note">4,096바이트까지. 저장한 메모는 고치거나 지울 수 없습니다.</p><button type="button">메모 저장</button></aside>`;
+}
+
+// ---- Overview ----
+function sceneOverview(s) {
+	const after = s.v === "after";
+	const figs = `<div class="figs"><span class="big">열린 Alert<b>20건</b></span><span>${sev(5)}<b>1건</b></span><span>${sev(4)}<b>18건</b></span><span>${sev(3)}<b>1건</b></span><span class="muted">2 낮음 0건</span><span class="muted">1 정보 0건</span></div>`;
+	const head = `<div class="ov-h"><h3>최근 Alert (만든 시각)</h3></div>`;
+	const list = ALERTS.slice(0, 10).map(a => `<li><span class="time">2026-12-30 ${a.at}</span>${sev(a.sev)}<a href="#">${esc(a.title)}</a>${st(a.status)}<span class="cnt">이벤트 ${a.events}건</span></li>`).join("");
+	return `<div class="${s.v}"><p class="bar"><label style="margin:0">구간 <select><option>최근 24시간</option></select></label><span class="muted">2026-12-30 09:09:11 기준 · 30초마다 갱신</span></p>
+		<section class="panel" style="margin-bottom:12px"><h2>Alert${after ? "<small>고른 구간과 관계없이 지금의 값</small>" : ""}</h2>${figs}${head}<ul class="olist">${list}</ul></section>
+		<section class="panel"><h2>이벤트${after ? "<small>고른 구간의 값</small>" : ""}</h2><div class="figs"><span class="big">최근 15분<b>3,066건</b></span><span class="big">구간 전체<b>8,018건</b></span></div>${chart("24h", after)}</section></div>`;
+}
+
+// ---- 막대그래프 ----
+const MIN = 60000, HOUR = 60 * MIN, DAY = 24 * HOUR;
+const KST = t => new Date(t + 9 * HOUR); // 시안은 한국 시각으로만 적는다.
+const p2 = n => String(n).padStart(2, "0");
+const md = t => p2(KST(t).getUTCMonth() + 1) + "-" + p2(KST(t).getUTCDate());
+const hm = (t, sec) => p2(KST(t).getUTCHours()) + ":" + p2(KST(t).getUTCMinutes()) + (sec ? ":" + p2(KST(t).getUTCSeconds()) : "");
+const full = t => "2026-" + md(t) + " " + hm(t, true);
+
+const dur = ms => { const s = ms >= MIN ? Math.floor(ms / MIN) * 60 : Math.round(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return [h && h + "시간", m && m + "분", s % 60 && s % 60 + "초"].filter(Boolean).join(" ") || "0초"; };
+// 서버의 간격은 1초~6시간 가운데 막대가 121개를 넘지 않는 가장 짧은 것이다.
+const RANGES = { "1h": ["최근 1시간", HOUR, 30000], "24h": ["최근 24시간", DAY, 30 * MIN], "7d": ["최근 7일", 7 * DAY, 3 * HOUR], "30d": ["최근 30일", 30 * DAY, 6 * HOUR] };
+function chartData(range) {
+	const to = Date.UTC(2026, 11, 30, 0, 10, 6), [, span, step] = RANGES[range], from = to - span;
+	const buckets = [];
+	for (let t = Math.floor(from / step) * step, i = 0; t < to; t += step, i++) {
+		const left = (to - t) / step; // 끝에서 몇 번째 막대인가
+		const count = range === "1h" ? (left < 1 ? 14 : left < 12 ? 210 + ((i * 53) % 90) : 40 + ((i * 53) % 60)) :
+			range === "24h" ? (left < 1 ? 3042 : i < 8 ? 0 : 60 + ((i * 53) % 90)) :
+			range === "7d" ? (left < 1 ? 3160 : left < 8 ? 600 + ((i * 37) % 300) : 0) :
+			(left < 1 ? 3160 : left < 4 ? 1500 + ((i * 37) % 300) : 0);
+		buckets.push({ start: t, count });
+	}
+	return { from, to, step, buckets };
+}
+// 눈금은 조회 범위를 7개 이하로 나누는 가장 짧은 간격이고, 브라우저의 시각에 맞춘다.
+function ticks(from, to) {
+	const steps = [MIN, 5 * MIN, 10 * MIN, 30 * MIN, HOUR, 2 * HOUR, 4 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 2 * DAY, 5 * DAY, 10 * DAY];
+	const step = steps.find(x => (to - from) / x <= 7) || 10 * DAY, off = 9 * HOUR, out = [];
+	for (let t = Math.ceil((from + off) / step) * step - off; t <= to; t += step) out.push({ t, day: step >= DAY || hm(t) === "00:00", text: step >= DAY ? md(t) : hm(t) === "00:00" ? md(t) + " 00:00" : hm(t) });
+	return out;
+}
+// 막대가 실제로 센 구간(조회 범위로 자른 것)과, 부분 구간이면 그 글.
+function counted(d, x) {
+	const c0 = Math.max(x.start, d.from), c1 = Math.min(x.start + d.step, d.to);
+	return { c0, c1, part: c1 - c0 < d.step ? `부분 구간(${dur(d.step)} 중 ${dur(c1 - c0)})` : "" };
+}
+function chart(range, after) {
+	const d = chartData(range), b = d.buckets, max = Math.max(...b.map(x => x.count)), peak = b.findLastIndex(x => x.count === max);
+	const a0 = b[0].start, a1 = b[b.length - 1].start + d.step, name = dur(d.step);
+	const bars = b.map((x, i) => `<div class="${after && counted(d, x).part ? "part" : ""}" data-i="${i}"><div style="height:${x.count ? Math.max(3, x.count / max * 100) : 0}%"></div></div>`).join("");
+	if (!after) return `<div class="hist" data-range="${range}" data-after=""><p class="read">구간 ${name} · 최대 ${cnt(max)}건 · 막대를 누르거나 Enter로 검색</p><div class="plot"><div class="bars">${bars}</div></div><div class="axis2"><span>${full(a0)}</span><span>${full(a1)}</span></div></div>`;
+	const pos = t => (t - a0) / (a1 - a0) * 100, pp = counted(d, b[peak]).part;
+	return `<div class="hist" data-range="${range}" data-after="1">
+		<p class="read">구간 ${name} · 최대 ${cnt(max)}건(${md(b[peak].start)} ${hm(b[peak].start, d.step < MIN)}${pp ? " · 부분 구간" : ""}) · 빗금은 조회 범위에 일부만 든 구간 · 막대를 누르거나 Enter로 검색</p>
+		<div class="plot"><div class="ymax"><span>${cnt(max)}</span></div><div class="yhalf"><span>${cnt(Math.round(max / 2))}</span></div>
+			<div class="bars" role="slider" tabindex="0" aria-label="시간별 이벤트 수">${bars}</div><i class="peak" aria-hidden="true" style="left:${(peak + 0.5) / b.length * 100}%">▼</i></div>
+		<div class="ticks" aria-hidden="true">${ticks(d.from, d.to).map(t => `<span class="${t.day ? "day" : ""}" data-d="${md(t.t)}" data-text="${t.text}" style="left:${pos(t.t)}%">${t.text}</span>`).join("")}</div></div>`;
+}
+function sceneChart(s) {
+	return `<div class="${s.v}"><p class="note">조회 범위: ${full(chartData(s.range).from)} ~ ${full(chartData(s.range).to)} (UTC+09:00) · 막대에 마우스를 올리면 위의 글이 바뀝니다.</p>
+		<section class="panel"><h2>이벤트 · ${RANGES[s.range][0]}</h2>${chart(s.range, s.v === "after")}</section></div>`;
+}
+// 눈금의 글이 겹치면 하나씩 건너뛴다.
+function thin() {
+	document.querySelectorAll(".ticks").forEach(box => {
+		let shown = [...box.children]; const dated = shown.some(x => x.classList.contains("day")); shown.forEach(x => { x.classList.remove("skip"); x.textContent = x.dataset.text; });
+		const clash = () => shown.some((x, i) => i && shown[i - 1].getBoundingClientRect().right + 6 > x.getBoundingClientRect().left);
+		while (shown.length > 1 && clash()) { shown.forEach((x, i) => i % 2 && x.classList.add("skip")); shown = shown.filter((x, i) => i % 2 === 0); }
+		// 날짜가 든 눈금이 건너뛰어졌으면 남은 첫 눈금에 날짜를 붙인다.
+		if (dated && !shown.some(x => x.classList.contains("day"))) shown[0].textContent = shown[0].dataset.d + " " + shown[0].dataset.text;
+	});
+}
+addEventListener("resize", thin);
+function wireChart(root) {
+	root.querySelectorAll(".hist").forEach(h => {
+		const d = chartData(h.dataset.range), after = h.dataset.after, read = h.querySelector(".read"), idle = read.textContent;
+		h.querySelectorAll(".bars > div").forEach(el => {
+			el.onmouseenter = () => {
+				const x = d.buckets[el.dataset.i], k = counted(d, x); el.classList.add("sel");
+				read.textContent = !after ? `${full(x.start)} ~ ${full(x.start + d.step)} · ${cnt(x.count)}건` : `${full(k.c0)} ~ ${full(k.c1)} · ${cnt(x.count)}건` + (k.part ? " · " + k.part : "");
+			};
+			el.onmouseleave = () => { el.classList.remove("sel"); read.textContent = idle; };
+		});
+	});
+	thin();
+}
+
+// ---- Search ----
+const EVENTS = Array.from({ length: 16 }, (_, i) => {
+	const fail = i % 5 === 0, u = "user" + String(1349 + i * 271).slice(-4), ip = fail ? "203.0.113." + (108 + i) : `10.20.${i % 8}.${100 + i * 7}`;
+	return { timestamp: `2026-12-30 09:05:${p2(50 - i)}.${String(573 + i * 113).slice(-3)}`, severity: fail ? 3 : 1, source_type: "auth", host: i % 4 === 2 ? "bastion-seoul-01" : "app-" + (20 + i % 6), action: fail ? "failure" : "success",
+		src_ip: ip, username: u, message: `${fail ? "failed" : "accepted"} password for ${u} from ${ip} port ${50615 + i * 367} ssh2` };
+});
+const COLS = ["timestamp", "severity", "source_type", "host", "action", "src_ip", "username", "message"];
+function sceneSearch(s) {
+	const after = s.v === "after", open = s.open === "1", e = EVENTS[1];
+	const table = `<div class="panel tablebox"><table><thead><tr>${COLS.map(c => `<th class="c-${c}">${c === "timestamp" ? "timestamp (UTC+09:00)" : c}</th>`).join("")}</tr></thead>
+		<tbody>${EVENTS.map((x, i) => `<tr ${open && i === 1 ? 'aria-current="true"' : ""}>${COLS.map(c => `<td class="c-${c}">${c === "timestamp" ? `<button type="button" data-open>${x[c]}</button>` : c === "severity" ? sev(x[c]) : esc(x[c])}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+	// 복사 버튼은 위의 여섯 필드와 message에만 둔다.
+		const val = (k, v, copy) => `<div class="vrow"><button type="button" class="vbtn mono" title="조건에 추가">${esc(v)}</button>${copy ? `<button type="button" class="copy" aria-label="${k} 값 복사">복사</button>` : ""}</div>`;
+	const old = `<p class="note">값을 누르면 지금 검색에 조건으로 더합니다.</p><p class="note kept0">상세를 연 동안에는 표에 시각, 심각도, message 열만 보입니다. 분포와 다른 열은 닫으면 돌아옵니다.</p>
+		<dl>${[["timestamp", e.timestamp], ["ingested_at", "2026-12-30 09:05:50.582"], ["id", "38b2d0ee-dcd2-88ca-b9fa-28e357880a9d"], ["tenant_id", "default"], ["source_type", "auth"], ["source", "sshd"], ["host", e.host], ["severity", "1 정보"], ["category", "authentication"], ["action", e.action], ["message", e.message], ["src_ip", e.src_ip], ["dst_ip", "10.20.250.20"], ["username", e.username], ["process_name", "sshd"], ["tags", "ssh"]]
+			.map(([k, v]) => `<dt>${k}</dt><dd><button type="button" class="vbtn mono" title="조건에 추가">${esc(v)}</button></dd>`).join("")}</dl>
+		<h3>attributes</h3><dl><dt>attributes.auth_method</dt><dd><button class="vbtn mono" type="button">password</button></dd></dl>
+		<h3>관련 검색 (앞뒤 30분)</h3><ul style="list-style:disc;padding-left:20px">${["src_ip=" + e.src_ip, "dst_ip=10.20.250.20", "username=" + e.username, "host=" + e.host, "process_name=sshd"].map(q => `<li><a class="mono" href="#">${q}</a></li>`).join("")}</ul>
+		<h3>원본 JSON</h3><pre>{ … }</pre>`;
+	const neu = `<p class="when">${sev(e.severity)}<span class="mono">${e.timestamp}</span><span class="muted">수집 1.8초 뒤</span></p>
+		<dl class="key"><dt>src_ip</dt><dd>${val("src_ip", e.src_ip, true)}</dd><dt>username</dt><dd>${val("username", e.username, true)}</dd>
+			<dt class="gap">host</dt><dd>${val("host", e.host, true)}</dd><dt>dst_ip</dt><dd>${val("dst_ip", "10.20.250.20", true)}</dd>
+			<dt class="gap">action</dt><dd>${val("action", e.action, true)}</dd><dt>category</dt><dd>${val("category", "authentication", true)}</dd></dl>
+		<div class="fullmsg"><span style="flex:1;min-width:0">${esc(e.message)}</span><button type="button" class="copy" aria-label="message 복사">복사</button></div>
+		<p class="note">밑줄 친 값을 누르면 지금 검색에 조건으로 더합니다. "복사"는 값만 클립보드에 넣고 검색을 바꾸지 않습니다.</p>
+		<p class="note kept1">상세를 연 동안에는 표에 시각, 심각도, src_ip, message 열만 보입니다. 분포와 다른 열은 닫으면 돌아옵니다.</p>
+		<p class="note kept2">상세를 연 동안에는 표에 시각, 심각도, src_ip, host, message 열만 보입니다. 분포와 다른 열은 닫으면 돌아옵니다.</p>
+		<h3>새 검색 <small class="muted" style="font-weight:400">지금 조건을 버리고 아래 조건으로 다시 찾습니다</small></h3>
+		<ul class="newsearch"><li><a href="#">앞뒤 5분의 모든 이벤트</a> <small>· 조건 없음</small></li>
+			${["src_ip=" + e.src_ip, "username=" + e.username, "host=" + e.host, "dst_ip=10.20.250.20", "process_name=sshd"].map(q => `<li><a class="mono" href="#">${q}</a> <small>· 앞뒤 30분</small></li>`).join("")}</ul>
+		<h3>나머지 필드</h3>
+		<dl>${[["source_type", "auth"], ["source", "sshd"], ["process_name", "sshd"], ["tags", "ssh"], ["id", "38b2d0ee-dcd2-88ca-b9fa-28e357880a9d"], ["tenant_id", "default"]].map(([k, v]) => `<dt>${k}</dt><dd>${val(k, v)}</dd>`).join("")}
+			<dt>timestamp</dt><dd>${val("timestamp", e.timestamp)}<small class="muted mono">2026-12-30T00:05:49.686Z</small></dd><dt>ingested_at</dt><dd>${val("ingested_at", "2026-12-30 09:05:51.486")}<small class="muted mono">2026-12-30T00:05:51.486Z</small></dd></dl>
+		<h3>attributes</h3><dl><dt>attributes.auth_method</dt><dd>${val("attributes.auth_method", "password")}</dd><dt>attributes.src_port</dt><dd>${val("attributes.src_port", "50982")}</dd></dl>
+		<h3>원본 JSON</h3><pre tabindex="0">{ … }</pre>`;
+	return `<div class="${s.v}"><form class="panel sbar"><label>검색식<input type="text" value="source_type=auth"></label><label style="flex:none">기간<select><option>최근 24시간</option></select></label><button type="button" class="primary">검색</button></form>
+		<p class="bar"><span class="status">이벤트 3,462건 중 1~100번째 · 20ms</span></p>
+		<div id="swork" class="${open ? "side" : ""}">${table}${open ? `<aside id="drawer" class="panel" aria-label="이벤트 상세"><header><h2>이벤트 상세</h2><span class="pos">2 / 100</span><button type="button" class="sq" aria-label="앞 이벤트">∧</button><button type="button" class="sq" aria-label="다음 이벤트">∨</button><button type="button" data-sclose>상세 닫기</button></header>${after ? neu : old}</aside>` : ""}</div></div>`;
+}
+
+// ---- 그리기 ----
+const SCENES = { alerts: ["Alerts (B, C)", sceneAlerts], overview: ["Overview (D, F)", sceneOverview], search: ["Search (C, E)", sceneSearch], chart: ["막대그래프 (D)", sceneChart] };
+function render() {
+	const s = state();
+	document.documentElement.dataset.t = s.t;
+	const pick = (k, values, names) => values.map((v, i) => `<a href="#" data-go='${JSON.stringify({ [k]: v })}' ${s[k] === v ? 'aria-current="true"' : ""}>${names ? names[i] : v}</a>`).join("");
+	document.getElementById("mock").innerHTML = `<b>시안</b><span>${pick("s", Object.keys(SCENES), Object.values(SCENES).map(x => x[0]))}</span><span>${pick("v", ["before", "after"], ["지금", "바꾼 뒤"])}</span><span>${pick("t", ["light", "dark"], ["밝게", "어둡게"])}</span>` +
+		(s.s === "alerts" ? `<span>${pick("more", ["", "1"], ["다 읽음", "더 있음"])}</span>` : "") +
+		(s.s === "search" ? `<span>${pick("open", ["", "1"], ["상세 닫힘", "상세 열림"])}</span>` : "") +
+		(s.s === "chart" ? `<span>${pick("range", Object.keys(RANGES), Object.values(RANGES).map(x => x[0]))}</span>` : "");
+	document.getElementById("nav").innerHTML = [["overview", "Overview"], ["search", "Search"], ["alerts", "Alerts"]].map(([k, n]) => `<a href="#" data-go='{"s":"${k}"}' ${s.s === k ? 'aria-current="page"' : ""}>${n}</a>`).join("") + `<a href="#" data-go='{"s":"chart"}' ${s.s === "chart" ? 'aria-current="page"' : ""}>(막대그래프)</a>`;
+	document.getElementById("range").textContent = s.s === "alerts" || s.s === "chart" ? "" : "2026-12-29 09:10:06 ~ 2026-12-30 09:10:06 (UTC+09:00)";
+	const main = document.getElementById("main"), keepTop = document.getElementById("drawer")?.scrollTop;
+	main.innerHTML = SCENES[s.s][1](s);
+	if (keepTop && document.getElementById("drawer")) document.getElementById("drawer").scrollTop = keepTop;
+	const dh = document.querySelector("#drawer header"); if (dh) dh.parentNode.style.setProperty("--head", dh.offsetHeight + 4 + "px");
+	wireChart(main);
+	document.querySelectorAll("[data-go]").forEach(a => a.onclick = e => { e.preventDefault(); go(JSON.parse(a.dataset.go)); });
+	main.querySelectorAll("a[href='#']").forEach(a => a.onclick ||= e => e.preventDefault());
+
+	// Alerts
+	const refocus = sel => document.querySelector(sel)?.focus({ preventScroll: true });
+	main.querySelectorAll(".alist a.title").forEach(a => a.onclick = e => { e.preventDefault(); go({ id: a.closest("li").dataset.n, ev: "", raw: "" }); });
+	main.querySelectorAll("[data-move]").forEach(b => b.onclick = () => {
+		const seq = ALERTS.filter(a => !s.rule || a.rule === s.rule), to = seq[seq.findIndex(a => String(a.n) === s.id) + Number(b.dataset.move)];
+		go({ id: to.n, ev: "", raw: "" }); refocus(`[data-move="${b.dataset.move}"]`);
+		document.querySelector(".alist [aria-current]")?.scrollIntoView({ block: "nearest" });
+	});
+	main.querySelector("[data-close]")?.addEventListener("click", () => { const id = s.id; go({ id: "", ev: "", raw: "" }); document.querySelector(`.alist li[data-n="${id}"] a`)?.focus(); });
+	// 근거는 details다. 펼친 것을 주소에 적어 두어 다시 그려도 펼친 채다.
+	main.querySelectorAll("details[data-ev]").forEach(d => d.ontoggle = () => setHash({ ev: [...main.querySelectorAll("details[data-ev][open]")].map(x => x.dataset.ev).join(",") }));
+	main.querySelectorAll("[data-raw]").forEach(b => b.onclick = () => go({ raw: state().raw === b.dataset.raw ? "" : b.dataset.raw }));
+	main.querySelectorAll(".glance a").forEach(a => a.onclick = e => { e.preventDefault(); const t = document.querySelector(a.getAttribute("href")); t.scrollIntoView({ block: "start" }); t.focus({ preventScroll: true }); });
+	const fr = document.getElementById("f-rule"); if (fr) fr.onchange = () => go({ rule: fr.value, id: "" });
+	// Search
+	main.querySelectorAll("[data-open]").forEach(b => b.onclick = () => go({ open: "1" }));
+	main.querySelector("[data-sclose]")?.addEventListener("click", () => go({ open: "" }));
+	main.querySelectorAll(".copy").forEach(b => b.onclick = () => { b.textContent = "복사함"; setTimeout(() => b.textContent = "복사", 1500); });
+}
+render();
+</script>
+</body>
+</html>
