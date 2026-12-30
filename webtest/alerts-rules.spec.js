@@ -1107,11 +1107,14 @@ test("규칙에 하나로 만든 규칙은 화면에서 켜고 끄고 고쳐도 
 	await expect(notice(page)).toHaveText(/규칙을 켰습니다\.$/);
 	expect(await saved()).toMatchObject({ enabled: true, single_alert: true });
 
-	// 그룹 필드를 비운 채로는 서버가 거부하고, 그 오류가 단위에 보인다.
+	// 그룹 필드를 비운 채로는 서버가 거부한다. 까닭은 이미 보이는 경고 줄이 말하므로 서버의 오류 상자는 만들지 않고, 묶음에 틀렸다고 표시한다.
 	await page.getByLabel("그룹 필드").fill("");
 	await expect(page.locator("#rule-unit-warning")).toBeVisible();
 	await page.getByRole("button", { name: "저장" }).click();
-	await expect(page.locator("#rule-single_alert-error")).not.toBeEmpty();
+	await expect(page.locator("#rule-form-error")).toContainText("Alert의 단위");
+	await expect(page.locator("#rule-unit")).toHaveAttribute("aria-invalid", "true");
+	await expect(page.locator("#rule-single_alert-error")).toBeEmpty();
+	await expect(page.locator("#rule-unit-warning")).toBeVisible();
 	await expect(one).toBeFocused();
 	expect(await saved()).toMatchObject({ group_by: "username", single_alert: true });
 
