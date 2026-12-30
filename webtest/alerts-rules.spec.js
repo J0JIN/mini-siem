@@ -156,7 +156,7 @@ test("이벤트가 많아도 서로 다른 값이 임계치에 못 미치면 탐
 	expect(runs).toBe(1);
 	await page.locator("#rule-state").getByRole("link", { name: "이 규칙의 Alert" }).click();
 	await page.locator("#alerts-list li").getByRole("link").click();
-	await expect(drawer(page).locator("dl")).toContainText("서로 다른 src_ip 3개 (임계치 3개).");
+	await expect(drawer(page).locator("#alert-body > dl")).toContainText("서로 다른 src_ip 3개 (임계치 3개).");
 	await drawer(page).locator("#alert-related a").click();
 	await expect(found(page)).toHaveText(/^이벤트 11건/);
 });
@@ -176,7 +176,10 @@ for (const [device, viewport] of Object.entries({ desktop: { width: 1280, height
 			await expectNoSideScroll(page);
 
 			// 근거 하나, 그리고 관련 이벤트 전체
-			await drawer(page).locator(".evidence a").first().click();
+			// 근거의 줄을 누르면 주소는 그대로이고 그 자리에서 펼친다. 이벤트 하나로 가는 링크는 펼친 곳에 있다.
+			await drawer(page).locator(".evidence summary").first().click();
+			expect(page.url()).toBe(detail);
+			await drawer(page).locator(".evidence-open a").first().click();
 			await expect(found(page)).toHaveText(/^이벤트 1건/);
 			await page.goBack();
 			await drawer(page).locator("#alert-related a").click();
@@ -332,6 +335,16 @@ test("목록은 폭에 따라 줄을 나누고, 상세는 사실과 근거가 �
 			expect(severity.y + severity.height).toBeLessThanOrEqual(time.y + 1);
 			expect(Math.abs(state.x + state.width - (count.x + count.width)), "상태와 건수가 오른쪽 끝").toBeLessThan(2);
 		}
+		// 열 이름은 한 줄 배치에서만, 담당자 칸은 1280px부터다. 담당자가 없으면 "없음"이다.
+		await expect(page.locator(".alerts-head")).toBeVisible({ visible: width >= 1101 });
+		await expect(row("kim").locator(".alert-owner")).toBeVisible({ visible: width >= 1280 });
+		if (width >= 1280) {
+			await expect(row("kim").locator(".alert-owner")).toHaveText("담당자 없음"); // "담당자 "는 낭독기에만 읽힌다.
+			const names = await page.locator(".alerts-head > span").evaluateAll((all) => all.filter((el) => el.offsetParent).map((el) => [el.textContent, Math.round(el.getBoundingClientRect().left)]));
+			expect(names.map(([name]) => name)).toEqual(["만든 시각 ↓", "심각도", "제목", "담당자", "상태", "이벤트 수"]);
+			const cells = await row("kim").locator("> :not(.alert-sub)").evaluateAll((all) => all.map((el) => Math.round(el.getBoundingClientRect().left)));
+			expect(names.slice(0, 5).map(([, x]) => x), "열 이름이 칸의 위에 있다").toEqual(cells.slice(0, 5));
+		}
 		// 긴 값: 자르지 않고 줄바꿈한다.
 		await expect(row("long-").getByRole("link")).toContainText(long);
 		const longTitle = await box(row("long-").getByRole("link")), longLine = await box(row("long-"));
@@ -344,7 +357,7 @@ test("목록은 폭에 따라 줄을 나누고, 상세는 사실과 근거가 �
 		await row("kim").getByRole("link").click();
 		await expect(drawer(page).locator(".evidence li")).toHaveCount(6);
 		const tops = [];
-		for (const part of ["#alert-state button", "#alert-body dl", "#alert-related", "#alert-body .evidence >> nth=0", "#alert-assignee", "#alert-note"]) {
+		for (const part of ["#alert-state button", "#alert-body > dl", "#alert-related", "#alert-body .evidence >> nth=0", "#alert-assignee", "#alert-note"]) {
 			tops.push((await box(drawer(page).locator(part).first())).y);
 		}
 		expect(tops, `${width}px`).toEqual([...tops].sort((a, b) => a - b));
@@ -353,8 +366,8 @@ test("목록은 폭에 따라 줄을 나누고, 상세는 사실과 근거가 �
 		await expect(drawer(page)).toContainText("최근 6건입니다.");
 		// 근거의 값은 주소가 짧든 길든 시각의 다음 줄, 같은 x에서 시작한다.
 		const starts = await drawer(page).locator("#alert-body > div > .evidence > li").evaluateAll((items) => items.map((li) => {
-			const facts = li.querySelector("span:not(.severity)").getBoundingClientRect(), time = li.querySelector("a").getBoundingClientRect();
-			return [Math.round(facts.left - li.getBoundingClientRect().left), facts.top >= time.bottom - 1, /2001:db8/.test(li.textContent)];
+			const facts = li.querySelector(".evidence-facts").getBoundingClientRect(), time = li.querySelector("summary .mono").getBoundingClientRect();
+			return [Math.round(facts.left - time.left), facts.top >= time.bottom - 1, /2001:db8/.test(li.textContent)];
 		}));
 		expect(starts.map(([x, below]) => [x, below])).toEqual(starts.map(() => [0, true]));
 		expect(new Set(starts.map(([, , v6]) => v6)).size, "IPv4와 IPv6가 모두 있다").toBe(2);
@@ -373,7 +386,7 @@ test("목록은 폭에 따라 줄을 나누고, 상세는 사실과 근거가 �
 		await row("long-").getByRole("link").click();
 		await expect(drawer(page).locator(".evidence li")).toHaveCount(5);
 		await expect(drawer(page).locator(".evidence-more")).toHaveCount(0);
-		await expect(drawer(page).locator("#alert-body dl")).toContainText(long);
+		await expect(drawer(page).locator("#alert-body > dl")).toContainText(long);
 		await expectNoSideScroll(page);
 		await drawer(page).getByRole("button", { name: "상세 닫기", exact: true }).click();
 	}
@@ -475,8 +488,9 @@ test("1280px부터 상세는 목록 옆에 열리고, 앞뒤 버튼과 뒤로 �
 	await expect(rows).toHaveCount(3);
 	const ids = await rows.evaluateAll((all) => all.map((li) => li.dataset.id));
 
-	// 마우스로 누르면 옆에 열리고 focus는 줄에 남는다. 목록은 제목이 윗줄인 배치가 된다.
+	// 마우스로 누르면 옆에 열리고 focus는 줄에 남는다. 목록은 이벤트 수와 담당자 칸을 빼고 한 줄을 지킨다.
 	const top = (await box(rows.nth(0))).y;
+	await expect(rows.nth(0).locator(".number")).toBeVisible();
 	await links.nth(0).click();
 	await expect(drawer(page)).toBeVisible();
 	expect(await modal()).toBe(false);
@@ -489,7 +503,10 @@ test("1280px부터 상세는 목록 옆에 열리고, 앞뒤 버튼과 뒤로 �
 	expect(side.width).toBe(440);
 	expect(side.x).toBeGreaterThanOrEqual(list.x + list.width);
 	const title = await box(links.nth(0)), time = await box(rows.nth(0).locator(".recent-time"));
-	expect(title.y + title.height, "제목이 시각보다 윗줄").toBeLessThanOrEqual(time.y + 1);
+	expect(Math.abs(title.y - time.y), "제목과 시각이 같은 줄").toBeLessThan(4);
+	await expect(rows.nth(0).locator(".number")).toBeHidden();
+	await expect(rows.nth(0).locator(".alert-owner")).toBeHidden();
+	await expect(page.locator(".alerts-head")).toHaveText(/^만든 시각 ↓\s*심각도\s*제목\s*상태$/, { useInnerText: true });
 	const input = await box(drawer(page).getByLabel("담당자", { exact: true })), save = await box(drawer(page).getByRole("button", { name: "담당자 저장" }));
 	expect(Math.abs(input.y + input.height / 2 - (save.y + save.height / 2)), "담당자 입력란과 버튼이 한 줄").toBeLessThan(4);
 	await expectNoSideScroll(page);
@@ -662,13 +679,14 @@ for (const [name, viewport, stuck] of [["옆 상세", { width: 1280, height: 600
 }
 
 test("긴 목록의 아래쪽 줄을 옆 상세로 연 뒤 상세 안에서 Tab하거나 상태를 바꿔도 목록이 움직이지 않는다", async ({ page, request }) => {
-	for (let i = 0; i < 14; i++) await send(request, 5, { username: "user-" + i });
+	// 옆 상세를 열어도 줄이 한 줄(28px)이라, 600px 창에서 문서가 스크롤되려면 줄이 30개는 있어야 한다.
+	for (let i = 0; i < 30; i++) await send(request, 5, { username: "user-" + i });
 	const id = await create(request, { name: "e2e " + source.slice(4, 12) });
 	await request.post(`/api/v1/rules/${id}/run`);
 	await page.setViewportSize({ width: 1280, height: 600 });
 	await page.goto("/#/alerts?rule_id=" + id);
 	const rows = page.locator("#alerts-list li");
-	await expect(rows).toHaveCount(14);
+	await expect(rows).toHaveCount(30);
 	await rows.last().getByRole("link").click();
 	await expect(page.locator("#alert-state b")).toHaveText("열림");
 	await expect(page.locator("#alert-related a")).toBeVisible();
@@ -676,10 +694,17 @@ test("긴 목록의 아래쪽 줄을 옆 상세로 연 뒤 상세 안에서 Tab�
 	const start = await scrollY();
 	expect(start, "문서를 내린 자리").toBeGreaterThan(100);
 
+	// 맨 위 줄의 "메모"를 누르면 상세 안만 그 제목으로 가고 문서는 그대로다.
+	await drawer(page).locator("#alert-glance button").last().click();
+	await expect(drawer(page).locator("#alert-notes-title")).toBeFocused();
+	expect(await drawer(page).evaluate((el) => el.scrollTop), "상세 안은 내려간다").toBeGreaterThan(0);
+	expect(await scrollY(), "맨 위 줄의 링크").toBe(start);
+	await drawer(page).evaluate((el) => { el.scrollTop = 0; });
+
 	// 상세의 조작을 Tab으로 돈다. 문서는 그대로이고 상세 안만 스크롤한다.
 	await drawer(page).getByRole("button", { name: "상세 닫기", exact: true }).focus();
 	const seen = new Set();
-	for (let i = 0; i < 12; i++) {
+	for (let i = 0; i < 20; i++) { // 맨 위 줄의 버튼 셋과 근거의 줄이 Tab 순서에 더해졌다.
 		await page.keyboard.press("Tab");
 		const where = await page.evaluate(() => document.querySelector("#alert-drawer").contains(document.activeElement) ? document.activeElement.id || document.activeElement.textContent : "");
 		if (!where) break;

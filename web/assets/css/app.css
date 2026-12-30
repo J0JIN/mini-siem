@@ -1642,16 +1642,57 @@ dialog::backdrop {
 
 #alerts-list .recent-time,
 .drawer .mono,
-.evidence a,
 .evidence-message,
 #alert-notes small {
 	font-family: var(--mono);
 	font-size: 0.96em;
 }
 
+/* 열 이름. 한 줄 배치에서만 보이고 목록과 함께 스크롤한다. 낭독기에는 목록의 이름으로 알린다. */
+.alerts-head,
+.alert-owner {
+	display: none;
+}
+
+.alert-owner.absent {
+	color: var(--muted);
+}
+
 @media (min-width: 1101px) {
-	#alerts-list li {
+	#alerts-list li,
+	.alerts-head {
 		grid-template-columns: 9.3rem 4.6rem minmax(0, 1fr) 5.4rem 7rem;
+	}
+
+	.alerts-head {
+		display: grid;
+		gap: 0 0.75rem;
+		padding: 0 13px 2px;
+		color: var(--muted);
+		font-size: 0.75rem;
+	}
+
+	#alerts-results:has(#alerts-list:empty) .alerts-head {
+		display: none;
+	}
+}
+
+/* 담당자를 칸으로 올린다. 아랫줄의 담당자는 숨긴다. */
+@media (min-width: 1280px) {
+	#alerts-list li,
+	.alerts-head {
+		grid-template-columns: 9.3rem 4.6rem minmax(0, 1fr) 8rem 5.4rem 7rem;
+	}
+
+	#alerts-results .alert-owner {
+		display: block;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	#alerts-list .alert-sub .alert-assignee {
+		display: none;
 	}
 }
 
@@ -1790,32 +1831,19 @@ dialog::backdrop {
 	}
 }
 
-/* 옆에 상세가 열린 1600px 미만에서는 목록이 좁다. 721~1100px처럼 제목을 윗줄에 둔다. */
-@media (max-width: 1599px) {
-	#app-root:has(> #alert-drawer[open]:not(:modal)) #alerts-list li {
-		grid-template-columns: 4.6rem 5.4rem minmax(0, 1fr) auto;
-		row-gap: 1px;
-		padding-block: 6px;
+/* 옆에 상세가 열린 1600px 미만에서는 목록이 좁다. 이벤트 수와 담당자 칸을 빼고 한 줄을 지킨다.
+   이벤트 수는 상세에 있고, 담당자는 아랫줄에 나온다. */
+@media (min-width: 1280px) and (max-width: 1599px) {
+	#app-root:has(> #alert-drawer[open]:not(:modal)) :is(#alerts-list li, .alerts-head) {
+		grid-template-columns: 9.3rem 4.6rem minmax(0, 1fr) 5.4rem;
 	}
 
-	#app-root:has(> #alert-drawer[open]:not(:modal)) #alerts-list :is(a, .alert-sub) {
-		grid-column: 1 / -1;
+	#app-root:has(> #alert-drawer[open]:not(:modal)) #alerts-results :is(.alert-owner, .number) {
+		display: none;
 	}
 
-	#app-root:has(> #alert-drawer[open]:not(:modal)) #alerts-list a {
-		order: -1;
-	}
-
-	#app-root:has(> #alert-drawer[open]:not(:modal)) #alerts-list .recent-time {
-		order: 1;
-	}
-
-	#app-root:has(> #alert-drawer[open]:not(:modal)) #alerts-list .number {
-		order: 2;
-	}
-
-	#app-root:has(> #alert-drawer[open]:not(:modal)) #alerts-list .alert-sub {
-		order: 3;
+	#app-root:has(> #alert-drawer[open]:not(:modal)) #alerts-list .alert-sub .alert-assignee:not(:empty) {
+		display: inline;
 	}
 }
 
@@ -2013,12 +2041,110 @@ dialog::backdrop {
 }
 
 .evidence li {
+	border-bottom: 1px solid var(--border);
+	font-variant-numeric: tabular-nums;
+}
+
+/* 줄 전체가 누르는 자리다. 세모는 직접 그린다. */
+.evidence summary {
+	position: relative;
 	display: flex;
 	flex-wrap: wrap;
 	gap: 0 0.75rem;
-	padding: 0.3rem 0;
-	border-bottom: 1px solid var(--border);
-	font-variant-numeric: tabular-nums;
+	padding: 0.3rem 0 0.3rem 1rem;
+	list-style: none;
+	cursor: pointer;
+}
+
+.evidence summary::-webkit-details-marker {
+	display: none;
+}
+
+.evidence summary::before {
+	content: "▸";
+	position: absolute;
+	left: 0;
+	color: var(--muted);
+}
+
+.evidence [open] > summary::before {
+	content: "▾";
+}
+
+.evidence summary:hover {
+	background: var(--hover);
+}
+
+/* 접힌 줄의 message는 한 줄이다. 펼치면 아래에 전체가 있어 줄에서는 뺀다. */
+.evidence summary .evidence-message {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.evidence [open] > summary .evidence-message {
+	display: none;
+}
+
+.evidence details > :not(summary) {
+	margin: 0 0 0.25rem 1rem;
+}
+
+#alert-body .evidence dl {
+	grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr);
+	gap: 0 0.5rem;
+}
+
+.evidence dl :is(dt, dd) {
+	padding: 0.05rem 0;
+	border: 0;
+}
+
+.evidence-full {
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+.evidence-values,
+.evidence-open {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0 0.75rem;
+	overflow-wrap: anywhere;
+}
+
+.evidence-raw:has(pre, .error-box, p) {
+	flex-basis: 100%;
+}
+
+.evidence-raw pre {
+	max-height: 16rem;
+}
+
+/* ---- Alert 상세 맨 위의 한 줄 ---- */
+
+#alert-glance {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 0 1rem;
+	margin: 0.5rem 0 0.25rem;
+}
+
+#alert-glance:empty {
+	display: none;
+}
+
+/* 긴 이름은 이 줄에서만 줄인다. 전체는 아래의 담당자에 있다. */
+.glance-name {
+	display: inline-block;
+	max-width: 14em;
+	overflow: hidden;
+	text-decoration: inherit; /* inline-block에는 버튼의 밑줄이 이어지지 않는다. */
+	vertical-align: bottom;
+	white-space: nowrap;
+	text-overflow: ellipsis;
 }
 
 .evidence span {
@@ -2060,7 +2186,7 @@ dialog::backdrop {
 }
 
 /* 값은 늘 시각과 심각도의 다음 줄에서 시작한다. 길이에 따라 줄이 달라지면 건끼리 세로로 견주기 어렵다. */
-.evidence li > span:not(.severity) {
+.evidence summary > :is(.evidence-facts, .evidence-message) {
 	flex-basis: 100%;
 }
 

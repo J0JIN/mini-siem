@@ -8,6 +8,8 @@
 	const MAX_SEARCH = 30 * DAY; // 검색 한 번의 최대 기간
 	const EVIDENCE_SPAN = DAY; // 근거는 모두 last_seen 전의 평가 구간 하나에 있고, 그 구간은 하루를 넘지 않는다.
 	const EVIDENCE_SHOWN = 5; // 근거는 100건까지 온다. 앞의 것만 바로 보여 그 아래의 담당자와 메모가 멀어지지 않게 한다.
+	const EVIDENCE_FIELDS = ["src_ip", "username", "host", "dst_ip", "action", "category", "process_name", "event_code", "source_type"];
+	const AROUND = 5 * 60 * 1000, NEARBY = 30 * 60 * 1000; // 펼친 근거의 "앞뒤 5분"과 "이 값만 · 앞뒤 30분"
 	const NEXT = { open: ["investigating", "closed"], investigating: ["closed"], closed: ["investigating"] };
 
 	// 담당자와 메모는 저장하는 순서가 같고 요청과 글만 다르다. 입력란의 id는 alert-이름이다.
@@ -59,6 +61,7 @@
 		<div id="alerts-error" role="alert"></div>
 		<div class="search-bar"><p id="alerts-status" class="list-status" role="status" tabindex="-1"></p></div>
 		<div id="alerts-results">
+			<div class="alerts-head" aria-hidden="true"><span>만든 시각 ↓</span><span>심각도</span><span>제목</span><span class="alert-owner">담당자</span><span>상태</span><span class="number">이벤트 수</span></div>
 			<ul id="alerts-list" class="recent-alerts plain-list" aria-label="Alert, 만든 시각의 최신순"></ul>
 			<div id="alerts-more"></div>
 		</div>
@@ -68,13 +71,13 @@
 				<div id="alert-state"></div>
 				<div id="alert-body"></div>
 				<form id="alert-assignee-form" class="alert-work" novalidate>
-					<label for="alert-assignee">담당자</label> <b id="alert-assigned"></b>
+					<label for="alert-assignee" id="alert-assignee-title" tabindex="-1">담당자</label> <b id="alert-assigned"></b>
 					<div class="actions"><input id="alert-assignee" type="text" autocomplete="off" aria-describedby="alert-assignee-hint"><button type="submit">담당자 저장</button></div>
 					<small id="alert-assignee-hint">200바이트까지. 비우고 저장하면 담당자가 없어집니다. 누구나 적을 수 있고 로그인한 사람과 같은지 확인하지 않습니다.</small>
 				</form>
 				<p id="alert-assignee-status" class="notice" role="status" tabindex="-1"></p>
 				<div id="alert-assignee-error" role="alert"></div>
-				<h3 class="alert-work">메모</h3>
+				<h3 class="alert-work" id="alert-notes-title" tabindex="-1">메모</h3>
 				<ul id="alert-notes" class="alert-work plain-list" tabindex="0" aria-label="메모, 오래된 순"></ul>
 				<form id="alert-note-form" class="alert-work" novalidate>
 					<textarea id="alert-note" rows="3" aria-label="새 메모" aria-describedby="alert-note-hint"></textarea>
@@ -115,6 +118,10 @@
 	const KEPT = { note: drafts, assignee: edits };
 	const sending = new Set(); // 저장하는 중인 것. 닫았다 다시 열어도 같은 것을 두 번 보내지 않게 한다.
 	let leaving, listing, reading; // 화면, 목록, 상세의 AbortController
+	let glance = {};            // 상세 맨 위의 한 줄에 적는, 마지막으로 안 값. { status, assignee, ids, events, notes }
+	const opened = new Set();   // 펼쳐 둔 근거의 id. 같은 Alert를 다시 읽어도 남고 다른 Alert로 가면 잊는다.
+	const raws = new Map();     // 근거의 원본. id → { loading } | { text } | { error }. opened와 같이 잊는다.
+	let rawing;                 // 원본을 읽는 요청의 AbortController. 상세를 다시 읽어도(reading) 취소하지 않는다.
 
 	// 저장하지 않은 글은 새로고침하거나 창을 닫으면 사라진다. 그 전에 브라우저가 묻게 한다.
 	// 사용자가 바뀌어 페이지를 새로 읽을 때는 login.js가 이 이름으로 푼다.
@@ -409,6 +416,7 @@
 			format.severity(alert.severity),
 			$("<a>").attr({ href: "#/alerts?" + new URLSearchParams([...new URLSearchParams(filter.key), ["id", alert.id]]), "aria-haspopup": "dialog" })
 				.text(format.clip(alert.title)),
+			owner($("<span>").addClass("alert-owner"), alert.assignee),
 			format.alertState(alert.status),
 			$("<span>").addClass("number").text("이벤트 " + format.count(alert.event_count) + "건"),
 			$("<span>").addClass("alert-sub").append(
@@ -428,6 +436,19 @@
 
 	function assigneeText(name) { return name && "담당자 " + name; }
 
+	// 넓은 화면의 담당자 칸. 없으면 "없음"을 적어 비어 보이지 않게 한다.
+	// 열 이름은 낭독기에 숨겨 두어, 칸마다 "담당자"를 붙여 읽힌다.
+	function owner($el, name) {
+		return $el.empty().append($("<span>").addClass("visually-hidden").text("담당자 "), document.createTextNode(name || "없음"))
+			.toggleClass("absent", !name).attr("title", name || null);
+	}
+
+	// 줄의 담당자는 칸과 아랫줄 두 곳에 있고 폭에 따라 하나만 보인다.
+	function rowAssignee(id, name) {
+		rowOf(id).find(".alert-assignee").text(assigneeText(name));
+		owner(rowOf(id).find(".alert-owner"), name);
+	}
+
 	function rowOf(id) { return $list.children().filter(function () { return this.dataset.id === id; }); }
 
 	// ---- 상세 ----
@@ -436,6 +457,7 @@
 		const id = detailId;
 		detailId = null; // close 이벤트가 주소를 바꾸지 않게 먼저 비운다.
 		if (reading) reading.abort();
+		if (rawing) rawing.abort();
 		const active = document.activeElement, near = id && ($drawer[0].contains(active) || $list[0].contains(active));
 		keepRow(function () { if ($drawer[0].open) $drawer[0].close(); }, id);
 		point();
@@ -545,11 +567,37 @@
 		format.alertState(alert.status, rowOf(alert.id).find(".alert-status"));
 		$state.empty().append(
 			$("<p>").attr({ id: "alert-notice", role: "status", tabindex: -1 }).addClass("notice").text(changing ? CHANGING : notice || ""),
+			$("<div>").attr("id", "alert-glance"),
 			$("<div>").addClass("actions").append(
-				$("<span>").append("상태 ", format.alertState(alert.status, $("<b>"))), // 목록과 같은 표시
 				(NEXT[alert.status] || []).map(function (status) {
 					return button(format.alertStatus(status) + "으로 변경").prop("disabled", changing).on("click", function () { setStatus(alert, status); });
 				})));
+		glance.status = alert.status;
+		drawGlance();
+	}
+
+	// 맨 위의 한 줄: 상태 · 담당자 · 근거 · 메모. 읽기만 하고, 누르면 상세 안의 그 자리로 간다. 주소는 바꾸지 않는다.
+	// 저장의 결과를 모르는 동안에는 마지막으로 읽은 값이 남는다.
+	function drawGlance() {
+		const to = function (id, ...content) {
+			return button("").addClass("value").append(content).on("click", function () {
+				// 상세 안만 옮긴다. scrollIntoView는 뒤의 문서까지 옮겨 목록에서 보던 줄을 잃는다.
+				// 붙어 있는 머리와 안내에 가리지 않게 상세의 scroll-padding-top만큼 아래에 둔다.
+				const el = document.getElementById(id), dialog = $drawer[0];
+				dialog.scrollTop += el.getBoundingClientRect().top - dialog.getBoundingClientRect().top - (parseFloat(getComputedStyle(dialog).scrollPaddingTop) || 0);
+				el.focus({ preventScroll: true });
+			});
+		};
+		const { status, assignee, ids, events, notes } = glance;
+		// 저장한 뒤에 다시 그린다. 이 줄의 버튼에 있던 focus를 잃으면 body로 가서 Esc가 상세를 닫지 못한다.
+		const $glance = $("#alert-glance"), focused = $glance.children("button").index(document.activeElement);
+		$glance.empty().append(
+			format.alertState(status, $("<b>")), // 목록과 같은 표시
+			ids === undefined ? null : [
+				to("alert-assignee-title", "담당자 ", assignee ? $("<span>").addClass("glance-name").text(assignee) : "없음"),
+				to("alert-evidence-title", "근거 " + format.count(ids) + "건" + (events > ids ? "(이벤트 " + format.count(events) + "건 중)" : "")),
+				to("alert-notes-title", "메모 " + format.count(notes) + "건")]);
+		if (focused >= 0) ($glance.children("button")[focused] || $("#alert-close")[0]).focus({ preventScroll: true });
 	}
 
 	const CHANGING = "상태를 바꾸는 중…";
@@ -558,7 +606,7 @@
 	function setStatus(alert, status) {
 		const { signal } = reading;
 		$state.find(".error-box").remove();
-		$state.find("button").prop("disabled", true);
+		$state.find(".actions button").prop("disabled", true);
 		$("#alert-notice").text(CHANGING).trigger("focus");
 		sending.add("status" + alert.id);
 		api.request("PATCH", "/alerts/" + alert.id + "/status", { body: { status: status } }).then(function (changed) {
@@ -595,6 +643,11 @@
 			$("#alert-" + kind + "-status").text(sending.has(kind + id) ? WORK[kind].saving : "");
 			$("#alert-" + kind + "-error").empty();
 		}
+		glance = {};
+		opened.clear();
+		raws.clear();
+		if (rawing) rawing.abort();
+		rawing = new AbortController();
 		const edit = edits.get(id);
 		restored = !!edit;
 		stored = undefined;
@@ -604,6 +657,7 @@
 
 	function drawWork(alert) {
 		current = alert;
+		Object.assign(glance, { ids: alert.evidence_event_ids.length, events: alert.event_count });
 		drawAssignee(alert.assignee);
 		$drawer.find(".alert-work").prop("hidden", false);
 		$drawer.find(".alert-unread").remove(); // 이번에는 읽었다.
@@ -641,7 +695,9 @@
 	function unknown(id) { return sending.has("assignee" + id) || unsure.has(id); }
 
 	function drawAssignee(name) {
-		rowOf(detailId).find(".alert-assignee").text(assigneeText(name));
+		rowAssignee(detailId, name);
+		glance.assignee = name;
+		drawGlance();
 		$("#alert-assigned").text(name || "(없음)");
 		const edit = edits.get(detailId), sent = unsure.get(detailId), $told = $("#alert-assignee-status");
 		if (!sending.has("assignee" + detailId)) unsure.delete(detailId);
@@ -669,6 +725,8 @@
 		}));
 		$notes.prop("hidden", !$notes.children().length);
 		$notes[0].scrollTop = $notes[0].scrollHeight; // 새 메모가 아래에 있다.
+		glance.notes = $notes.children().length;
+		drawGlance();
 	}
 
 	function drawSending() {
@@ -701,7 +759,7 @@
 		}
 		if (kind === "note" && drafts.get(alert.id) === value) drafts.delete(alert.id); // 기다리는 동안 다음 메모를 입력했을 수 있다.
 		if (kind === "assignee") {
-			rowOf(alert.id).find(".alert-assignee").text(assigneeText(saved.assignee));
+			rowAssignee(alert.id, saved.assignee);
 			const edit = edits.get(alert.id);
 			unsure.delete(alert.id);
 			if (edit && same(edit.value, saved.assignee)) edits.delete(alert.id);
@@ -740,7 +798,7 @@
 		const $related = $("<div>").attr("id", "alert-related");
 		$body.prop("inert", false).empty().append(
 			$("<dl>").append(
-				fact("심각도", format.severity(alert.severity)),
+				fact("Alert 심각도", format.severity(alert.severity)),
 				[$("<dt>").text("규칙"), $rule],
 				fact("그룹", alert.group_key === "" ? $("<i>").text("(그룹 없음)") : $("<span>").addClass("mono").text(alert.group_key)),
 				alert.summary ? fact("설명", $("<span>").text(alert.summary)) : [],
@@ -749,7 +807,7 @@
 				fact("이벤트 수", $("<span>").text(format.count(alert.event_count) + "건")),
 				fact("만든 시각", $("<span>").addClass("mono").text(format.time(alert.created_at)))),
 			$("<h3>").text("관련 이벤트 검색"), $related,
-			$("<h3>").text("근거 이벤트"), evidence(alert));
+			$("<h3>").attr({ id: "alert-evidence-title", tabindex: -1 }).text("근거 이벤트"), evidence(alert));
 		readRule(alert, $rule, $related);
 	}
 
@@ -770,25 +828,65 @@
 					return $("<li>").append(searchLink(id, "id=" + id, end - EVIDENCE_SPAN, end));
 				})));
 		}
-		const list = function (events) {
-			return $("<ul>").addClass("evidence plain-list").append(events.map(function (event) {
-				const at = Date.parse(event.timestamp);
-				const facts = [event.source_type, event.host, event.username, event.src_ip, event.action].filter(Boolean);
-				return $("<li>").append(
-					searchLink(format.time(event.timestamp), "id=" + event.id, at, at + 1),
-					format.severity(event.severity),
-					$("<span>").text(format.clip(facts.join(" · "))),
-					$("<span>").addClass("evidence-message").text(format.clip(event.message)));
-			}));
-		};
+		const list = function (events) { return $("<ul>").addClass("evidence plain-list").append(events.map(evidenceItem)); };
 		const rest = events.slice(EVIDENCE_SHOWN);
 		return $("<div>").append(
 			!events.length && !missing.length ? $("<p>").addClass("note").text("이 Alert에는 근거 이벤트가 없습니다.") : null,
-			events.length ? $("<p>").addClass("note").text("최근 " + format.count(events.length) + "건입니다. 시각을 누르면 Search에서 엽니다.") : null,
+			events.length ? $("<p>").addClass("note").text("최근 " + format.count(events.length) + "건입니다. 줄을 누르면 여기서 펼칩니다. 심각도는 이벤트의 것이라 Alert의 심각도와 다를 수 있습니다.") : null,
 			missing.length ? $("<p>").addClass("note").text("근거 " + format.count(missing.length) + "건은 보관 기간(30일)이 지나 볼 수 없습니다.") : null,
 			list(events.slice(0, EVIDENCE_SHOWN)),
-			// 접은 것은 기억하지 않는다. 다시 그리면 접힌다.
-			rest.length ? $("<details>").addClass("evidence-more").append($("<summary>").text("나머지 " + format.count(rest.length) + "건 보기"), list(rest)) : null);
+			// 접은 것은 기억하지 않는다. 다시 그리면 접힌다. 안에 펼쳐 둔 근거가 있을 때만 열어 그것이 보이게 한다.
+			rest.length ? $("<details>").addClass("evidence-more").prop("open", rest.some(function (event) { return opened.has(event.id); })).append($("<summary>").text("나머지 " + format.count(rest.length) + "건 보기"), list(rest)) : null);
+	}
+
+	// 근거 한 건. 줄을 누르면 그 자리에서 펼친다. 필드는 상세 응답에 다 있어 요청하지 않고, 원본만 눌렀을 때 읽는다.
+	// summary 안에는 링크를 두지 않는다.
+	function evidenceItem(event) {
+		const at = Date.parse(event.timestamp);
+		const facts = [event.source_type, event.host, event.username, event.src_ip, event.action].filter(Boolean);
+		const from = format.time(at - AROUND).slice(5, 19), to = format.time(at + AROUND).slice(5, 19);
+		const values = ["src_ip", "username", "host"].map(function (name) { return event[name] ? format.condition(name, event[name]) : null; }).filter(Boolean);
+		return $("<li>").append($("<details>").prop("open", opened.has(event.id)).append(
+			$("<summary>").append(
+				$("<span>").addClass("mono").text(format.time(event.timestamp)),
+				format.severity(event.severity),
+				$("<span>").addClass("evidence-facts").text(format.clip(facts.join(" · "))),
+				$("<span>").addClass("evidence-message").text(format.clip(event.message))),
+			$("<dl>").append(EVIDENCE_FIELDS.filter(function (name) { return event[name]; }).flatMap(function (name) { return fact(name, $("<span>").text(event[name])); })),
+			$("<p>").addClass("evidence-full").text(event.message),
+			// 자정을 넘으면 양쪽에 날짜를 적는다.
+			$("<p>").append(searchLink("앞뒤 5분의 모든 이벤트", "", at - AROUND, at + AROUND), " 조건 없음 · " + from + " ~ " + (from.slice(0, 5) === to.slice(0, 5) ? to.slice(6) : to)),
+			values.length ? $("<p>").addClass("evidence-values").append("이 값만 · 앞뒤 30분", values.map(function (query) { return searchLink(query, query, at - NEARBY, at + NEARBY); })) : null,
+			$("<div>").addClass("evidence-open").append(rawPart(event), searchLink("Search에서 이 이벤트만 열기", "id=" + event.id, at, at + 1))
+		).on("toggle", function () { opened[this.open ? "add" : "delete"](event.id); })); // toggle은 위로 퍼지지 않아 줄마다 건다.
+	}
+
+	function rawPart(event) {
+		const state = raws.get(event.id), $box = $("<div>").addClass("evidence-raw").attr({ "data-id": event.id, tabindex: -1 });
+		if (!state) return $box.append(button("원본 JSON 보기").on("click", function () { readRaw(event); }));
+		if (state.loading) return $box.append($("<p>").attr("role", "status").text("원본을 불러오는 중…"));
+		if (state.error) return $box.append(format.errorBox({ ...state.error, title: "원본을 읽지 못함" }, function () { readRaw(event); }));
+		return $box.append($("<pre>").attr({ tabindex: 0, "aria-label": "원본 JSON" }).text(state.text));
+	}
+
+	function readRaw(event) {
+		const { signal } = rawing;
+		const show = function (state) {
+			if (signal.aborted) return;
+			raws.set(event.id, state);
+			// 상세를 다시 읽어 본문을 새로 그렸을 수 있다. 지금 있는 자리를 찾는다.
+			const $old = $body.find(".evidence-raw").filter(function () { return this.dataset.id === event.id; });
+			const focused = $old.is(function () { return this.contains(document.activeElement); }), $new = rawPart(event);
+			// 담당자나 메모를 쓰는 중이면 위에서 늘어난 만큼 입력란이 밀리지 않게 한다(상세가 맨 위에 있어도). 아니면 누른 자리가 그대로 있는 것이 맞다.
+			const typing = $(document.activeElement).closest("#alert-assignee-form, #alert-note-form").length;
+			if (typing) keepWork(function () { $old.replaceWith($new); }, true);
+			else $old.replaceWith($new);
+			if (focused) ($new.find("pre, button")[0] || $new[0]).focus({ preventScroll: true });
+		};
+		show({ loading: true });
+		api.eventText(event.id, event.timestamp, signal).then(function (text) {
+			show({ text: format.prettyJSON(Object.fromEntries(format.jsonMembers(text)).raw) });
+		}, function (error) { show({ error: error }); });
 	}
 
 	// ---- 관련 이벤트 ----
