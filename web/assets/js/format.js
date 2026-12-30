@@ -170,15 +170,15 @@
 			};
 			if (step >= D) {
 				// 날짜 눈금은 그 날의 자정을 달력으로 만든다. 서머타임이 바뀌는 날은 24시간이 아니라 시간을 더해서는 자정에 닿지 않는다.
+				// 자정이 없는 날(00:00에 시계를 앞당기는 시간대)은 그 날의 첫 시각 01:00이 된다. 그 시각이 다음 날로 넘어가지 않게 날마다 자정을 다시 맞춘다.
 				const day = new Date(from);
-				day.setHours(0, 0, 0, 0);
-				for (; day <= to; day.setDate(day.getDate() + 1)) {
+				for (day.setHours(0, 0, 0, 0); day <= to; day.setDate(day.getDate() + 1), day.setHours(0, 0, 0, 0)) {
 					// 며칠 간격이면 1970-01-01부터 센 날의 수로 맞춘다. 반올림이 서머타임의 한 시간을 없앤다.
 					if (day >= from && Math.round((day - new Date(1970, 0, 1)) / D) % (step / D) === 0) mark(day.getTime());
 				}
 				return marks;
 			}
-			// ponytail: 시각 눈금은 범위 안에서 서머타임이 바뀌면 그 뒤가 간격의 배수에서 한 시간 어긋난 시각에 놓인다(글과 자리는 맞다).
+			// ponytail: 시각 눈금은 범위의 끝에 맞춘다. 범위 안에서 서머타임이 바뀌면 그 앞이 간격의 배수에서 한 시간 어긋난 시각에 놓인다(글과 자리는 맞다).
 			const offset = -new Date(to).getTimezoneOffset() * M;
 			for (let at = Math.ceil((from + offset) / step) * step - offset; at <= to; at += step) mark(at);
 			return marks;

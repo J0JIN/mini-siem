@@ -242,12 +242,17 @@ test("검색식 입력란이 고정된 머리글 뒤에 걸쳐 있으면 focus�
 	const q = page.locator("#search-q");
 	const picked = () => q.evaluate((el) => [el.selectionStart, el.selectionEnd]);
 	const at = async (dx, line) => { const box = await q.boundingBox(); return [box.x + dx, box.y + box.height - 8 - line * 20]; }; // 아래에서 line번째 줄
+	// 검색식이 길면 입력란 안에도 스크롤이 생기고 누르면 그것이 움직인다. 누를 때마다 안쪽을 맨 위에 두어 늘 같은 글을 누른다.
+	const outside = async () => {
+		await page.locator("#search-range").focus(); // 입력란 밖에서 시작한다.
+		await q.evaluate((el) => { el.scrollTop = 0; });
+	};
 	const gestures = async () => {
 		const out = [];
-		await page.locator("#search-range").focus(); // 입력란 밖에서 시작한다.
+		await outside();
 		await page.mouse.dblclick(...await at(60, 1));
 		out.push(await picked());
-		await page.locator("#search-range").focus();
+		await outside();
 		const [x, y] = await at(40, 0);
 		await page.mouse.move(x, y);
 		await page.mouse.down();
@@ -323,6 +328,8 @@ test("message는 한 줄이라 줄 높이가 같고 문서는 가로로 밀리�
 		expect(new Set(heights).size, `줄 높이 ${[...new Set(heights)]}`).toBe(1);
 		expect(heights[0]).toBeLessThan(32);
 		expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+		// 좁은 폭에서는 막대 위의 글에 두 줄의 자리를 늘 잡는다. 고를 때 글이 한 줄 ↔ 두 줄이 되어도 막대가 움직이지 않는다.
+		if (viewport.width <= 720) expect(await page.locator(".histogram-readout").evaluate((el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight))).toBeGreaterThanOrEqual(2);
 	}
 });
 
@@ -350,7 +357,7 @@ test("키보드만으로 검색, 상세, 히스토그램, 페이지 이동을 �
 
 	await tabTo(page.getByRole("slider"));
 	await page.keyboard.press("End");
-	await expect(page.locator(".histogram-readout")).toHaveText(/ ~ .+ · 0건( · 부분 구간\(.+\))?$/); // 끝 막대는 기간의 끝에서 잘린 것일 수 있다.
+	await expect(page.locator(".histogram-readout")).toHaveText(/ ~ .+ · 0건( · 부분 구간(\(.+\))?)?$/); // 끝 막대는 기간의 끝에서 잘린 것일 수 있다.
 
 	const first = rows(page).first().locator(".time");
 	await tabTo(first);
@@ -382,7 +389,7 @@ async function pickBar(page, bucket) {
 	await page.getByRole("slider").focus();
 	await page.keyboard.press("Home");
 	for (let i = 0; i < bucket.index; i++) await page.keyboard.press("ArrowRight");
-	await expect(page.locator(".histogram-readout")).toHaveText(new RegExp(` · ${bucket.count}건( · 부분 구간\\(.+\\))?$`));
+	await expect(page.locator(".histogram-readout")).toHaveText(new RegExp(` · ${bucket.count}건( · 부분 구간(\\(.+\\))?)?$`));
 	await page.keyboard.press("Enter");
 	// 경계의 이벤트가 빠지거나 두 번 세이면 건수가 막대와 달라진다.
 	await expect(status(page)).toHaveText(new RegExp(`^이벤트 ${bucket.count}건`));
