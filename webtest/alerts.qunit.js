@@ -2184,7 +2184,14 @@ QUnit.module("alerts.js", function (hooks) {
 			const early = take("PATCH /api/v1/alerts/a1/status");
 			assert.deepEqual(early.body, { status: "closed", group_count: 3 }, "보지 못한 그룹을 본 것으로 보내지 않는다");
 			await early.reply(500, { code: "internal", message: "m", details: {}, request_id: "r" });
-			assert.true($("#alert-groups-foot").text().startsWith("더해진 그룹을 읽지 못했습니다. 아래 목록은 그 전의 것입니다."));
+			const $unread = function () { return $("#alert-groups-new [role=status]"); };
+			assert.equal($unread().text(), "그 사이 더해진 그룹을 읽지 못했습니다. 아래 목록과 수는 그 전의 것입니다. 그룹 다시 읽기");
+			assert.equal($unread().children(".state-warning").length, 1, "보통 안내와 달리 경고 표시가 있다");
+			assert.true(!!($unread()[0].compareDocumentPosition($("#alert-groups-list")[0]) & Node.DOCUMENT_POSITION_FOLLOWING) && $("#alert-groups-title").nextAll().first().has($unread()).length === 1, "그룹 제목 바로 아래, 목록보다 앞이다");
+			button("그룹 다시 읽기").trigger("click");
+			await take("GET /api/v1/alerts/a1").reply(500, { code: "internal", message: "m", details: {}, request_id: "r" });
+			assert.true($unread().text().startsWith("다시 읽지 못했습니다. 그 사이 더해진 그룹을 읽지 못했습니다."), "또 실패하면 화면이 바뀐다");
+			assert.equal(document.activeElement.id, "alert-groups-title");
 			button("그룹 다시 읽기").trigger("click");
 			assert.true(drawer().contains(document.activeElement), "누른 버튼이 사라져도 focus가 상세 안에 있다");
 			await take("GET /api/v1/alerts/a1").reply(200, detail({ ...rolled(4, 3), groups: groups(4) }));

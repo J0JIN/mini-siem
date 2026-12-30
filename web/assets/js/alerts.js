@@ -771,7 +771,7 @@
 		natural();
 		// 그사이 다시 읽었으면 다시 읽은 값으로 그린다. 상자는 drawState가 그린다.
 		if (!rolled || rolled.alert.id !== alert.id || signal.aborted) return openDetail(alert.id);
-		Object.assign(rolled, { alert: { ...rolled.alert, ...now }, added: rolled.added + added.length, unread: false, // 보낸 수 뒤의 그룹을 모두 받았다.
+		Object.assign(rolled, { alert: { ...rolled.alert, ...now }, added: rolled.added + added.length, unread: 0, // 보낸 수 뒤의 그룹을 모두 받았다.
 			groups: added.concat(rolled.groups.filter(function (group) { return !keys.has(group.group_key); })) });
 		keepWork(function () {
 			$("#alert-title").text(format.clip(now.title));
@@ -812,7 +812,7 @@
 		const { id } = rolled.alert, { signal } = reading, mine = grouping = {};
 		api.request("GET", "/alerts/" + encodeURIComponent(id), { signal: signal }).then(function ({ group_count, confirmed_group_count, groups }) {
 			if (signal.aborted || mine !== grouping) return;
-			Object.assign(rolled, { alert: { ...rolled.alert, group_count: group_count, confirmed_group_count: confirmed_group_count }, groups: groups || [], unread: false });
+			Object.assign(rolled, { alert: { ...rolled.alert, group_count: group_count, confirmed_group_count: confirmed_group_count }, groups: groups || [], unread: 0 });
 			rolled.added = unseen(id, rolled.groups);
 			keepWork(function () {
 				rowGroups(rolled.alert);
@@ -823,7 +823,7 @@
 			});
 		}, function () {
 			if (signal.aborted || mine !== grouping) return;
-			rolled.unread = true;
+			rolled.unread = (rolled.unread || 0) + 1; // 둘째부터는 다시 읽지 못한 것이다.
 			keepWork(drawGroups);
 		});
 	}
@@ -1070,7 +1070,12 @@
 		const at = $(active).closest("#alert-groups-list li").attr("data-key"), was = { id: active.id, link: active.tagName === "A", box: $was.is(active), go: $(active).closest("#alert-groups-new").length > 0 };
 
 		$("#alert-groups-title").text("그룹 · " + alert.group_key + " " + format.count(total) + "개" + (added ? " · 새 그룹 " + format.count(added) + "개" : ""));
-		$("#alert-groups-new").empty().append(!added || !alert.confirmed_group_count ? null : $("<p>").addClass("groups-new").append(
+		$("#alert-groups-new").empty().append(
+			// 상태는 바뀌었는데 그사이 더해진 그룹을 읽지 못했다. 새 그룹이 올 자리(목록의 맨 위)에서 알린다. 목록 끝이면 화면 밖이다.
+			!rolled.unread ? null : $("<p>").addClass("note").attr("role", "status").append($("<span>").addClass("state state-warning"),
+				(rolled.unread > 1 ? "다시 읽지 못했습니다. " : "") + "그 사이 더해진 그룹을 읽지 못했습니다. 아래 목록과 수는 그 전의 것입니다. ",
+				button("그룹 다시 읽기").on("click", function () { $("#alert-groups-title").trigger("focus"); readGroups(); })),
+			!added || !alert.confirmed_group_count ? null : $("<p>").addClass("groups-new").append(
 			$("<b>").text("새 그룹 " + format.count(added) + "개"), " · 마지막으로 확인한 " + format.count(alert.confirmed_group_count) + "개 뒤에 더해졌습니다. ",
 			button("아래 목록으로").addClass("value").on("click", function () {
 				// 찾는 중이거나 다른 순서면 첫 줄이 새 그룹이 아니다. 처음 순서로 되돌린 뒤 간다.
@@ -1113,9 +1118,6 @@
 			});
 		};
 		$("#alert-groups-foot").empty().append(
-			// 상태를 바꾸는 사이 그룹이 더해졌는데 그 목록을 읽지 못했다. 위의 수와 아래의 줄이 다르다.
-			!rolled.unread ? null : $("<p>").addClass("note").append("더해진 그룹을 읽지 못했습니다. 아래 목록은 그 전의 것입니다. ",
-				button("그룹 다시 읽기").on("click", function () { $("#alert-groups-title").trigger("focus"); readGroups(); })),
 			list.length > limit ? $("<p>").addClass("note").append(view.all ? toggle(false, "줄여 보기") : [
 				(inOrder ? format.count(total) + "개 중 최근에 더해진 " : format.count(list.length) + "개 중 ") + format.count(shown.length) + "개 · ",
 				toggle(true, "모두 보기 (" + format.count(list.length) + "개)")]) : null,
