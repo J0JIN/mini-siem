@@ -1026,6 +1026,36 @@ QUnit.module("alerts.js", function (hooks) {
 	}
 	const MANY = { events: Array.from({ length: 30 }, function (_, i) { return event("e" + i); }) };
 
+	QUnit.test("근거를 펼치거나 원본이 늦게 와도 쓰던 메모는 남고, 쓰는 중이면 입력란이 보던 자리에 있다", async function (assert) {
+		await openDetail({}, MANY);
+		const item = function (i) { return $("#alert-body .evidence details").eq(i); };
+		const rawOf = function (i) { return JSON.stringify({ ...event("e" + i), raw: { long: Array.from({ length: 12 }, function (_, n) { return "줄 " + n; }) } }); };
+		type("note", "쓰던 메모");
+		low();
+		// focus는 다른 곳에 있지만 쓰던 글이 있고 입력란이 보인다. 글과 줄의 표시가 그대로다.
+		$("#alert-close").trigger("focus");
+		item(0).children("summary")[0].click();
+		item(0).find(".evidence-raw button").trigger("click");
+		await take("GET /api/v1/events/e0").reply(200, rawOf(0));
+		assert.equal(item(0).find(".evidence-raw pre").length, 1);
+		assert.equal($("#alert-note").val(), "쓰던 메모");
+		assert.equal($("#alerts-list li").first().find(".alert-draft").text(), "저장하지 않은 메모 있음");
+		assert.true(asksBeforeLeaving(), "떠날 때 묻는 것도 그대로다");
+
+		// 메모를 쓰는 중(focus가 입력란)에 위에서 원본이 늦게 오면 입력란이 밀리지 않는다.
+		item(1)[0].open = true;
+		$("#alert-note").trigger("focus");
+		const at = low();
+		item(1).find(".evidence-raw button").trigger("click");
+		const late = take("GET /api/v1/events/e1");
+		assert.equal(document.activeElement.id, "alert-note");
+		await late.reply(200, rawOf(1));
+		assert.true(item(1).find(".evidence-raw pre").height() > 100, "입력란 위가 100px 넘게 늘었다");
+		seen(assert, at, "원본이 온 뒤");
+		assert.equal($("#alert-note").val(), "쓰던 메모");
+		type("note", "");
+	});
+
 	QUnit.test("저장 결과를 몰라 Alert를 다시 읽어도 메모 입력란이 보던 자리에 있다", async function (assert) {
 		await openDetail({}, MANY);
 		await send("note", "메모").reply(0);
