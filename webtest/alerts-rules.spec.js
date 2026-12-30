@@ -1143,5 +1143,7 @@ test("규칙에 하나인 규칙의 Alert는 그룹을 모아 보이고, 새 그
 	await page.getByRole("button", { name: "조회" }).click();
 	await expect(page.locator("#alerts-group-error")).toContainText("그룹: 조회하지 않았습니다");
 	await expect(row).toHaveCount(1); // 앞의 목록이 남는다.
+	await expect(page.locator("#alerts-status")).toContainText('· 그룹 username="park" ·'); // 상태 글과 주소도 앞의 조회 그대로다.
+	expect(new URL(page.url()).hash).toContain("group=username%3Dpark");
 	await expectNoSideScroll(page);
 });
