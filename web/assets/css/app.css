@@ -688,6 +688,13 @@ th {
 	background: repeating-linear-gradient(135deg, var(--bar) 0 3px, transparent 3px 6px);
 }
 
+/* 좁은 폭에서는 글이 두 줄이 되기도 한다. 두 줄의 자리를 늘 잡아 막대를 고를 때 막대가 움직이지 않게 한다. */
+@media (max-width: 720px) {
+	.histogram-readout {
+		min-height: 2lh;
+	}
+}
+
 /* 머리글이 붙는 폭에서는 위의 글을 한 줄로 묶는다. 막대에 focus가 올 때 글의 줄 수가 바뀌면 막대가 움직여 머리글 밑으로 들어간다. */
 @media (min-width: 721px) {
 	.histogram-readout {

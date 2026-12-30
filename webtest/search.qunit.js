@@ -330,6 +330,16 @@ QUnit.module("search.js", function (hooks) {
 	// 기간의 양 끝이 구간의 경계와 어긋난다. 첫 막대와 끝 막대는 30초씩만 센 것이다.
 	const UNEVEN = { from: "2026-12-24T00:00:30.000Z", to: "2026-12-24T00:01:30.000Z" };
 	function key(name) { $(".histogram-bars").trigger($.Event("keydown", { key: name })); }
+
+	QUnit.test("막대그래프에 조회 범위를 넘겨, 범위에 일부만 든 막대를 부분 구간으로 알린다", async function (assert) {
+		const from = "2026-12-24T00:00:30.000Z";
+		await visit(MiniSIEM.format.link("search", { q: "a", from: from, to: RANGE.to }));
+		await network.take().reply(200, result([event(1), event(2)])); // 1건이면 막대그래프를 그리지 않는다.
+		assert.deepEqual($(".histogram-bars > div").map(function () { return this.className; }).get(), ["part", ""]);
+		$(".histogram-bars").trigger("focus");
+		key("Home");
+		assert.equal($(".histogram-readout").text(), MiniSIEM.format.range(from, "2026-12-24T00:01:00Z") + " · 0건 · 부분 구간(1분 중 30초)");
+	});
 	async function pick(name) {
 		const changed = hashChanged();
 		$(".histogram-bars").trigger("focus");

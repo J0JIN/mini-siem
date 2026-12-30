@@ -236,9 +236,37 @@ test("검색식 입력란이 고정된 머리글 뒤에 걸쳐 있으면 focus�
 	const [top, bottom] = await place();
 	await page.evaluate((y) => scrollTo(0, y), top - bottom + 20);
 	expect((await place())[0], "입력란이 머리글에 걸려 있어야 이 검사에 뜻이 있다").toBeLessThan(bottom);
+	// 마우스로 누르는 것은 옮기지 않는다. 누르는 도중에 문서가 움직이면 떼는 자리가 다른 줄이 되어 끌어 고르기와 두 번 누르기가 어긋난다.
+	// 걸치지 않았을 때와 같은 자리를 눌러 같은 글이 골라지는지 견준다.
+	const q = page.locator("#search-q");
+	const picked = () => q.evaluate((el) => [el.selectionStart, el.selectionEnd]);
+	const at = async (dx, line) => { const box = await q.boundingBox(); return [box.x + dx, box.y + box.height - 8 - line * 20]; }; // 아래에서 line번째 줄
+	const gestures = async () => {
+		const out = [];
+		await page.locator("#search-range").focus(); // 입력란 밖에서 시작한다.
+		await page.mouse.dblclick(...await at(60, 1));
+		out.push(await picked());
+		await page.locator("#search-range").focus();
+		const [x, y] = await at(40, 0);
+		await page.mouse.move(x, y);
+		await page.mouse.down();
+		await page.mouse.move(x + 200, y, { steps: 5 });
+		await page.mouse.up();
+		out.push(await picked());
+		return out;
+	};
+	await page.evaluate(() => scrollTo(0, 0));
+	const free = await gestures();
+	expect(free[0][1] - free[0][0], "두 번 누르면 낱말이 골라진다").toBeGreaterThan(0);
+	expect(free[1][1] - free[1][0], "끌면 글이 골라진다").toBeGreaterThan(5);
+	await page.evaluate((y) => scrollTo(0, y), top - bottom + 20);
+	const y = await page.evaluate(() => scrollY);
+	expect(await gestures(), "걸쳐 있어도 같은 글이 골라진다").toEqual(free);
+	expect(await page.evaluate(() => scrollY), "누르는 것으로는 문서가 움직이지 않는다").toBe(y);
+
 	await page.locator("#search-range").focus();
 	await page.keyboard.press("Shift+Tab");
-	await expect(page.locator("#search-q")).toBeFocused();
+	await expect(q).toBeFocused();
 	expect((await place())[0]).toBeGreaterThanOrEqual(bottom);
 });
 

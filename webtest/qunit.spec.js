@@ -17,6 +17,31 @@ test("QUnit", async ({ page }) => {
 	expect(errors).toEqual([]);
 });
 
+// 서머타임이 시작되는 날은 23시간이다. 날짜 눈금은 시간을 더해 만들면 그 뒤가 전날 23:00에 놓인다.
+test("막대그래프의 날짜 눈금은 서머타임이 바뀌어도 그 날의 자정에 놓인다", async ({ browser }) => {
+	const context = await browser.newContext({ timezoneId: "America/New_York" });
+	const page = await context.newPage();
+	await page.goto("about:blank");
+	for (const file of ["vendor/jquery-4.0.0.min.js", "js/api.js", "js/format.js"]) await page.addScriptTag({ path: path.join(__dirname, "../web/assets", file) });
+	const marks = await page.evaluate(() => {
+		const to = Date.parse("2026-03-10T05:10:06Z"), from = to - 7 * 86400e3, step = 3 * 3600;
+		const first = Math.floor(from / 1000 / step) * step * 1000;
+		const buckets = Array.from({ length: Math.ceil((to - first) / 1000 / step) }, (_, i) => ({ start: new Date(first + i * step * 1000).toISOString(), count: 1 }));
+		const chart = MiniSIEM.format.histogram(null, "");
+		$("body").append(chart.$el);
+		chart.draw({ interval_seconds: step, buckets }, new Date(from).toISOString(), new Date(to).toISOString());
+		const width = buckets.length * step * 1000;
+		return chart.$el.find(".histogram-ticks span").map(function () {
+			const at = new Date(Math.round((first + parseFloat(this.style.left) / 100 * width) / 60000) * 60000);
+			return [[this.dataset.text, String(at.getMonth() + 1).padStart(2, "0") + "-" + String(at.getDate()).padStart(2, "0"), at.getHours() * 60 + at.getMinutes()]];
+		}).get();
+	});
+	// 03-08에 서머타임이 시작된다. 그 날과 그 뒤의 날도 빠지지 않고 자정이다.
+	expect(marks.map(([text]) => text)).toEqual(["03-04", "03-05", "03-06", "03-07", "03-08", "03-09", "03-10"]);
+	for (const [text, day, minutes] of marks) expect([text, minutes], text).toEqual([day, 0]);
+	await context.close();
+});
+
 // mask로 그린 아이콘은 forced-colors에서 바탕을 정해 주지 않으면 보이지 않는다.
 test("mask로 그리는 아이콘은 모두 forced-colors 규칙에 들어 있다", () => {
 	const css = require("node:fs").readFileSync(path.join(__dirname, "../web/assets/css/app.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");

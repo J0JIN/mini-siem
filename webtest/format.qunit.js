@@ -178,12 +178,15 @@ QUnit.module("format.js", function () {
 		assert.deepEqual([c.$el.find(".histogram-legend").prop("hidden"), c.$el.find(".histogram-legend").text()], [false, "빗금은 조회 범위에 일부만 든 구간"]);
 		assert.equal(parseFloat(c.$el.find(".histogram-peak")[0].style.left).toFixed(2), "83.33", "셋째 막대의 가운데");
 		assert.false(c.$el.find(".histogram-peak").prop("hidden"));
-		assert.deepEqual(c.$el.find(".histogram-level span").map(function () { return $(this).text(); }).get(), ["9", "5"], "맨 위와 가운데의 값");
+		assert.deepEqual(c.$el.find(".histogram-level span").map(function () { return $(this).text(); }).get(), ["9", "4.5"], "맨 위와 가운데의 값. 가운데의 선은 꼭 절반의 자리다");
 
 		// 1분에 못 미치면 초로, 분이 딱 떨어지면 분만 적는다.
 		const short = chart({ interval_seconds: 60, buckets: [{ start: "2026-12-24T09:00:00Z", count: 1 }, { start: "2026-12-24T09:01:00Z", count: 0 }] }, "2026-12-24T09:00:30Z", "2026-12-24T09:01:30Z");
 		assert.true(short.at("Home").endsWith(" · 1건 · 부분 구간(1분 중 30초)"));
 		assert.true(chart(half, "2026-12-24T09:20:00Z", to).at("Home").endsWith("부분 구간(30분 중 10분)"));
+		// 올린 길이가 전체와 같으면 "30분 중 30분"이라 하지 않는다.
+		assert.true(chart(half, "2026-12-24T09:00:00.400Z", to).at("Home").endsWith(" · 부분 구간"));
+		assert.true(chart(half, "2026-12-24T09:00:01.400Z", to).at("Home").endsWith(" · 부분 구간(30분 중 29분 59초)"));
 		const six = { interval_seconds: 21600, buckets: [{ start: "2026-12-24T06:00:00Z", count: 1 }, { start: "2026-12-24T12:00:00Z", count: 1 }] };
 		assert.true(chart(six, "2026-12-24T06:10:00Z", "2026-12-24T18:00:00Z").at("Home").endsWith("부분 구간(6시간 중 5시간 50분)"));
 	});

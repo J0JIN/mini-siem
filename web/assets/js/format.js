@@ -153,22 +153,34 @@
 		}
 		function label(i) {
 			const [from, to] = counted(i);
-			return range(from, to) + " · " + count(buckets[i].count) + "건" +
-				(partial(i) ? " · 부분 구간(" + interval(width / 1000) + " 중 " + span(to - from) + ")" : "");
+			// 올린 길이가 전체와 같으면("30분 중 30분") 길이는 빼고 부분 구간이라고만 적는다.
+			return range(from, to) + " · " + count(buckets[i].count) + "건" + (!partial(i) ? "" : " · 부분 구간" +
+				(Math.ceil((to - from) / 1000) * 1000 < width ? "(" + interval(width / 1000) + " 중 " + span(to - from) + ")" : ""));
 		}
 		// 눈금은 막대의 경계가 아니라 시각의 자리에 놓는다. 조회 범위를 7개 이하로 나누는 가장 짧은 간격이고 브라우저의 시각에 맞춘다.
 		function ticks(from, to) {
 			const S = 1000, M = 60 * S, H = 60 * M, D = 24 * H;
 			const steps = [S, 5 * S, 10 * S, 30 * S, M, 5 * M, 10 * M, 30 * M, H, 2 * H, 4 * H, 6 * H, 12 * H, D, 2 * D, 5 * D, 10 * D];
 			const step = steps.find(function (size) { return (to - from) / size <= 7; }) || 10 * D;
-			// ponytail: 범위 안에서 서머타임이 바뀌면 그 뒤의 눈금이 한 시간 어긋난다. 그런 시간대에서 쓰게 되면 눈금마다 Date로 맞춘다.
-			const offset = -new Date(to).getTimezoneOffset() * M;
 			const marks = [];
-			for (let at = Math.ceil((from + offset) / step) * step - offset; at <= to; at += step) {
+			const mark = function (at) {
 				const [date, clock] = time(at).split(" "), day = date.slice(5), midnight = clock.startsWith("00:00:00");
 				marks.push({ at: at, day: day, bold: step >= D || midnight,
 					text: step >= D ? day : (midnight ? day + " " : "") + clock.slice(0, step < M ? 8 : 5) });
+			};
+			if (step >= D) {
+				// 날짜 눈금은 그 날의 자정을 달력으로 만든다. 서머타임이 바뀌는 날은 24시간이 아니라 시간을 더해서는 자정에 닿지 않는다.
+				const day = new Date(from);
+				day.setHours(0, 0, 0, 0);
+				for (; day <= to; day.setDate(day.getDate() + 1)) {
+					// 며칠 간격이면 1970-01-01부터 센 날의 수로 맞춘다. 반올림이 서머타임의 한 시간을 없앤다.
+					if (day >= from && Math.round((day - new Date(1970, 0, 1)) / D) % (step / D) === 0) mark(day.getTime());
+				}
+				return marks;
 			}
+			// ponytail: 시각 눈금은 범위 안에서 서머타임이 바뀌면 그 뒤가 간격의 배수에서 한 시간 어긋난 시각에 놓인다(글과 자리는 맞다).
+			const offset = -new Date(to).getTimezoneOffset() * M;
+			for (let at = Math.ceil((from + offset) / step) * step - offset; at <= to; at += step) mark(at);
 			return marks;
 		}
 		// 글이 겹치면 하나씩 건너뛴다. 날짜가 든 눈금이 건너뛰어졌으면 남은 첫 눈금에 날짜를 붙인다.
@@ -223,7 +235,7 @@
 			});
 			$bars.empty().append($slots);
 			$max.text(count(max));
-			$half.text(count(Math.round(max / 2))).parent().prop("hidden", max < 2);
+			$half.text(count(max / 2)).parent().prop("hidden", max < 2); // 선은 꼭 절반의 자리라 홀수면 "1.5"다.
 			$peak.prop("hidden", peak < 0).css("left", (peak + 0.5) / buckets.length * 100 + "%");
 			$ticks.empty().append(ticks(Math.max(lo, first), Math.min(hi, end)).map(function (mark) {
 				return $("<span>").toggleClass("day", mark.bold).attr({ "data-text": mark.text, "data-day": mark.day }).text(mark.text)
