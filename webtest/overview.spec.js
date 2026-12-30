@@ -202,9 +202,12 @@ test("누른 값마다 Search의 건수가 같다", async ({ page, request }) =>
 
 	// 건수가 있는 막대를 마우스와 키보드로 연다.
 	const slots = page.locator(".histogram-bars > div");
-	const filled = await slots.evaluateAll((all) => all.map((el, i) => (el.firstChild.offsetHeight ? i : -1)).filter((i) => i >= 0));
-	expect(filled.length).toBeGreaterThan(1);
-	for (const [i, how] of [[filled[0], "mouse"], [filled.at(-1), "keyboard"]]) {
+	// 건수가 있는 막대는 열 때마다 다시 찾는다. Search에 다녀오면 Overview를 새로 읽는데, 그사이 구간의 경계(매시 0분, 30분)를 넘으면
+	// 막대가 한 칸씩 밀려 앞에서 찾아 둔 자리가 빈 막대가 된다.
+	for (const how of ["mouse", "keyboard"]) {
+		const filled = await slots.evaluateAll((all) => all.map((el, i) => (el.firstChild.offsetHeight ? i : -1)).filter((i) => i >= 0));
+		expect(filled.length).toBeGreaterThan(1);
+		const i = how === "mouse" ? filled[0] : filled.at(-1);
 		if (how === "mouse") {
 			await slots.nth(i).hover();
 		} else {
