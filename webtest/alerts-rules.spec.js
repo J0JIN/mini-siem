@@ -1171,7 +1171,7 @@ test("규칙에 하나인 규칙의 Alert는 그룹을 모아 보이고, 새 그
 	await run("choi");
 	await drawer(page).getByRole("button", { name: "닫힘으로 변경" }).click();
 	const box = page.locator("#alert-state .alert-grown");
-	await expect(box).toContainText("닫지 않았습니다. 누르는 사이 그룹 1개가 더해졌습니다 (3개 → 4개)");
+	await expect(box).toContainText("닫지 않았습니다. 그 뒤 그룹 1개가 더해졌습니다 (3개 → 4개)");
 	await expect(box.locator("li .mono")).toHaveText('username="choi"');
 	await expect(box).toBeFocused();
 	await expect(state).toHaveText("조사 중");
