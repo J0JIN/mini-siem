@@ -1510,6 +1510,26 @@ QUnit.module("rules.js", function (hooks) {
 		assert.true(text("#rule-result").includes("Alert 하나에 모입니다"));
 	});
 
+	QUnit.test.each("화면을 연 뒤 다른 곳에서 단위가 바뀐 규칙을 미리 보면 글은 지금 저장된 단위와 억제 시간을 따른다", { "하나로 바뀜": true, "그룹마다로 바뀜": false }, async function (assert, single) {
+		await openRule(single ? {} : SINGLE);
+		$("#rule-preview").trigger("click");
+		await take("POST /api/v1/rules/r1/preview").reply(200, { ...SPAN, truncated: false, detections: [found()] });
+		await take(GET).reply(200, rule({ ...SINGLE, single_alert: single, cooldown_seconds: 1200, updated_at: "2026-12-25T00:00:00Z" }));
+		assert.true(text("#rule-result").includes("검색 링크를 만들지 않았습니다"));
+		assert.equal(text("#rule-result").includes("Alert 하나에 모입니다"), single);
+		assert.equal(text("#rule-result").includes("억제 시간(20분)"), single);
+	});
+
+	QUnit.test("실행한 뒤의 글은 그사이 다른 곳에서 단위가 바뀌어도 실행을 부탁한 규칙의 단위를 따른다", async function (assert) {
+		await openRule(SINGLE);
+		$("#rule-run").trigger("click");
+		await confirmRun(SINGLE);
+		await take("POST /api/v1/rules/r1/run").reply(200, { ...SPAN, truncated: false, detections: [found()] });
+		await takeSummary();
+		await take(GET).reply(200, rule({ ...SINGLE, single_alert: false, updated_at: "2026-12-25T00:00:00Z" }));
+		assert.true(text("#rule-result").includes("Alert 1건을 만들었거나"));
+	});
+
 	QUnit.test("그룹마다 하나인 규칙의 미리보기, 창, 실행한 뒤의 글은 지금과 같다", async function (assert) {
 		await openRule();
 		$("#rule-preview").trigger("click");

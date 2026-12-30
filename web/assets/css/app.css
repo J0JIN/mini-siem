@@ -2968,7 +2968,8 @@ button.danger {
 
 /* 위의 배경색을 덮도록 뒤에 둔다. */
 @media (forced-colors: active) {
-	.units label:has(:checked) {
+	.units label:has(:checked),
+	.units[aria-invalid] label:has(:checked) {
 		border-color: Highlight;
 	}
 

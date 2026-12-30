@@ -772,11 +772,11 @@
 			const same = now && now.updated_at === rule.updated_at;
 			$result.append(same ? null : $("<p>").append($("<span>").addClass("state state-warning").text((now ?
 				"화면을 연 뒤 다른 곳에서 규칙이 바뀌었습니다. 지금 내용을 다시 읽었습니다." : "평가한 규칙이 화면의 규칙과 같은지 확인하지 못했습니다.") +
-				" 이 결과가 어느 검색식의 것인지 알 수 없어 검색 링크를 만들지 않았습니다.")), result(rule, data, run, same), ingestNote());
+				" 이 결과가 어느 검색식의 것인지 알 수 없어 검색 링크를 만들지 않았습니다.")), result(run ? rule : now || rule, data, run, same), ingestNote());
 		}
 	}
 
-	// asked는 평가를 부탁한 규칙이다. 단위는 여기서 읽는다. 그사이 규칙이 바뀌었으면(same이 아니면) 검색식을 믿을 수 없어 링크를 만들지 않는다.
+	// asked는 단위와 억제 시간을 읽을 규칙이다. 실행은 부탁한 규칙이고, 미리보기는 "실행하면"이 앞으로의 일이라 지금 저장된 규칙이다. 그사이 규칙이 바뀌었으면(same이 아니면) 검색식을 믿을 수 없어 링크를 만들지 않는다.
 	function result(asked, data, run, same) {
 		const { detections } = data, rule = same ? asked : null;
 		const single = asked.single_alert && detections.length > 0;
