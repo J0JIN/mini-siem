@@ -28,6 +28,8 @@
 			<p class="note"></p>
 			<div class="overview-body" hidden>
 				<ul class="figures"></ul>
+				<!-- 열린 Alert의 수에는 조사 중인 것이 들지 않는다. 조사 중인 Alert에 그룹이 더해진 것을 알 자리는 여기뿐이다. 0건이면 줄이 없다. -->
+				<p class="new-groups" hidden><a><b></b> <small>확인한 뒤에 더해진 그룹</small></a></p>
 				<h3>최근 Alert (만든 시각)</h3>
 				<ul class="recent-alerts"></ul>
 				<p class="empty">만들어진 Alert가 없습니다.</p>
@@ -192,13 +194,19 @@
 				const count = counts.get(severity) || 0;
 				return figure(severity, format.link("alerts", { status: "open", severity: severity }), format.severity(severity).toggleClass("zero", !count), count);
 			})]);
+		// 수가 바뀌면 글만 바꾼다. 줄을 새로 만들면 그 위의 focus를 잃는다. 서버가 이 값을 주지 않으면(앞 버전) 줄이 없다.
+		const fresh = data.investigating_new_groups || 0, said = "＋ 조사 중인 Alert " + format.count(fresh) + "건에 새 그룹이 있습니다";
+		const $fresh = $alerts.find(".new-groups").prop("hidden", !fresh);
+		$fresh.children("a").attr("href", format.link("alerts", { status: "investigating" }));
+		if (fresh && $fresh.find("b").text() !== said) $fresh.find("b").text(said);
 		fill($alerts.find(".recent-alerts")[0], data.recent.map(function (alert) {
 			return row(alert.id,
 				$("<span>").addClass("recent-time").text(format.range(new Date(alert.created_at).setMilliseconds(0))),
 				format.severity(alert.severity),
 				$("<a>").attr("href", format.link("alerts", { id: alert.id })).text(format.clip(alert.title)),
 				format.alertState(alert.status),
-				$("<span>").addClass("number").text("이벤트 " + format.count(alert.event_count) + "건"));
+				// 묶음 Alert의 event_count는 그룹별 건수의 합이라 Alerts처럼 그룹 수를 적는다.
+				$("<span>").addClass("number").text(alert.group_count ? "그룹 " + format.count(alert.group_count) + "개" : "이벤트 " + format.count(alert.event_count) + "건"));
 		}));
 		$alerts.find(".empty").prop("hidden", data.recent.length > 0);
 	}
