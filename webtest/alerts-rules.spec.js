@@ -1128,3 +1128,74 @@ test("규칙에 하나로 만든 규칙은 화면에서 켜고 끄고 고쳐도 
 		await expectNoSideScroll(page);
 	}
 });
+
+// 규칙에 하나(single_alert): 실제 서버가 그룹을 Alert 하나에 모으고, 화면이 본 수를 보내 닫는 사이 늘어난 그룹을 놓치지 않는다.
+test("규칙에 하나인 규칙의 Alert는 그룹을 모아 보이고, 새 그룹을 알리며, 닫는 사이 그룹이 늘면 닫지 않는다", async ({ page, request }) => {
+	const run = async (...users) => {
+		for (const username of users) await send(request, 5, { username });
+		expect((await request.post(`/api/v1/rules/${id}/run`)).ok(), "지금 실행").toBe(true);
+	};
+	const id = await create(request, { name: "e2e " + source.slice(4, 12), single_alert: true });
+	await run("kim", "lee");
+	const row = page.locator("#alerts-list li"), state = page.locator("#alert-state b.alert-status"), keys = page.locator("#alert-groups-list .groups > li:not(.groups-mark) .group-top > .mono");
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await page.goto("/#/alerts?rule_id=" + id);
+	await expect(row).toHaveCount(1);
+	await expect(row.locator(".number")).toHaveText("그룹 2개");
+	await expect(row.locator(".alert-new")).toBeHidden(); // 아직 아무도 확인하지 않았다.
+
+	// 상세: 그룹 둘. 값은 그 그룹만 찾는 Search 링크이고, 관련 이벤트 검색은 필드 이름(username)을 조건에 더하지 않는다.
+	await row.locator("a").click();
+	await expect(page.locator("#alert-groups-title")).toHaveText("그룹 · username 2개");
+	expect((await keys.allTextContents()).sort()).toEqual(['username="kim"', 'username="lee"']);
+	await expect(page.locator("#alert-related a")).toHaveText(`source=${source}`);
+	expect(new URLSearchParams((await page.locator("#alert-groups-list a").first().getAttribute("href")).split("?")[1]).get("q")).toMatch(new RegExp(`^source=${source} username="(kim|lee)"$`));
+	await drawer(page).getByRole("button", { name: "조사 중으로 변경" }).click();
+	await expect(state).toHaveText("조사 중");
+
+	// 조사 중에 그룹이 더해지면 상태는 그대로이고, 목록과 상세가 "새 그룹"으로 알린다.
+	await run("park");
+	await page.getByRole("button", { name: "조회" }).click();
+	await expect(row.locator(".number")).toHaveText("그룹 3개");
+	await expect(row.locator(".alert-new")).toHaveText("＋ 새 그룹 1개");
+	await expect(drawer(page)).toBeHidden(); // 조회하면 상세가 닫힌다. 다시 연다.
+	await row.locator("a").click();
+	await expect(page.locator("#alert-groups-title")).toHaveText("그룹 · username 3개 · 새 그룹 1개");
+	await expect(page.locator("#alert-groups-list li.new .mono")).toHaveText('username="park"');
+	await expect(state).toHaveText("조사 중");
+	await page.locator("#alert-confirm").click();
+	await expect(page.locator("#alert-groups-title")).toHaveText("그룹 · username 3개");
+	await expect(row.locator(".alert-new")).toBeHidden();
+
+	// 화면이 셋을 본 채로 넷째가 더해진다. 닫기는 막히고 더해진 그룹이 그 자리에 보인다. 다시 누르면 닫힌다.
+	await run("choi");
+	await drawer(page).getByRole("button", { name: "닫힘으로 변경" }).click();
+	const box = page.locator("#alert-state .alert-grown");
+	await expect(box).toContainText("닫지 않았습니다. 누르는 사이 그룹 1개가 더해졌습니다 (3개 → 4개)");
+	await expect(box.locator("li .mono")).toHaveText('username="choi"');
+	await expect(box).toBeFocused();
+	await expect(state).toHaveText("조사 중");
+	await expect(page.locator("#alert-groups-title")).toHaveText("그룹 · username 4개 · 새 그룹 1개");
+	await expect(row.locator(".number")).toHaveText("그룹 4개");
+	await drawer(page).getByRole("button", { name: "닫힘으로 변경" }).click();
+	await expect(state).toHaveText("닫힘");
+	await expect(box).toBeHidden();
+	expect((await (await request.get("/api/v1/alerts?rule_id=" + id)).json()).items).toMatchObject([{ status: "closed", group_count: 4, confirmed_group_count: 4 }]);
+
+	// 그룹으로 찾으면 묶음 Alert가 나오고 그 그룹으로 좁혀져 열린다. 값만 적으면 0건이 아니라 입력란의 오류다.
+	await page.getByRole("button", { name: "상세 닫기" }).click();
+	await page.getByLabel("그룹", { exact: true }).fill("username=park");
+	await page.getByRole("button", { name: "조회" }).click();
+	await expect(page.locator("#alerts-status")).toContainText('· 그룹 username="park" ·');
+	await expect(row.locator(".alert-match")).toHaveText('username="park" 포함');
+	await row.locator("a").click();
+	await expect(keys).toHaveText(['username="park"']);
+	await page.getByRole("button", { name: "상세 닫기" }).click();
+	await page.getByLabel("그룹", { exact: true }).fill("park");
+	await page.getByRole("button", { name: "조회" }).click();
+	await expect(page.locator("#alerts-group-error")).toContainText("그룹: 조회하지 않았습니다");
+	await expect(row).toHaveCount(1); // 앞의 목록이 남는다.
+	await expect(page.locator("#alerts-status")).toContainText('· 그룹 username="park" ·'); // 상태 글과 주소도 앞의 조회 그대로다.
+	expect(new URL(page.url()).hash).toContain("group=username%3Dpark");
+	await expectNoSideScroll(page);
+});
