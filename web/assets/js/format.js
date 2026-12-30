@@ -449,6 +449,6 @@
 	MiniSIEM.format = {
 		side,
 		time, utcOffset, range, readAt, count, clip, duration, interval, severity, alertStatus, alertState, valueText, errorBox, link, unapplied, histogram,
-		prettyJSON, jsonMembers, jsonItems, csvRow, condition, splitQuery, addCondition, markQuery, hashedGroup, groupQuery,
+		prettyJSON, jsonMembers, jsonItems, csvRow, searchable, condition, splitQuery, addCondition, markQuery, hashedGroup, groupQuery,
 	};
 })();

@@ -111,7 +111,6 @@
 	let base;      // 화면에 있는 목록을 만든 조건. 그때 폼에 있던 값이다. 목록이 없으면 null이다.
 	let unapplied; // 폼이 base와 다르면 알리는 표시(format.unapplied)
 	let from;      // 마우스로 누른 줄의 링크이거나 ∧∨. { el, id }. 상세를 연 뒤 focus를 거기에 둔다.
-	let probing;   // 그룹 조건을 서버에 먼저 묻는 요청
 	// 닫는 사이 그룹이 늘어 거절된 결과. { id, from, to, added: 방금 받은 그룹, keys: 받은 그룹 모두 }
 	// 그 Alert의 상세를 그릴 때마다 상자로 보인다. 다시 읽어도, 다시 로그인해도 남는다. 상태를 바꾸는 데 성공했거나 다른 Alert로 옮겼거나 상세를 닫으면 비운다.
 	let refused;
@@ -217,7 +216,6 @@
 		head.disconnect();
 		leaving.abort();
 		listing.abort();
-		if (probing) probing.abort();
 		closeDetail();
 	}
 
@@ -341,25 +339,21 @@
 		} else if (range) {
 			params.range = range;
 		}
-		const go = function () {
-			asked = true;
-			MiniSIEM.go("alerts", params);
-		};
-		if (probing) probing.abort();
-		// 그룹 조건은 서버만 읽을 수 있다. 새 값이면 주소를 바꾸기 전에 먼저 묻는다. 틀렸으면 입력란의 오류만 보이고
-		// 주소, 목록, 상태 글, 기간은 아무것도 건드리지 않는다. 바꾼 뒤에 되살리는 것보다 틀릴 곳이 없다.
-		if (!params.group || params.group === filter.query.get("group")) return go();
-		const { signal } = probing = new AbortController();
-		api.request("GET", "/alerts?" + new URLSearchParams({ group: params.group, page_size: 1 }), { signal: signal }).then(go, function (error) {
-			if (signal.aborted) return; // 다시 조회했거나 화면을 떠났다.
-			if (!wrongGroup(error)) return go(); // 다른 실패는 목록을 읽는 길이 알린다.
+		// 그룹 조건은 서버가 읽는다. 서버가 틀림없이 거부할 것(= 이 없음, 받지 않는 필드 이름, 빈 값)만 여기서 거른다.
+		// 그때는 주소와 목록을 건드리지 않는다. 애매한 것은 보낸다. 서버가 받는 것을 화면이 막으면 안 된다(앞뒤 공백, 괄호, = 의 앞뒤 공백).
+		const at = (params.group || "").indexOf("=");
+		if (params.group && !(format.searchable(params.group.slice(0, Math.max(at, 0)).replace(/[\s(]/g, "")) && params.group.slice(at + 1).replace(/[\s)]/g, ""))) {
+			wrongGroup();
 			$("#alerts-group").trigger("focus");
-		});
+			return;
+		}
+		asked = true;
+		MiniSIEM.go("alerts", params);
 	}
 
-	// 그룹 조건을 서버가 읽지 못했으면 입력란의 오류로 보이고 참을 돌려준다. 0건이 아니라 조회하지 않은 것이다.
+	// 그룹 조건을 읽지 못했으면(error가 없으면 화면이 걸렀다) 입력란의 오류로 보이고 참을 돌려준다. 0건이 아니라 조회하지 않은 것이다.
 	function wrongGroup(error) {
-		if (error.status !== 400 || !(error.details.errors || []).some(function ({ field }) { return field === "group"; })) return false;
+		if (error && error.status !== 400 || error && !(error.details.errors || []).some(function ({ field }) { return field === "group"; })) return false;
 		$("#alerts-group").attr({ "aria-invalid": "true", "aria-describedby": "alerts-group-hint alerts-group-error" });
 		// 서버의 까닭은 영어라 적지 않는다. 거부되는 까닭을 모두 담은 글 하나를 쓴다.
 		$("#alerts-group-error").empty().append($("<p>").addClass("field-error").append($("<b>").text("그룹: 조회하지 않았습니다"),
@@ -450,7 +444,7 @@
 			settle();
 			point();
 			if (error.status === 400) $("#time-range").empty(); // 이 기간으로 조회하지 못했다.
-			// 주소로 바로 온 틀린 그룹 조건이다(폼에서는 먼저 물어 여기까지 오지 않는다). 0건이 아니라 조회하지 않은 것이다.
+			// 화면이 거르지 못했거나 주소로 바로 온 틀린 그룹 조건이다. 0건이 아니라 조회하지 않은 것이다.
 			if (!cursor && wrongGroup(error)) return $status.text("조회하지 않았습니다.");
 			$status.text(cursor ? "앞 " + format.count(count) + "건 표시 · 나머지를 읽지 못했습니다." : "목록을 읽지 못했습니다.");
 			// 조건의 오류는 그대로 다시 보내도 결과가 같다.
@@ -530,7 +524,6 @@
 	function closeDetail() {
 		const id = detailId;
 		detailId = null; // close 이벤트가 주소를 바꾸지 않게 먼저 비운다.
-		refused = null;
 		if (reading) reading.abort();
 		if (rawing) rawing.abort();
 		const active = document.activeElement, near = id && ($drawer[0].contains(active) || $list[0].contains(active));
@@ -624,6 +617,7 @@
 				if ($failed) $failed.detach();
 				// 그룹은 서버가 준 순서(최근에 더해진 순)다. 앞의 것이 새 그룹이다.
 				const groups = alert.groups || [];
+				if (alert.status === "closed") refused = null; // 다른 곳에서 닫았다. "다시 누르세요"라고 할 것이 없다.
 				// 닫지 못해 받은 그룹은 다시 읽은 뒤에도 "새로"다. 그 뒤에 더해진 것은 그 앞에 있다.
 				rolled = alert.group_count ? { alert: alert, groups: groups, added: unseen(alert.id, groups) } : null;
 				// 주소로 바로 열면 startWork가 목록보다 먼저라 찾은 값을 몰랐다. 사용자가 건드리지 않았으면 지금 좁힌다(읽지 못해 다시 시도한 때에도).
@@ -712,7 +706,9 @@
 		$state.find(".error-box").remove();
 		$state.find(".actions button").add("#alert-confirm").prop("disabled", true);
 		$("#alert-notice").text(confirming ? "새 그룹을 확인하는 중…" : CHANGING).trigger("focus");
-		grouping = null; // 바꾸기 전에 보낸 그룹 읽기의 답은 쓰지 않는다. 바꾼 뒤에 다시 읽는다.
+		// 바꾸기 전에 보낸 그룹 읽기의 답은 쓰지 않는다. 바꾼 뒤에 다시 읽는다. 바꾸지 못하면 읽지 못한 채로 남으므로 그렇게 적어 둔다.
+		if (grouping && rolled) rolled.unread = rolled.unread || 1;
+		grouping = null;
 		sending.add("status" + alert.id);
 		const body = alert.group_count ? { status: status, group_count: alert.group_count } : { status: status };
 		api.request("PATCH", "/alerts/" + alert.id + "/status", { body: body }).then(function (changed) {
@@ -750,7 +746,7 @@
 			const $box = failed.attr("role", "alert");
 			$box.append(button("Alert 다시 읽기").on("click", function () { openDetail(alert.id); }));
 			if (signal.aborted) return openDetail(alert.id, "", $box);
-			drawState(alert, "");
+			drawState(rolled && rolled.alert.id === alert.id ? rolled.alert : alert, "");
 			$state.append($box);
 			if (rolled) keepWork(drawGroups); // "새 그룹 확인"을 다시 누를 수 있게 한다.
 			focusUnlessTyping($box.children("button"));
@@ -767,23 +763,41 @@
 			return MiniSIEM.report(format.errorBox({ title: grownTitle(result), message: format.clip(alert.title) + " · Alert를 다시 열어 더해진 그룹을 확인한 뒤 닫으세요." }));
 		}
 		refused = result;
-		// 찾는 중이거나 다른 순서면 더해진 그룹이 아래 목록에서 보이지 않는다. 처음 순서로 되돌린다.
-		natural();
+		// 더해진 그룹은 상자에 모두 있다. 아래 목록의 찾는 값과 순서는 사용자가 둔 그대로다.
 		// 그사이 다시 읽었으면 다시 읽은 값으로 그린다. 상자는 drawState가 그린다.
 		if (!rolled || rolled.alert.id !== alert.id || signal.aborted) return openDetail(alert.id);
 		Object.assign(rolled, { alert: { ...rolled.alert, ...now }, added: rolled.added + added.length, unread: 0, // 보낸 수 뒤의 그룹을 모두 받았다.
 			groups: added.concat(rolled.groups.filter(function (group) { return !keys.has(group.group_key); })) });
 		keepWork(function () {
-			$("#alert-title").text(format.clip(now.title));
 			drawState(rolled.alert, "");
-			$("#alert-sum").text(sumText(rolled.alert));
-			$("#alert-first").text(format.time(now.first_seen));
-			$("#alert-last").text(format.time(now.last_seen));
-			// 기간이 늘었다. 옛 기간으로 찾으면 더해진 그룹의 이벤트가 빠진다. 규칙을 아직 읽는 중이면 그쪽이 그린다.
-			if ("rule" in rolled) $("#alert-related").empty().append(related(rolled.alert, rolled.rule));
-			drawGroups();
+			drawGrown();
 		});
 		focusUnlessTyping($state.children(".alert-grown"));
+	}
+
+	// 그룹이 더해지면 제목, 합, 기간, 관련 검색의 기간도 달라진다. 옛 기간으로 찾으면 더해진 그룹의 이벤트가 빠진다.
+	// 닫기가 거절됐을 때와 그룹만 다시 읽었을 때 함께 쓴다. 상태 자리는 건드리지 않는다.
+	function drawGrown() {
+		const { alert } = rolled, $related = $("#alert-related"), held = $related.has(document.activeElement).length;
+		$("#alert-title").text(format.clip(alert.title));
+		$("#alert-sum").text(sumText(alert));
+		$("#alert-first").text(format.time(alert.first_seen));
+		$("#alert-last").text(format.time(alert.last_seen));
+		// 규칙을 아직 읽는 중이면 그쪽이 그린다.
+		if ("rule" in rolled) $related.empty().append(related(alert, rolled.rule));
+		if (held) $related.find("a, button").first().trigger("focus");
+		drawGroups();
+	}
+
+	// 규칙이 거절보다 늦게 오면 상자의 그룹에 규칙의 검색식이 없다. 다시 그리되 focus와 스크롤 자리를 지킨다.
+	function redrawGrownBox() {
+		const $old = $state.children(".alert-grown"), at = $old.find("*").addBack().index(document.activeElement);
+		if (!$old.length) return;
+		const $box = grownBox(), top = $old.children("ul").scrollTop();
+		$old.replaceWith($box);
+		$box.children("ul").scrollTop(top);
+		if (at >= 0) ($box.find("*").addBack()[at] || $box[0]).focus({ preventScroll: true });
+		if (at >= 0 && document.activeElement === document.body) $box.trigger("focus");
 	}
 
 	function grownTitle({ from, to }) {
@@ -810,19 +824,23 @@
 	// 잠그지도, focus를 옮기지도 않으므로 쓰던 글이 끊기지 않는다. 읽지 못하면 목록은 두고 다시 읽는 버튼을 보인다.
 	function readGroups() {
 		const { id } = rolled.alert, { signal } = reading, mine = grouping = {};
-		api.request("GET", "/alerts/" + encodeURIComponent(id), { signal: signal }).then(function ({ group_count, confirmed_group_count, groups }) {
+		api.request("GET", "/alerts/" + encodeURIComponent(id), { signal: signal }).then(function ({ title, event_count, first_seen, last_seen, group_count, confirmed_group_count, groups }) {
 			if (signal.aborted || mine !== grouping) return;
-			Object.assign(rolled, { alert: { ...rolled.alert, group_count: group_count, confirmed_group_count: confirmed_group_count }, groups: groups || [], unread: 0 });
+			grouping = null;
+			// 상태와 담당자는 받지 않는다. 그것은 상태를 바꾼 답과 다시 읽기가 정한다.
+			Object.assign(rolled, { groups: groups || [], unread: 0, alert: { ...rolled.alert, title: title, event_count: event_count, first_seen: first_seen, last_seen: last_seen,
+				group_count: group_count, confirmed_group_count: confirmed_group_count } });
 			rolled.added = unseen(id, rolled.groups);
 			keepWork(function () {
 				rowGroups(rolled.alert);
 				$("#alert-groups-note").text(groupsNote(rolled.alert));
 				Object.assign(glance, { groups: group_count, fresh: shownFresh() });
 				drawGlance();
-				drawGroups();
+				drawGrown();
 			});
 		}, function () {
 			if (signal.aborted || mine !== grouping) return;
+			grouping = null;
 			rolled.unread = (rolled.unread || 0) + 1; // 둘째부터는 다시 읽지 못한 것이다.
 			keepWork(drawGroups);
 		});
@@ -1255,6 +1273,7 @@
 				if (rolled && rolled.alert.id === alert.id) {
 					rolled.rule = rule;
 					drawGroups();
+					redrawGrownBox();
 				}
 			});
 		};
