@@ -37,6 +37,8 @@ type alertSummary struct {
 	Open     int64                     `json:"open"`
 	Severity []metastore.SeverityCount `json:"severity"` // open인 Alert만 센다.
 	Recent   []alertResponse           `json:"recent"`   // 모든 상태에서 만든 시각의 최신순
+
+	InvestigatingNewGroups int64 `json:"investigating_new_groups"` // 확인한 뒤에 그룹이 더해진 investigating Alert의 수
 }
 
 // dashboard는 구간의 이벤트 요약과 현재 Alert를 함께 돌려준다.
@@ -109,6 +111,9 @@ func (h *alerter) summarizeAlerts(ctx context.Context) (alertSummary, error) {
 	for _, c := range counts {
 		res.Open += c.Count
 		res.Severity = append(res.Severity, c)
+	}
+	if res.InvestigatingNewGroups, err = h.store.CountNewGroupAlerts(ctx); err != nil {
+		return res, err
 	}
 	alerts, err := h.store.ListAlerts(ctx, metastore.AlertFilter{Limit: recentAlerts})
 	for _, a := range alerts {

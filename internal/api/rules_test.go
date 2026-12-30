@@ -152,6 +152,16 @@ func (s stubRules) LoginFailed(ctx context.Context, _ string) error {
 }
 func (s stubRules) CheckIngestToken(ctx context.Context, _ []byte) error { return s.call(ctx, "token") }
 
+func (s stubRules) SetGroupedAlertStatus(ctx context.Context, _ metastore.Actor, _, _ string, _ int32) (metastore.Alert, error) {
+	return s.alert(ctx, "set status")
+}
+func (s stubRules) ListAlertGroups(ctx context.Context, _ string, _ int32) ([]metastore.AlertGroup, error) {
+	return nil, s.call(ctx, "list groups")
+}
+func (s stubRules) CountNewGroupAlerts(ctx context.Context) (int64, error) {
+	return 0, s.call(ctx, "count new groups")
+}
+
 func (s stubRules) CountOpenAlerts(ctx context.Context) ([]metastore.SeverityCount, error) {
 	return nil, s.call(ctx, "count alerts")
 }

@@ -25,6 +25,7 @@ type RuleSpec struct {
 	Severity        int16
 	CooldownSeconds int32
 	ScheduleSeconds int32
+	SingleAlert     bool // 억제 시간 안에 걸린 그룹을 Alert 하나에 모은다. GroupBy가 있어야 한다.
 }
 
 // Rule은 저장된 규칙이다.
@@ -50,7 +51,7 @@ const lastRunColumn = `, (SELECT to_jsonb(run) FROM (SELECT started_at, finished
 	WHERE rule_id >= rules.id AND rule_id <= rules.id ORDER BY rule_id DESC, id DESC LIMIT 1) run) AS last_run`
 
 const ruleColumns = `id, name, description, enabled, query, window_seconds, threshold, group_by, distinct_field, severity,
-	cooldown_seconds, schedule_seconds, created_at, updated_at`
+	cooldown_seconds, schedule_seconds, single_alert, created_at, updated_at`
 
 // Validate는 저장할 수 있는 값인지 확인한다. 오류는 event.ValidationError다.
 func (r RuleSpec) Validate() error {
@@ -71,6 +72,7 @@ func (r RuleSpec) Validate() error {
 	} {
 		v.check(f.value > 0, f.name, "must be positive")
 	}
+	v.check(!r.SingleAlert || r.GroupBy != "", "single_alert", "needs group_by")
 	return v.err()
 }
 
@@ -79,8 +81,17 @@ func (r RuleSpec) args() pgx.NamedArgs {
 	return pgx.NamedArgs{
 		"name": r.Name, "description": r.Description, "enabled": r.Enabled, "query": r.Query,
 		"window_seconds": r.WindowSeconds, "threshold": r.Threshold, "group_by": r.GroupBy, "distinct_field": r.DistinctField, "severity": r.Severity,
-		"cooldown_seconds": r.CooldownSeconds, "schedule_seconds": r.ScheduleSeconds,
+		"cooldown_seconds": r.CooldownSeconds, "schedule_seconds": r.ScheduleSeconds, "single_alert": r.SingleAlert,
 	}
+}
+
+// detail은 감사 로그에 적는 규칙의 모든 필드다. single_alert는 켰을 때만 적는다.
+func (r RuleSpec) detail() map[string]any {
+	detail := r.args()
+	if !r.SingleAlert {
+		delete(detail, "single_alert")
+	}
+	return detail
 }
 
 // changes는 after에서 달라진 열마다 앞뒤의 값이다.
@@ -103,14 +114,14 @@ func (s *Store) CreateRule(ctx context.Context, by Actor, spec RuleSpec) (Rule, 
 	err := s.change(ctx, "create rule", func(tx pgx.Tx) (err error) {
 		rule, err = readRule(ctx, tx, `
 		INSERT INTO rules (name, description, enabled, query, window_seconds, threshold, group_by, distinct_field, severity,
-			cooldown_seconds, schedule_seconds, next_run_at, created_at, updated_at)
+			cooldown_seconds, schedule_seconds, single_alert, next_run_at, created_at, updated_at)
 		VALUES (@name, @description, @enabled, @query, @window_seconds, @threshold, @group_by, @distinct_field, @severity,
-			@cooldown_seconds, @schedule_seconds, `+s.clock+`, `+s.clock+`, `+s.clock+`)
+			@cooldown_seconds, @schedule_seconds, @single_alert, `+s.clock+`, `+s.clock+`, `+s.clock+`)
 		RETURNING `+ruleColumns+lastRunColumn, spec.args())
 		if err != nil {
 			return err
 		}
-		return s.audit(ctx, tx, by, actionRuleCreate, rule.ID, rule.args())
+		return s.audit(ctx, tx, by, actionRuleCreate, rule.ID, rule.detail())
 	})
 	if err != nil {
 		return Rule{}, err
@@ -174,7 +185,7 @@ func (s *Store) UpdateRule(ctx context.Context, by Actor, id string, spec RuleSp
 		rule, err = readRule(ctx, tx, `
 		UPDATE rules SET name = @name, description = @description, enabled = @enabled, query = @query,
 			window_seconds = @window_seconds, threshold = @threshold, group_by = @group_by, distinct_field = @distinct_field, severity = @severity,
-			cooldown_seconds = @cooldown_seconds, schedule_seconds = @schedule_seconds,
+			cooldown_seconds = @cooldown_seconds, schedule_seconds = @schedule_seconds, single_alert = @single_alert,
 			next_run_at = `+s.clock+`, updated_at = CASE WHEN @touch THEN `+s.clock+` ELSE updated_at END, lease_token = NULL, lease_expires_at = NULL
 		WHERE id = @id RETURNING `+ruleColumns+lastRunColumn, args)
 		if err != nil {
@@ -199,7 +210,7 @@ func (s *Store) DeleteRule(ctx context.Context, by Actor, id string) error {
 		if err != nil {
 			return err
 		}
-		return s.audit(ctx, tx, by, actionRuleDelete, rule.ID, rule.args())
+		return s.audit(ctx, tx, by, actionRuleDelete, rule.ID, rule.detail())
 	})
 }
 
@@ -335,7 +346,11 @@ func (s *Store) CompleteRule(ctx context.Context, claim Claim, result Result) er
 		if err != nil {
 			return err
 		}
-		if err := s.recordDetections(ctx, tx, rule, result.Detections); err != nil {
+		record := s.recordDetections
+		if rule.SingleAlert && rule.GroupBy != "" { // 이전 버전으로 되돌린 동안 group_by를 비웠을 수 있다.
+			record = s.recordGroups
+		}
+		if err := record(ctx, tx, rule, result.Detections); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, "INSERT INTO rule_runs (rule_id, started_at, finished_at, error_code) VALUES ($1, $2, "+s.clock+", $3)",

@@ -546,12 +546,12 @@ func testOpenAPIResponses(t *testing.T, doc openAPI, ops map[string]apiOperation
 		"events":    {eventstore.ErrTimeout, eventstore.ErrMemoryLimit, eventstore.ErrResultTooLarge, other},
 		"groups":    {eventstore.ErrTimeout, eventstore.ErrMemoryLimit, eventstore.ErrResultTooLarge, other},
 		"dashboard": {eventstore.ErrTimeout, eventstore.ErrMemoryLimit, other},
-		"list":      {other}, "create": {other}, "list alerts": {other}, "count alerts": {other},
+		"list":      {other}, "create": {other}, "list alerts": {other}, "count alerts": {other}, "count new groups": {other},
 		"get": {metastore.ErrNotFound, other}, "update": {metastore.ErrNotFound, other}, "delete": {metastore.ErrNotFound, other},
 		"claim":         {metastore.ErrNotFound, metastore.ErrRuleBusy, other},
 		"complete":      {metastore.ErrLeaseLost, other},
 		"get alert":     {metastore.ErrNotFound, other},
-		"set status":    {metastore.ErrNotFound, metastore.ErrTransition, other},
+		"set status":    {metastore.ErrNotFound, metastore.ErrTransition, metastore.ErrNotGrouped, &metastore.GroupsChangedError{Alert: metastore.Alert{Status: metastore.StatusOpen}, Groups: []metastore.AlertGroup{{}}}, other},
 		"set assignee":  {event.ValidationError{}, metastore.ErrNotFound, other},
 		"add note":      {metastore.ErrNotFound, metastore.ErrNoteLimit, other},
 		"list notes":    {other},
@@ -565,7 +565,7 @@ func testOpenAPIResponses(t *testing.T, doc openAPI, ops map[string]apiOperation
 		func() io.Reader { return iotest.ErrReader(io.ErrUnexpectedEOF) },
 		func() io.Reader { return iotest.ErrReader(os.ErrDeadlineExceeded) },
 	}
-	for _, body := range []string{"", "[", "{}", huge, strings.Repeat("{}\n", event.MaxBulkEvents+1), `{"x":1}`, `{"name":1}`, `{"status":"x"}`, `{"body":""}`,
+	for _, body := range []string{"", "[", "{}", huge, strings.Repeat("{}\n", event.MaxBulkEvents+1), `{"x":1}`, `{"name":1}`, `{"status":"x"}`, `{"status":"closed","group_count":0}`, `{"body":""}`,
 		searchBody(fields{"page_size": 0}), searchBody(fields{"cursor": "x"}), searchBody(fields{"query": "("}), searchBody(fields{"to": testFrom}),
 		savedBody(fields{"name": ""}), savedBody(fields{"query": "("}), savedBody(fields{"range": "custom"}),
 		savedBody(fields{"range": "custom", "from": testTo, "to": testFrom})} {

@@ -25,6 +25,8 @@ var (
 	ErrRuleBusy = errors.New("rule is busy")
 	// ErrTransition은 Alert의 현재 상태에서 요청한 상태로 바꿀 수 없다는 뜻이다.
 	ErrTransition = errors.New("alert status transition not allowed")
+	// ErrNotGrouped는 보통 Alert에 본 그룹의 수를 보냈다는 뜻이다.
+	ErrNotGrouped = errors.New("alert has no groups")
 	// ErrNameTaken은 같은 이름의 저장된 검색이 있다는 뜻이다.
 	ErrNameTaken = errors.New("saved search name is taken")
 	// ErrSearchLimit는 저장된 검색이 이미 MaxSavedSearches개라는 뜻이다.
@@ -59,7 +61,7 @@ func safeError(ctx context.Context, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
-	for _, known := range []error{ErrNotFound, ErrLeaseLost, ErrTransition, ErrNameTaken, ErrSearchLimit, ErrNoteLimit, ErrExists, errLease, errAuditFull} {
+	for _, known := range []error{ErrNotFound, ErrLeaseLost, ErrTransition, ErrNotGrouped, ErrNameTaken, ErrSearchLimit, ErrNoteLimit, ErrExists, errLease, errAuditFull} {
 		if errors.Is(err, known) {
 			return known
 		}
