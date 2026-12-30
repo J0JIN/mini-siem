@@ -580,24 +580,128 @@ th {
 }
 
 .histogram-readout,
-.histogram-axis {
+.histogram-ticks,
+.histogram-level {
 	margin: 0;
 	color: var(--muted);
 	font-size: 0.75rem;
 	font-variant-numeric: tabular-nums;
 }
 
-.histogram-axis {
-	display: flex;
-	justify-content: space-between;
-	gap: 1rem;
+/* 왼쪽의 값은 막대 자리 밖에 둔다. 위의 여백은 최고점의 세모 자리다. */
+.histogram-plot {
+	position: relative;
+	margin: 12px 0 0 3.4rem;
 }
 
 .histogram-bars {
 	display: flex;
 	height: 4.5rem;
-	margin: 0.25rem 0;
 	border-bottom: 1px solid var(--control);
+}
+
+/* 맨 위(최대)와 가운데의 점선과 값. 눈금, 세모와 함께 막대를 누르는 것을 가로채지 않는다. */
+.histogram-level,
+.histogram-peak,
+.histogram-ticks {
+	pointer-events: none;
+}
+
+.histogram-level {
+	position: absolute;
+	inset: 0 0 auto;
+	border-top: 1px dashed var(--border);
+	font-size: 0.6875rem;
+}
+
+.histogram-level.half {
+	top: 50%;
+}
+
+.histogram-level span {
+	position: absolute;
+	right: 100%;
+	top: 0;
+	padding-right: 6px;
+	white-space: nowrap;
+	transform: translateY(-50%);
+}
+
+/* 세모는 글자다. 테두리로 그리면 forced-colors에서 투명한 변이 보여 네모가 된다. */
+.histogram-peak {
+	position: absolute;
+	top: -11px;
+	font-size: 9px;
+	font-style: normal;
+	line-height: 1;
+	transform: translateX(-50%);
+}
+
+/* 눈금은 막대의 경계가 아니라 시각의 자리에 놓인다. */
+.histogram-ticks {
+	position: relative;
+	height: 2.2em;
+	margin-left: 3.4rem;
+	font-size: 0.6875rem;
+}
+
+.histogram-ticks span {
+	position: absolute;
+	top: 0;
+	padding-top: 6px;
+	white-space: nowrap;
+	transform: translateX(-50%);
+}
+
+.histogram-ticks span::before {
+	content: "";
+	position: absolute;
+	left: 50%;
+	top: 0;
+	height: 5px;
+	border-left: 1px solid var(--control);
+}
+
+.histogram-ticks .day {
+	color: var(--text);
+	font-weight: 600;
+}
+
+.histogram-ticks .skip {
+	visibility: hidden;
+}
+
+.histogram-legend {
+	display: flex;
+	align-items: center;
+	gap: 0.4rem;
+	margin: 0 0 0 3.4rem;
+	color: var(--muted);
+	font-size: 0.6875rem;
+}
+
+.histogram-legend i {
+	width: 12px;
+	height: 10px;
+	outline: 1px solid var(--bar);
+	outline-offset: -1px;
+	background: repeating-linear-gradient(135deg, var(--bar) 0 3px, transparent 3px 6px);
+}
+
+/* 좁은 폭에서는 글이 두 줄이 되기도 한다. 두 줄의 자리를 늘 잡아 막대를 고를 때 막대가 움직이지 않게 한다. */
+@media (max-width: 720px) {
+	.histogram-readout {
+		min-height: 2lh;
+	}
+}
+
+/* 머리글이 붙는 폭에서는 위의 글을 한 줄로 묶는다. 막대에 focus가 올 때 글의 줄 수가 바뀌면 막대가 움직여 머리글 밑으로 들어간다. */
+@media (min-width: 721px) {
+	.histogram-readout {
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
 }
 
 .histogram-bars > div {
@@ -618,6 +722,24 @@ th {
 	cursor: pointer;
 }
 
+/* 조회 범위에 일부만 든 양 끝의 구간. 색이 아니라 빗금으로 가른다. 0건이면 칸의 아래에 두 줄 선을 둔다. */
+.histogram-bars > .part {
+	position: relative;
+}
+
+.histogram-bars > .part > div {
+	outline: 1px solid var(--bar);
+	outline-offset: -1px;
+	background: repeating-linear-gradient(135deg, var(--bar) 0 3px, transparent 3px 6px);
+}
+
+.histogram-bars > .part::after {
+	content: "";
+	position: absolute;
+	inset: auto 1px 0 0;
+	border-bottom: 3px double var(--control);
+}
+
 /* 고른 칸은 바탕만이 아니라 막대의 색이 바뀐다. */
 .histogram-bars > .selected {
 	background: var(--hover);
@@ -625,6 +747,11 @@ th {
 
 .histogram-bars > .selected > div {
 	background: var(--text);
+}
+
+.histogram-bars > .part.selected > div {
+	outline-color: var(--text);
+	background: repeating-linear-gradient(135deg, var(--text) 0 3px, transparent 3px 6px);
 }
 
 /* 0건인 칸은 막대가 없다. 칸의 아래에 선을 그어 고른 자리를 알린다. 칸의 크기는 그대로다. */
@@ -676,6 +803,14 @@ th {
 #app-root > section[aria-labelledby] > h2 {
 	padding: 7px 12px;
 	border-bottom: 1px solid var(--border);
+}
+
+/* 구역의 값이 무엇을 기준으로 한 것인지 */
+#app-root > section[aria-labelledby] > h2 small {
+	margin-left: 0.5rem;
+	color: var(--muted);
+	font-size: 0.75rem;
+	font-weight: 400;
 }
 
 #app-root > section[aria-labelledby] > .problem:not(:empty) {
@@ -803,10 +938,8 @@ th {
 	background: none;
 }
 
-/* 위의 선은 최대값의 자리다. */
 #overview-events .histogram-bars {
 	height: 96px;
-	border-top: 1px solid var(--border);
 }
 
 #overview-events .histogram-bars > div > div {
@@ -833,6 +966,13 @@ th {
 	align-items: baseline;
 	gap: 0 0.5rem;
 	padding: 3px 12px;
+}
+
+/* 값이 없는 이벤트의 줄은 막대의 기준에 들지 않는다. 맨 아래에 두고 선으로 나눈다. */
+.overview-top li + .absent {
+	margin-top: 4px;
+	padding-top: 6px;
+	border-top: 1px solid var(--border);
 }
 
 /* 비율 막대의 빈 자리다. 막대와 같은 칸에 먼저 그려 막대가 위에 놓인다. 값이 없는 줄에는 막대도 빈 자리도 없다. */
@@ -2662,6 +2802,22 @@ button.danger {
 
 	.histogram-bars > .selected > div {
 		background: Highlight;
+	}
+
+	.histogram-legend i {
+		forced-color-adjust: none;
+		outline-color: CanvasText;
+		background: repeating-linear-gradient(135deg, CanvasText 0 3px, Canvas 3px 6px);
+	}
+
+	.histogram-bars > .part > div {
+		outline-color: CanvasText;
+		background: repeating-linear-gradient(135deg, CanvasText 0 3px, Canvas 3px 6px);
+	}
+
+	.histogram-bars > .part.selected > div {
+		outline-color: Highlight;
+		background: repeating-linear-gradient(135deg, Highlight 0 3px, Canvas 3px 6px);
 	}
 
 	/* 색이 정해져 있어 바탕만으로는 눌리는 버튼과 구분되지 않는다. */

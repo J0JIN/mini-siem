@@ -245,6 +245,17 @@
 		// 고정된 머리글은 문구에 따라 높이가 바뀐다. 그 아래에 붙는 것과 scroll-padding-top이 이 값을 쓴다.
 		const header = $(".app-header")[0];
 		new ResizeObserver(function () { document.documentElement.style.setProperty("--header", header.offsetHeight + "px"); }).observe(header);
+		// 글을 쓰는 칸은 focus가 와도 브라우저가 쓰는 자리만 보이게 하고 칸의 윗변은 맞추지 않는다. 고정된 머리글 뒤에 걸쳐 있으면 꺼낸다.
+		// 다른 창에 다녀와 focus가 다시 온 것(relatedTarget 없음)은 옮기지 않는다. 읽던 자리를 잃는다. 상세(dialog)는 그 안에서 스크롤한다.
+		// 키보드로 온 focus만이다. 누르는 도중에 문서를 옮기면 떼는 자리가 다른 줄이 되어 글이 엉뚱한 줄에 들어가고 끌어 고르기가 끊긴다.
+		// 글을 쓰는 칸은 마우스로 눌러도 :focus-visible이라, 마지막 입력이 누르기였는지를 따로 적어 둔다.
+		let pointed = false;
+		document.addEventListener("pointerdown", function () { pointed = true; }, true);
+		document.addEventListener("keydown", function () { pointed = false; }, true);
+		$(document).on("focusin", "#app-root textarea, #app-root input", function (event) {
+			const hidden = header.getBoundingClientRect().bottom + 8 - this.getBoundingClientRect().top;
+			if (!pointed && event.relatedTarget && hidden > 0 && getComputedStyle(header).position === "sticky" && !this.closest("dialog")) scrollBy({ top: -hidden, behavior: "instant" });
+		});
 		checkHealth();
 		$(document).on("visibilitychange", pollHealth);
 		setInterval(pollHealth, REFRESH_MS); // 요약의 주기는 화면을 옮길 때마다 다시 재므로 따로 둔다.

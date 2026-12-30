@@ -227,6 +227,55 @@ test("OR가 있는 검색에서 값과 묶음을 눌러도 조건이 식 전체�
 	await expect(page.locator("#search-error mark")).toHaveText("O");
 });
 
+test("검색식 입력란이 고정된 머리글 뒤에 걸쳐 있으면 focus가 올 때 꺼낸다", async ({ page }) => {
+	// 글을 쓰는 칸은 focus가 와도 브라우저가 윗변을 맞추지 않는다. 검색식이 여러 줄이면 같은 줄의 버튼보다 위로 길어 머리글에 걸린다.
+	// 한 줄이면 브라우저가 스스로 맞춘다. 같은 조건을 되풀이해 여러 줄로 만들고(결과는 같다), 문서를 내려 입력란을 머리글에 20px 걸쳐 둔다.
+	await page.setViewportSize({ width: 800, height: 600 });
+	await openSearch(page, Array(8).fill(`source=${source}`).join(" "));
+	expect(await page.locator("#search-q").evaluate((el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight)), "검색식이 여러 줄이어야 이 검사에 뜻이 있다").toBeGreaterThan(2);
+	const place = () => page.evaluate(() => [document.querySelector("#search-q").getBoundingClientRect().top, document.querySelector(".app-header").getBoundingClientRect().bottom]);
+	const [top, bottom] = await place();
+	await page.evaluate((y) => scrollTo(0, y), top - bottom + 20);
+	expect((await place())[0], "입력란이 머리글에 걸려 있어야 이 검사에 뜻이 있다").toBeLessThan(bottom);
+	// 마우스로 누르는 것은 옮기지 않는다. 누르는 도중에 문서가 움직이면 떼는 자리가 다른 줄이 되어 끌어 고르기와 두 번 누르기가 어긋난다.
+	// 걸치지 않았을 때와 같은 자리를 눌러 같은 글이 골라지는지 견준다.
+	const q = page.locator("#search-q");
+	const picked = () => q.evaluate((el) => [el.selectionStart, el.selectionEnd]);
+	const at = async (dx, line) => { const box = await q.boundingBox(); return [box.x + dx, box.y + box.height - 8 - line * 20]; }; // 아래에서 line번째 줄
+	// 검색식이 길면 입력란 안에도 스크롤이 생기고 누르면 그것이 움직인다. 누를 때마다 안쪽을 맨 위에 두어 늘 같은 글을 누른다.
+	const outside = async () => {
+		await page.locator("#search-range").focus(); // 입력란 밖에서 시작한다.
+		await q.evaluate((el) => { el.scrollTop = 0; });
+	};
+	const gestures = async () => {
+		const out = [];
+		await outside();
+		await page.mouse.dblclick(...await at(60, 1));
+		out.push(await picked());
+		await outside();
+		const [x, y] = await at(40, 0);
+		await page.mouse.move(x, y);
+		await page.mouse.down();
+		await page.mouse.move(x + 200, y, { steps: 5 });
+		await page.mouse.up();
+		out.push(await picked());
+		return out;
+	};
+	await page.evaluate(() => scrollTo(0, 0));
+	const free = await gestures();
+	expect(free[0][1] - free[0][0], "두 번 누르면 낱말이 골라진다").toBeGreaterThan(0);
+	expect(free[1][1] - free[1][0], "끌면 글이 골라진다").toBeGreaterThan(5);
+	await page.evaluate((y) => scrollTo(0, y), top - bottom + 20);
+	const y = await page.evaluate(() => scrollY);
+	expect(await gestures(), "걸쳐 있어도 같은 글이 골라진다").toEqual(free);
+	expect(await page.evaluate(() => scrollY), "누르는 것으로는 문서가 움직이지 않는다").toBe(y);
+
+	await page.locator("#search-range").focus();
+	await page.keyboard.press("Shift+Tab");
+	await expect(q).toBeFocused();
+	expect((await place())[0]).toBeGreaterThanOrEqual(bottom);
+});
+
 test("상태 문구가 길어 머리글이 여러 줄이 돼도 고정된 머리글이 focus를 가리지 않는다", async ({ page }) => {
 	await page.setViewportSize({ width: 800, height: 600 });
 	await openSearch(page, `source=${source}`);
@@ -248,9 +297,12 @@ test("상태 문구가 길어 머리글이 여러 줄이 돼도 고정된 머리
 	let moved = 0;
 	for (; moved < 400; moved++) {
 		await page.keyboard.press("Shift+Tab");
-		const top = await page.evaluate(() => document.activeElement.closest("#app-root") && document.activeElement.getBoundingClientRect().top);
+		const [top, what] = await page.evaluate(() => {
+			const el = document.activeElement;
+			return [el.closest("#app-root") && el.getBoundingClientRect().top, `${el.tagName}#${el.id}.${el.className} "${el.textContent.slice(0, 20)}" scrollY=${scrollY}`];
+		});
 		if (top === null) break;
-		expect(top, "고정된 머리글이 focus를 가리지 않는다").toBeGreaterThanOrEqual(await header());
+		expect(top, "고정된 머리글이 focus를 가리지 않는다: " + what).toBeGreaterThanOrEqual(await header());
 	}
 	expect(moved).toBeGreaterThan(100);
 });
@@ -276,6 +328,8 @@ test("message는 한 줄이라 줄 높이가 같고 문서는 가로로 밀리�
 		expect(new Set(heights).size, `줄 높이 ${[...new Set(heights)]}`).toBe(1);
 		expect(heights[0]).toBeLessThan(32);
 		expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+		// 좁은 폭에서는 막대 위의 글에 두 줄의 자리를 늘 잡는다. 고를 때 글이 한 줄 ↔ 두 줄이 되어도 막대가 움직이지 않는다.
+		if (viewport.width <= 720) expect(await page.locator(".histogram-readout").evaluate((el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight))).toBeGreaterThanOrEqual(2);
 	}
 });
 
@@ -303,7 +357,7 @@ test("키보드만으로 검색, 상세, 히스토그램, 페이지 이동을 �
 
 	await tabTo(page.getByRole("slider"));
 	await page.keyboard.press("End");
-	await expect(page.locator(".histogram-readout")).toHaveText(/ ~ .+ · 0건$/);
+	await expect(page.locator(".histogram-readout")).toHaveText(/ ~ .+ · 0건( · 부분 구간(\(.+\))?)?$/); // 끝 막대는 기간의 끝에서 잘린 것일 수 있다.
 
 	const first = rows(page).first().locator(".time");
 	await tabTo(first);
@@ -335,7 +389,7 @@ async function pickBar(page, bucket) {
 	await page.getByRole("slider").focus();
 	await page.keyboard.press("Home");
 	for (let i = 0; i < bucket.index; i++) await page.keyboard.press("ArrowRight");
-	await expect(page.locator(".histogram-readout")).toHaveText(new RegExp(` · ${bucket.count}건$`));
+	await expect(page.locator(".histogram-readout")).toHaveText(new RegExp(` · ${bucket.count}건( · 부분 구간(\\(.+\\))?)?$`));
 	await page.keyboard.press("Enter");
 	// 경계의 이벤트가 빠지거나 두 번 세이면 건수가 막대와 달라진다.
 	await expect(status(page)).toHaveText(new RegExp(`^이벤트 ${bucket.count}건`));

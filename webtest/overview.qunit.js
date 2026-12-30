@@ -101,7 +101,9 @@ QUnit.module("overview.js", function (hooks) {
 			["alert-status status-open", "alert-status status-closed"]);
 		assert.deepEqual(texts(field("severity").find("a")), ["5 치명", "2 낮음"], "심각도가 높은 순서다");
 		assert.deepEqual(texts(field("source_type").find("li")), ["auth1,234"]);
-		assert.deepEqual(texts(field("username").find("a")), ["(값 없음)", HTML]);
+		assert.deepEqual(texts(field("username").find("a")), [HTML, "(값 없음)"], "값이 없는 줄은 건수가 많아도 맨 아래다");
+		assert.deepEqual(field("username").find("li").map(function () { return this.className; }).get(), ["", "absent"]);
+		assert.deepEqual(texts($("#app-root h2")), ["Alert 고른 구간과 관계없이 지금의 값", "이벤트 고른 구간의 값"]);
 		assert.equal($(".histogram-bars > div").length, 3);
 		assert.equal($("#app-root img").length, 0);
 		assert.equal(text("#overview-status"), time(Date.parse(DATE)) + " 기준 · 30초마다 갱신");
@@ -124,8 +126,8 @@ QUnit.module("overview.js", function (hooks) {
 	QUnit.test("누르면 응답의 구간과 같은 조건의 검색으로 간다", async function (assert) {
 		await open();
 		assert.deepEqual(target(field("severity").find("a")[0]), ["#/search", { q: "severity=5", from: FROM, to: TO }]);
-		assert.deepEqual(target(field("src_ip").find("a")[0]), ["#/search", { q: 'src_ip=""', from: FROM, to: TO }]);
-		assert.deepEqual(target(field("username").find("a")[1]), ["#/search", { q: 'username="' + HTML + '"', from: FROM, to: TO }]);
+		assert.deepEqual(target(field("src_ip").find("a")[1]), ["#/search", { q: 'src_ip=""', from: FROM, to: TO }]);
+		assert.deepEqual(target(field("username").find("a")[0]), ["#/search", { q: 'username="' + HTML + '"', from: FROM, to: TO }]);
 		const [recent, total] = body("events").find(".figures a").get();
 		assert.deepEqual(target(recent), ["#/search", { q: "", from: "2026-12-24T02:44:30.123Z", to: "2026-12-24T02:59:30.123Z" }], "서버가 센 구간 그대로");
 		assert.deepEqual(target(total), ["#/search", { q: "", from: FROM, to: TO }]);
@@ -156,7 +158,7 @@ QUnit.module("overview.js", function (hooks) {
 		};
 		tap();
 		assert.equal(location.hash, "#/overview");
-		assert.true(text(".histogram-readout").endsWith(" · 1,000건"));
+		assert.equal(text(".histogram-readout"), time(FROM, "2026-12-23T12:00:00Z") + " · 1,000건 · 부분 구간(12시간 중 9시간)", "센 구간은 요약의 시작부터다");
 		const changed = hashChanged();
 		tap();
 		await changed;
@@ -318,7 +320,7 @@ QUnit.module("overview.js", function (hooks) {
 
 	QUnit.test("갱신해도 focus가 있는 줄은 같은 요소로 남고 값만 바뀐다", async function (assert) {
 		await open();
-		const link = field("src_ip").find("a").last().trigger("focus")[0];
+		const link = field("src_ip").find("a").first().trigger("focus")[0];
 		await reply(await next(), { from: "2026-12-23T03:01:00Z",
 			events: events({ src_ip: [{ value: "10.0.0.8", count: 5000 }, { value: "10.0.0.9", count: 7 }, { value: null, count: 1 }] }) });
 		assert.equal(document.activeElement, link);
@@ -335,7 +337,7 @@ QUnit.module("overview.js", function (hooks) {
 		assert.true(text(".histogram-readout").includes("최대 0건"));
 		link.blur();
 		await reply(await next());
-		assert.deepEqual(texts(field("src_ip").find("li")), ["(값 없음)1,000", "10.0.0.8234"]);
+		assert.deepEqual(texts(field("src_ip").find("li")), ["10.0.0.8234", "(값 없음)1,000"]);
 
 		const figure = body("alerts").find(".figures a").first().trigger("focus")[0];
 		await reply(await next(), { alerts: alerts({ open: 4 }) });
@@ -357,7 +359,7 @@ QUnit.module("overview.js", function (hooks) {
 
 	QUnit.test("갱신해도 목록에서 선택한 글자가 풀리지 않는다", async function (assert) {
 		await open();
-		const row = field("src_ip").find("li").last()[0];
+		const row = field("src_ip").find("li").first()[0];
 		const changed = { from: "2026-12-23T03:01:00Z", events: events({ src_ip: [{ value: "10.0.0.9", count: 7 }], username: [{ value: "kim", count: 9 }] }) };
 		selectText(row.querySelector("a"));
 		await reply(await next());
@@ -366,7 +368,7 @@ QUnit.module("overview.js", function (hooks) {
 		// 값이 달라졌으면 선택한 글자가 있는 목록만 그대로 둔다.
 		await reply(await next(), changed);
 		assert.equal(getSelection().toString(), "10.0.0.8");
-		assert.equal(field("src_ip").find("li").last()[0], row);
+		assert.equal(field("src_ip").find("li").first()[0], row);
 		assert.deepEqual(texts(field("username").find("li")), ["kim9"]);
 		getSelection().collapse(row); // 눌러서 커서만 있는 것은 선택이 아니다.
 		await reply(await next(), changed);
@@ -376,7 +378,7 @@ QUnit.module("overview.js", function (hooks) {
 		selectText(field("src_ip").find("a")[0]);
 		await visit("#/overview?range=1h");
 		await reply(takeSummary());
-		assert.deepEqual(texts(field("src_ip").find("li")), ["(값 없음)1,000", "10.0.0.8234"]);
+		assert.deepEqual(texts(field("src_ip").find("li")), ["10.0.0.8234", "(값 없음)1,000"]);
 	});
 
 	QUnit.test("값이 같으면 줄을 바꾸지 않는다", async function (assert) {
@@ -455,14 +457,14 @@ QUnit.module("overview.js", function (hooks) {
 		await open();
 		const $bars = $(".histogram-bars").trigger("focus").trigger($.Event("keydown", { key: "End" }));
 		const said = $bars.attr("aria-valuetext");
-		await reply(await next(), { events: events({ histogram: { interval_seconds: 43200, buckets: [
+		await reply(await next(), { from: "2026-12-23T15:00:00Z", to: "2026-12-24T15:00:00Z", events: events({ histogram: { interval_seconds: 43200, buckets: [
 			{ start: "2026-12-23T12:00:00Z", count: 0 }, { start: "2026-12-24T00:00:00Z", count: 240 }, { start: "2026-12-24T12:00:00Z", count: 3 }] } }) });
 		assert.equal(document.activeElement, $bars[0]);
 		assert.equal(text(".histogram-readout"), time("2026-12-24T00:00:00Z", "2026-12-24T12:00:00Z") + " · 240건");
 		assert.equal($bars.children(".selected").index(), 1);
 		assert.equal($bars.attr("aria-valuetext"), said);
 		$bars.trigger($.Event("keydown", { key: "ArrowRight" }));
-		assert.true($bars.attr("aria-valuetext").endsWith(" · 3건"));
+		assert.equal($bars.attr("aria-valuetext"), time("2026-12-24T12:00:00Z", "2026-12-24T15:00:00Z") + " · 3건 · 부분 구간(12시간 중 3시간)", "낭독기에도 실제로 센 구간을 알린다");
 
 		$bars.trigger("blur");
 		let changes = 0;
