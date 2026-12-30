@@ -228,8 +228,10 @@ test("OR가 있는 검색에서 값과 묶음을 눌러도 조건이 식 전체�
 
 test("검색식 입력란이 고정된 머리글 뒤에 걸쳐 있으면 focus가 올 때 꺼낸다", async ({ page }) => {
 	// 글을 쓰는 칸은 focus가 와도 브라우저가 윗변을 맞추지 않는다. 검색식이 여러 줄이면 같은 줄의 버튼보다 위로 길어 머리글에 걸린다.
+	// 한 줄이면 브라우저가 스스로 맞춘다. 같은 조건을 되풀이해 여러 줄로 만들고(결과는 같다), 문서를 내려 입력란을 머리글에 20px 걸쳐 둔다.
 	await page.setViewportSize({ width: 800, height: 600 });
-	await openSearch(page, `source=${source} action=failure OR action=success OR action=blocked OR action=allowed OR action=denied OR action=unknown`);
+	await openSearch(page, Array(8).fill(`source=${source}`).join(" "));
+	expect(await page.locator("#search-q").evaluate((el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight)), "검색식이 여러 줄이어야 이 검사에 뜻이 있다").toBeGreaterThan(2);
 	const place = () => page.evaluate(() => [document.querySelector("#search-q").getBoundingClientRect().top, document.querySelector(".app-header").getBoundingClientRect().bottom]);
 	const [top, bottom] = await place();
 	await page.evaluate((y) => scrollTo(0, y), top - bottom + 20);
