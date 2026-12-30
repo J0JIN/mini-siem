@@ -330,6 +330,16 @@ QUnit.module("search.js", function (hooks) {
 	// 기간의 양 끝이 구간의 경계와 어긋난다. 첫 막대와 끝 막대는 30초씩만 센 것이다.
 	const UNEVEN = { from: "2026-12-24T00:00:30.000Z", to: "2026-12-24T00:01:30.000Z" };
 	function key(name) { $(".histogram-bars").trigger($.Event("keydown", { key: name })); }
+
+	QUnit.test("막대그래프에 조회 범위를 넘겨, 범위에 일부만 든 막대를 부분 구간으로 알린다", async function (assert) {
+		const from = "2026-12-24T00:00:30.000Z";
+		await visit(MiniSIEM.format.link("search", { q: "a", from: from, to: RANGE.to }));
+		await network.take().reply(200, result([event(1), event(2)])); // 1건이면 막대그래프를 그리지 않는다.
+		assert.deepEqual($(".histogram-bars > div").map(function () { return this.className; }).get(), ["part", ""]);
+		$(".histogram-bars").trigger("focus");
+		key("Home");
+		assert.equal($(".histogram-readout").text(), MiniSIEM.format.range(from, "2026-12-24T00:01:00Z") + " · 0건 · 부분 구간(1분 중 30초)");
+	});
 	async function pick(name) {
 		const changed = hashChanged();
 		$(".histogram-bars").trigger("focus");
@@ -351,7 +361,7 @@ QUnit.module("search.js", function (hooks) {
 		await last.reply(200, result([event(1), event(2)], { histogram: { interval_seconds: 1, buckets: [{ start: "2026-12-24T00:01:00Z", count: 2 }, { start: "2026-12-24T00:01:01Z", count: 0 }] } }));
 		assert.equal(document.activeElement.id, "search-status", "focus는 결과 요약으로 간다");
 		assert.equal($(".picked").text(), "막대에서 고른 구간입니다. 이전 기간으로");
-		assert.true($(".histogram-readout").text().endsWith("구간 1초 · 최대 2건 · 가장 짧은 구간이라 더 좁힐 수 없습니다"));
+		assert.equal($(".histogram-readout").text(), "구간 1초 · 최대 2건(" + MiniSIEM.format.range("2026-12-24T00:01:00Z").slice(5) + ") · 가장 짧은 구간이라 더 좁힐 수 없습니다");
 		assert.false($(".histogram-bars").hasClass("pickable"));
 		key("Home");
 		key("Enter"); // 1초 구간은 고를 수 없다. 요청이 나가면 afterEach가 잡는다.

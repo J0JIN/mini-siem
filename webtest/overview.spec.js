@@ -164,6 +164,12 @@ for (const [name, viewport] of [
 				await page.keyboard.press("ArrowRight");
 			}
 			expect(sum).toBe(await number(total(page)));
+			// 마지막 막대는 조회 범위의 끝에서 잘린다. 글의 구간이 머리글의 조회 범위를 넘지 않는다.
+			await page.keyboard.press("End");
+			const until = (text) => text.match(/~ (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)/)[1];
+			expect(until(await page.locator(".histogram-readout").innerText()) <= until(await page.locator("#time-range").innerText())).toBe(true);
+			const ticks = await page.locator(".histogram-ticks span").count();
+			expect(ticks >= 3 && ticks <= 8).toBe(true);
 
 			// 최근 Alert는 상세 주소로 간다.
 			await page.locator(".recent-alerts a", { hasText: `e2e ${name} ${run}` }).first().click();
