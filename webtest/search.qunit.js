@@ -762,6 +762,12 @@ QUnit.module("search.js", function (hooks) {
 		Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: function (text) { copied.push(text); return fail ? Promise.reject(new Error("x")) : Promise.resolve(); } } });
 		const names = function (selector) { return $("#event-body").find(selector).map(function () { return $(this).text(); }).get(); };
 		const wait = function (ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); };
+		// "복사함"을 되돌리는 1.5초 타이머만 시험이 쥔다. 실제 시간을 기다리면 느린 CI에서 시험이 끝난 뒤에 확인이 돈다.
+		const { setTimeout: realSet, clearTimeout: realClear } = window;
+		const backs = new Map();
+		let last = 1e9;
+		window.setTimeout = function (run, ms) { return ms === 1500 ? (backs.set(++last, run), last) : realSet(run, ms); };
+		window.clearTimeout = function (id) { if (!backs.delete(id)) realClear(id); };
 		try {
 			const long = "가".repeat(400);
 			const full = event(1, { src_ip: "10.0.0.8", username: HTML, host: "web-01", dst_ip: "10.0.0.9", action: "failure", category: "authentication",
@@ -802,12 +808,14 @@ QUnit.module("search.js", function (hooks) {
 			assert.deepEqual([$("#event-body .copy").eq(1).text(), $("#event-body [role=status]").text()], ["복사함", "message 복사함"]);
 			assert.equal(network.count(), 0);
 			assert.equal($("#search-q").val(), "source=sshd");
-			// 1.5초 안에 다시 누르면 그때부터 다시 1.5초다.
-			await wait(1000);
+			// 1.5초 안에 다시 누르면 그때부터 다시 1.5초다. 앞의 타이머는 지워져 일찍 되돌리지 못한다.
+			const [first] = backs.keys();
 			$("#event-body .copy").eq(1).trigger("click");
-			await wait(1000);
+			await wait(0);
+			assert.deepEqual([backs.has(first), backs.size], [false, 2], "앞의 타이머를 지우고 새로 건다. 다른 버튼의 것은 그대로다");
 			assert.equal($("#event-body .copy").eq(1).text(), "복사함", "앞의 타이머가 일찍 되돌리지 않는다");
-			await wait(600);
+			for (const run of [...backs.values()]) run();
+			backs.clear();
 			assert.deepEqual([$("#event-body .copy").eq(1).text(), $("#event-body [role=status]").text()], ["복사", ""], "글을 되돌릴 때 알림도 비운다");
 			copied.length = 0;
 			fail = true;
@@ -847,6 +855,7 @@ QUnit.module("search.js", function (hooks) {
 			assert.equal(names(".note")[0], "밑줄 친 값을 누르면 지금 검색에 조건으로 더합니다.");
 		} finally {
 			if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard); else delete navigator.clipboard;
+			Object.assign(window, { setTimeout: realSet, clearTimeout: realClear });
 			$("#event-close").trigger("click");
 		}
 	});
