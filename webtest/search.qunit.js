@@ -775,7 +775,7 @@ QUnit.module("search.js", function (hooks) {
 			$("#event-body .copy").last().trigger("click");
 			await wait(0);
 			assert.deepEqual(copied, [HTML, long]);
-			assert.deepEqual([$("#event-body .copy").eq(1).text(), $("#event-body [role=status]").text()], ["복사함", "message을 복사했습니다."]);
+			assert.deepEqual([$("#event-body .copy").eq(1).text(), $("#event-body [role=status]").text()], ["복사함", "message 복사함"]);
 			assert.equal(network.count(), 0);
 			assert.equal($("#search-q").val(), "source=sshd");
 			// 1.5초 안에 다시 누르면 그때부터 다시 1.5초다.
@@ -784,12 +784,12 @@ QUnit.module("search.js", function (hooks) {
 			await wait(1000);
 			assert.equal($("#event-body .copy").eq(1).text(), "복사함", "앞의 타이머가 일찍 되돌리지 않는다");
 			await wait(600);
-			assert.equal($("#event-body .copy").eq(1).text(), "복사");
+			assert.deepEqual([$("#event-body .copy").eq(1).text(), $("#event-body [role=status]").text()], ["복사", ""], "글을 되돌릴 때 알림도 비운다");
 			copied.length = 0;
 			fail = true;
 			$("#event-body .copy").first().trigger("click");
 			await wait(0);
-			assert.deepEqual([$("#event-body .copy").first().text(), $("#event-body [role=status]").text()], ["복사하지 못함", "src_ip 값을 복사하지 못했습니다."]);
+			assert.deepEqual([$("#event-body .copy").first().text(), $("#event-body [role=status]").text()], ["복사하지 못함", "src_ip 값 복사하지 못함"]);
 			assert.true(names(".note")[0].includes("복사는 값만 클립보드에 넣고"));
 
 			// 값을 누르면 지금처럼 조건에 더한다.
@@ -806,6 +806,13 @@ QUnit.module("search.js", function (hooks) {
 			assert.deepEqual(names("dl.event-key dt"), ["host"]);
 			assert.equal($("dl.event-key .group-start").length, 0);
 			assert.equal(names("> .event-head small")[0], "수집보다 4분 늦은 시각");
+			// 59.96초는 "60초"가 아니라 "1분"이다.
+			const edge = event(3, { timestamp: "2026-12-24T00:01:00Z", ingested_at: "2026-12-24T00:01:59.96Z", raw: {} });
+			$("#event-close").trigger("click");
+			await (await start("source=sshd severity=3")).reply(200, result([edge])); // 주소가 같으면 다시 검색하지 않는다.
+			$("#search-table tbody tr").trigger("click");
+			await network.take().reply(200, JSON.stringify(edge));
+			assert.equal(names("> .event-head small")[0], "수집 1분 뒤");
 
 			// 클립보드를 쓸 수 없는 주소에서는 버튼을 그리지 않는다.
 			Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });

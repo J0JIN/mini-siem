@@ -907,9 +907,12 @@
 			const $button = $(this);
 			navigator.clipboard.writeText(String(value)).then(function () { return "복사함"; }, function () { return "복사하지 못함"; }).then(function (done) {
 				$button.text(done);
-				$said.text(what + (done === "복사함" ? "을 복사했습니다." : "을 복사하지 못했습니다."));
+				$said.text(what + " " + done);
 				clearTimeout($button.data("back")); // 1.5초 안에 다시 누르면 앞의 것이 글을 일찍 되돌린다.
-				$button.data("back", setTimeout(function () { $button.text("복사"); }, 1500));
+				$button.data("back", setTimeout(function () {
+					$button.text("복사");
+					$said.empty(); // 같은 값을 다시 복사하면 같은 글이라, 비워 두어야 낭독기가 다시 읽는다.
+				}, 1500));
 			});
 		});
 	}
@@ -918,7 +921,7 @@
 	function ingestLag(event) {
 		const lag = new Date(event.ingested_at) - new Date(event.timestamp);
 		if (isNaN(lag)) return "";
-		const size = Math.abs(lag), text = size < 60 * 1000 ? Math.round(size / 100) / 10 + "초" : format.duration(size);
+		const tenths = Math.round(Math.abs(lag) / 100), text = tenths < 600 ? tenths / 10 + "초" : format.duration(tenths * 100); // 59.96초는 "60초"가 아니라 "1분"
 		return lag < 0 ? "수집보다 " + text + " 늦은 시각" : "수집 " + text + " 뒤";
 	}
 
