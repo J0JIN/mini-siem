@@ -1085,7 +1085,7 @@ test("규칙에 하나인 규칙의 Alert는 그룹을 모아 보이고, 새 그
 	};
 	const id = await create(request, { name: "e2e " + source.slice(4, 12), single_alert: true });
 	await run("kim", "lee");
-	const row = page.locator("#alerts-list li"), state = page.locator("#alert-state b"), keys = page.locator("#alert-groups-list .groups > li:not(.groups-mark) .group-top > .mono");
+	const row = page.locator("#alerts-list li"), state = page.locator("#alert-state b.alert-status"), keys = page.locator("#alert-groups-list .groups > li:not(.groups-mark) .group-top > .mono");
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await page.goto("/#/alerts?rule_id=" + id);
 	await expect(row).toHaveCount(1);
