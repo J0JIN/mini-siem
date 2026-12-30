@@ -2043,6 +2043,147 @@ dialog::backdrop {
 	min-width: 0;
 }
 
+/* 색에 기대지 않는다. 글과 "＋"다. */
+.alert-new {
+	color: var(--text);
+}
+
+/* ---- 묶음 Alert의 그룹 ---- */
+
+.filter-group input {
+	width: 15rem;
+}
+
+.field-error {
+	margin: 0.25rem 0 0;
+	padding-left: 0.5rem;
+	border-left: 3px solid var(--error);
+}
+
+#alert-groups-tools {
+	flex-wrap: wrap;
+	margin: 0.25rem 0;
+}
+
+#alert-groups-find {
+	width: 9rem;
+}
+
+#alert-groups-count:empty {
+	display: none;
+}
+
+.groups li {
+	padding: 0.25rem 0 0.25rem 0.5rem;
+	border-bottom: 1px solid var(--border);
+	border-left: 3px solid transparent;
+	font-variant-numeric: tabular-nums;
+}
+
+/* 새 그룹은 "새로"라는 글이 알리고, 선은 덧붙인 것이다. */
+.groups li.new {
+	border-left-color: var(--accent);
+}
+
+.group-top {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0 0.5rem;
+	align-items: baseline;
+	min-width: 0;
+}
+
+.group-top > :is(a, .mono) {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+/* 한 줄에 다 들면 줄을 바꾸지 않는다. 필드 이름이 길어 혼자서도 넘치면 그때만 끊는다. */
+.group-top .number {
+	max-width: 100%;
+	margin-left: auto;
+	overflow-wrap: anywhere;
+}
+
+.group-new {
+	font-size: 0.75rem;
+}
+
+.group-times {
+	color: var(--muted);
+	font-size: 0.8125rem;
+}
+
+.groups .groups-mark {
+	padding-left: 0.5rem;
+	border-left-color: transparent;
+	border-bottom: 2px solid var(--border-strong, var(--muted));
+}
+
+.groups-mark small {
+	display: block;
+	color: var(--muted);
+}
+
+.groups-all {
+	max-height: 21rem;
+	overflow-y: auto;
+	border: 1px solid var(--border);
+}
+
+.groups-new {
+	margin: 0.25rem 0;
+	padding: 0.25rem 0.5rem;
+	border: 1px solid var(--border);
+	border-left: 3px solid var(--accent);
+}
+
+.alert-grown ul {
+	margin: 0.25rem 0;
+	padding: 0;
+}
+
+/* 누를 곳은 24px. 줄 높이는 그대로 두려고 늘린 만큼을 margin으로 되돌린다. */
+.group-top > a,
+.groups-new button {
+	box-sizing: border-box;
+	min-height: 24px;
+	padding-block: 3px;
+	margin-block: -3px;
+}
+
+/* 더해진 그룹이 다섯을 넘으면 목록만 스크롤한다. 다섯 줄 반이 보여 더 있다는 것이 드러난다. 제목과 끝의 글은 늘 보인다. */
+.alert-grown .grown-all {
+	max-height: min(16.25rem, 35vh);
+	overflow-y: auto;
+	border: 1px solid var(--border);
+}
+
+/* 상세 안의 목록에 붙는 들여쓰기를 지운다. 줄이 제목과 왼쪽을 맞춘다. */
+#alert-groups-list .groups {
+	padding-left: 0;
+}
+
+/* 끊을 곳이 없는 긴 그룹 값도 가로로 넘치지 않는다. */
+#alerts-status,
+.alert-match {
+	overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+	#alerts-form .filter-group,
+	#alerts-form .filter-group input {
+		width: 100%;
+	}
+}
+
+@media (forced-colors: active) {
+	.groups li.new,
+	.groups-new {
+		border-left-color: CanvasText;
+	}
+}
+
 .alert-draft {
 	--i: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'><path d='M10.5 3 13 5.5 5.8 12.7 2.8 13.2l.5-3z'/><path d='m9 4.5 2.5 2.5'/></svg>");
 	font-size: 0.75rem;
