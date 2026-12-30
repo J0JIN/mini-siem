@@ -226,6 +226,20 @@ test("OR가 있는 검색에서 값과 묶음을 눌러도 조건이 식 전체�
 	await expect(page.locator("#search-error mark")).toHaveText("O");
 });
 
+test("검색식 입력란이 고정된 머리글 뒤에 걸쳐 있으면 focus가 올 때 꺼낸다", async ({ page }) => {
+	// 글을 쓰는 칸은 focus가 와도 브라우저가 윗변을 맞추지 않는다. 검색식이 여러 줄이면 같은 줄의 버튼보다 위로 길어 머리글에 걸린다.
+	await page.setViewportSize({ width: 800, height: 600 });
+	await openSearch(page, `source=${source} action=failure OR action=success OR action=blocked OR action=allowed OR action=denied OR action=unknown`);
+	const place = () => page.evaluate(() => [document.querySelector("#search-q").getBoundingClientRect().top, document.querySelector(".app-header").getBoundingClientRect().bottom]);
+	const [top, bottom] = await place();
+	await page.evaluate((y) => scrollTo(0, y), top - bottom + 20);
+	expect((await place())[0], "입력란이 머리글에 걸려 있어야 이 검사에 뜻이 있다").toBeLessThan(bottom);
+	await page.locator("#search-range").focus();
+	await page.keyboard.press("Shift+Tab");
+	await expect(page.locator("#search-q")).toBeFocused();
+	expect((await place())[0]).toBeGreaterThanOrEqual(bottom);
+});
+
 test("상태 문구가 길어 머리글이 여러 줄이 돼도 고정된 머리글이 focus를 가리지 않는다", async ({ page }) => {
 	await page.setViewportSize({ width: 800, height: 600 });
 	await openSearch(page, `source=${source}`);
