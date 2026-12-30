@@ -2449,6 +2449,50 @@ dialog::backdrop {
 	border-color: var(--error);
 }
 
+/* Alert의 단위: 선택지마다 얻고 잃는 것을 적는다. 고른 쪽은 라디오의 점에 더해 테두리와 왼쪽 선으로도 보인다. */
+.field-name {
+	display: block;
+	margin-bottom: 2px;
+	font-weight: 600;
+}
+
+.units {
+	display: grid;
+	gap: 6px;
+}
+
+.units label {
+	display: block;
+	padding: 6px 8px 6px 28px;
+	border: 1px solid var(--border);
+	border-left-width: 3px;
+	border-radius: var(--radius);
+}
+
+.units label:has(:checked) {
+	border-color: var(--accent);
+}
+
+.units label:has(:disabled) {
+	color: var(--muted);
+}
+
+.units input {
+	float: left;
+	margin: 3px 0 0 -20px;
+}
+
+.units small {
+	display: block;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.unit-note {
+	margin: 4px 0 0;
+	font-size: 12px;
+}
+
 .field > small {
 	display: block;
 	margin-top: 2px;
@@ -2753,6 +2797,10 @@ button.danger {
 
 /* 위의 배경색을 덮도록 뒤에 둔다. */
 @media (forced-colors: active) {
+	.units label:has(:checked) {
+		border-color: Highlight;
+	}
+
 	#search-table tr:has(> td > [aria-current]),
 	#alerts-list li:has(> [aria-current]) {
 		outline: 2px solid Highlight;

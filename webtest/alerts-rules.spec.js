@@ -1076,3 +1076,53 @@ test("목록을 이어 읽고, 조건은 새로고침과 뒤로 가기에서 남
 	await expect(page.getByLabel("상태")).toHaveValue("open");
 	await expect(page.locator("#alerts-status")).toHaveText(/^앞 50건/);
 });
+
+// PUT은 전체 교체다. 화면이 single_alert를 빼고 보내면 서버가 조용히 끈다. 규칙을 바꾸는 길을 모두 지난 뒤에도 남는지 서버의 값으로 확인한다.
+test("규칙에 하나로 만든 규칙은 화면에서 켜고 끄고 고쳐도 단위가 남고, 폼에서 바꾸면 바뀐다", async ({ page, request }) => {
+	const short = "e2e " + source.slice(4, 12);
+	const saved = async () => (await (await request.get("/api/v1/rules/" + id)).json());
+	const id = await create(request, { name: short, single_alert: true });
+	await page.goto("/#/rules");
+	const row = page.locator(`#rules-list li[data-id="${id}"]`);
+	await expect(row.locator("small")).toHaveText(/ · Alert는 규칙에 하나$/);
+
+	// 목록에서 켜고 끈다.
+	await row.getByRole("switch").click();
+	await expect(notice(page)).toHaveText(/규칙을 켰습니다\.$/);
+	expect(await saved()).toMatchObject({ enabled: true, single_alert: true });
+	await row.getByRole("switch").click();
+	await expect(notice(page)).toHaveText(/규칙을 껐습니다\.$/);
+	expect(await saved()).toMatchObject({ enabled: false, single_alert: true });
+
+	// 폼에서 다른 필드를 고치고, 폼에서 켠다.
+	await row.getByRole("link").click();
+	const one = page.getByRole("radio", { name: /^규칙에 하나/ }), each = page.getByRole("radio", { name: /^그룹마다 하나/ });
+	await expect(one).toBeChecked();
+	await expect(page.locator("#rule-cooldown_seconds-hint")).toContainText("10분이면 09:00에 만든 Alert는 09:10까지 새 그룹을 받습니다.");
+	await page.getByLabel("임계치").fill("6");
+	await page.getByRole("button", { name: "저장" }).click();
+	await expect(notice(page)).toHaveText("저장했습니다. 규칙은 꺼져 있습니다.");
+	expect(await saved()).toMatchObject({ threshold: 6, single_alert: true });
+	await page.locator("#rule-state").getByRole("switch").click();
+	await expect(notice(page)).toHaveText(/규칙을 켰습니다\.$/);
+	expect(await saved()).toMatchObject({ enabled: true, single_alert: true });
+
+	// 그룹 필드를 비운 채로는 서버가 거부하고, 그 오류가 단위에 보인다.
+	await page.getByLabel("그룹 필드").fill("");
+	await expect(page.locator("#rule-unit-warning")).toBeVisible();
+	await page.getByRole("button", { name: "저장" }).click();
+	await expect(page.locator("#rule-single_alert-error")).not.toBeEmpty();
+	await expect(one).toBeFocused();
+	expect(await saved()).toMatchObject({ group_by: "username", single_alert: true });
+
+	// 단위를 바꿔 저장한다. 그룹 필드가 비어 있으면 다시 고를 수 없다.
+	await each.check();
+	await expect(one).toBeDisabled();
+	await page.getByRole("button", { name: "저장" }).click();
+	await expect(notice(page)).toHaveText("저장했습니다. 켜진 규칙이라 바로 적용됩니다.");
+	expect(await saved()).toMatchObject({ group_by: "", single_alert: false, enabled: true });
+	for (const width of [1280, 320]) {
+		await page.setViewportSize({ width, height: 800 });
+		await expectNoSideScroll(page);
+	}
+});
