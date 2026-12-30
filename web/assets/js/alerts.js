@@ -111,14 +111,14 @@
 	let base;      // 화면에 있는 목록을 만든 조건. 그때 폼에 있던 값이다. 목록이 없으면 null이다.
 	let unapplied; // 폼이 base와 다르면 알리는 표시(format.unapplied)
 	let from;      // 마우스로 누른 줄의 링크이거나 ∧∨. { el, id }. 상세를 연 뒤 focus를 거기에 둔다.
-	// 닫는 사이 그룹이 늘어 닫기가 거절됐다. { id, from: 거절된 요청이 보낸 수 }. 이어서 또 거절돼도 처음의 from을 둔다.
+	// 닫기를 보냈는데 닫히지 않았다(그사이 그룹이 늘어 거절됐거나 답을 잃었다). { id, from: 그 요청이 보낸 수 }. 이어서 또 닫지 못해도 처음의 from을 둔다.
 	// 더해진 그룹은 저장하지 않는다. 낡는다. 상자와 "새로"는 늘 지금 목록의 앞 (group_count - from)개다(grownCount).
 	// 서버는 그룹을 최근에 더해진 순으로 모두 주고, 뒤에 더해진 것의 시각은 반드시 앞의 것보다 뒤다.
 	// 상태를 바꾸는 데 성공했거나, 다른 Alert를 열었거나, 다시 읽은 상태가 닫힘이면 비운다. 상세를 닫으면 다음에 열 때 비운다.
 	let refused;
 	let grouping;  // 지금 기다리는 그룹 읽기(readGroups). 상태를 바꾸기 시작하면 버린다.
 	let found;     // 지금 목록을 그룹으로 찾았으면 서버가 저장된 모양으로 돌려준 그 값. 아니면 ""다.
-	let rolled;    // 상세에 보이는 묶음 Alert(group_count가 1 이상). { alert, groups, rule, added }. 보통 Alert면 null이다.
+	let rolled;    // 상세에 보이는 묶음 Alert(group_count가 1 이상). { alert, groups, rule, unread: 그룹을 읽지 못한 횟수 }. 보통 Alert면 null이다.
 	let view;      // 그룹 목록을 보는 방법. { all: 모두 보기, find: 찾는 값, order: "added" | "events" }. 다른 Alert로 가면 처음으로 돌아간다.
 	let stay;      // 다시 읽기가 실패하기 전에 담당자와 메모를 보고 있었다. 다시 시도해 본문이 돌아올 때 그 자리를 지킨다.
 	const drafts = new Map(); // Alert마다 저장하지 않은 메모. 상세를 닫거나 화면을 옮겨도 남고, 새로고침하면 사라진다.
@@ -725,7 +725,7 @@
 			sending.delete("status" + alert.id);
 			MiniSIEM.refresh();
 			format.alertState(changed.status, rowOf(alert.id).find(".alert-status"));
-			rowGroups(changed);
+			rowGroups(changed); // 목록의 줄은 서버의 수다.
 			if (refused && refused.id === alert.id) refused = null; // 더해진 그룹까지 본 수로 바꿨다.
 			if (detailId !== alert.id) return;
 			// 그사이 다시 읽은 것은 바꾸기 전의 값일 수 있다.
@@ -738,12 +738,14 @@
 					drawState(rolled.alert, done);
 					drawGroups();
 				});
-				rowGroups(changed); // 목록의 줄은 서버의 수다.
 				if (changed.group_count > alert.group_count) readGroups();
 			}
 			focusUnlessTyping($(confirming ? "#alert-groups-title" : "#alert-notice"));
 		}, function (error) {
 			sending.delete("status" + alert.id);
+			// 닫지 못했으면 보낸 수를 적어 둔다. 거절(409)만이 아니라 답을 잃은 때(다시 로그인, 500, 끊김)에도 그사이 더해진 그룹이
+			// 다시 읽은 뒤 상자와 "새로"로 보인다. 늘지 않았으면 아무것도 보이지 않는다. 이미 적혀 있으면 처음 것을 둔다.
+			if (status === "closed" && alert.group_count && detailId === alert.id && !(refused && refused.id === alert.id)) refused = { id: alert.id, from: alert.group_count };
 			if (error.status === 409) MiniSIEM.refresh();
 			if (error.code === "groups_changed" && error.details.alert) return grown(alert, error.details.alert, error.details.groups || [], signal);
 			const failed = format.errorBox({ ...error, title: (confirming ? (error.unsure ? "새 그룹이 확인되었는지 알 수 없음: " : "새 그룹을 확인하지 못함: ") :
@@ -770,7 +772,7 @@
 		if (detailId !== alert.id) { // 상세를 닫은 뒤다.
 			return MiniSIEM.report(format.errorBox({ title: grownTitle(alert.group_count, now.group_count), message: format.clip(alert.title) + " · Alert를 다시 열어 더해진 그룹을 확인한 뒤 닫으세요." }));
 		}
-		if (!refused || refused.id !== alert.id) refused = { id: alert.id, from: alert.group_count };
+		grouping = null; // 거절보다 먼저 보낸 그룹 읽기의 답이 늦게 와 수를 되돌리지 않게 한다.
 		// 더해진 그룹은 상자에 모두 있다. 아래 목록의 찾는 값과 순서는 사용자가 둔 그대로다.
 		// 그사이 다시 읽었으면 다시 읽은 값으로 그린다. 상자는 drawState가 그린다.
 		if (!rolled || rolled.alert.id !== alert.id || signal.aborted) return openDetail(alert.id);
@@ -1045,7 +1047,7 @@
 		return format.count(alert.event_count) + "건 · 그룹마다 마지막으로 센 수를 더한 값입니다. 센 때가 서로 달라 전체 이벤트 수가 아닙니다.";
 	}
 
-	// 화면에 "새로"로 보이는 그룹의 수. 닫지 못해 받은 그룹은 확인한 적이 없는 Alert에서도 그 자리에서는 새로 보인다(다시 읽으면 사라진다).
+	// 화면에 "새로"로 보이는 그룹의 수. 닫지 못한 뒤에 더해진 그룹은 확인한 적이 없는 Alert에서도 새로 보인다. 다시 읽어도 남는다.
 	function shownFresh() { return rolled ? Math.max(fresh(rolled.alert), grownCount()) : 0; }
 
 	// 서버가 준 순서로 모두 보이게 되돌린다. 사용자가 고른 것으로 쳐서(touched) 목록에서 찾던 값으로 다시 좁히지 않는다.

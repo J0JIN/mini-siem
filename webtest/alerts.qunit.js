@@ -2432,9 +2432,138 @@ QUnit.module("alerts.js", function (hooks) {
 			$("#alert-state .grown-all").scrollTop(30).trigger("focus");
 			assert.equal($("#alert-state .grown-all").scrollTop(), 30, "시험의 준비");
 			await late.reply(200, rule());
-			assert.deepEqual([$("#alert-state .grown-all").scrollTop(), $(document.activeElement).is(".grown-all"), $("#alert-state .alert-grown li").length], [30, true, 8], "규칙이 와 상자를 다시 그려도 보던 자리와 focus가 남는다");
+			assert.deepEqual([$("#alert-state .grown-all").scrollTop(), $(document.activeElement).is(".grown-all"), $("#alert-state .alert-grown li").length], [30, true, 9], "규칙이 와 상자를 다시 그려도 보던 자리와 focus가 남는다. 상자는 처음 실패한 닫기가 보낸 12 뒤의 아홉이다");
 			$style.remove();
 			await closeAgain(assert).reply(200, alert(1, rolled(21, 21, { status: "closed" })));
+			await takeSummary();
+		});
+
+		QUnit.test.each("닫기의 답을 잃은 뒤 다시 읽으면, 그사이 더해진 그룹이 상자와 새로로 보이고 늘지 않았으면 지금과 같다", {
+			"500, 늘었음": [500, 5], "500, 늘지 않음": [500, 0], "끊김, 늘었음": [0, 5], "끊김, 늘지 않음": [0, 0], "401, 늘었음": [401, 5], "401, 늘지 않음": [401, 0],
+		}, async function (assert, [code, more]) {
+			await openRolled(17, 0, { status: "open" });
+			button("닫힘으로 변경").trigger("click");
+			const patch = take("PATCH /api/v1/alerts/a1/status");
+			assert.equal($("#alert-state .alert-grown").length, 0, "답을 기다리는 동안에는 상자가 없다");
+			const now = rolled(17 + more, 0, { status: "open" });
+			const reread = detail({ ...now, groups: Array.from({ length: more }, function (_, i) { return group(300 - i); }).concat(groups(17)) });
+			if (code === 401) {
+				await patch.reply(401, { code: "unauthenticated", message: "로그인이 필요합니다.", details: null, request_id: "r" });
+				const closed = new Promise(function (resolve) { $("#login-dialog").one("close", function () { setTimeout(resolve); }); });
+				$("#login-password").val("right");
+				$("#login-form").trigger("submit");
+				await take("POST /api/v1/login").reply(200, { username: $("#login-username").val() });
+				await closed;
+				while (network.count()) {
+					const request = network.take(), name = request.name.split("?")[0];
+					if (name === "GET /api/v1/alerts") await request.reply(200, { items: [alert(1, now)], next_cursor: null });
+					else if (name === "GET /api/v1/alerts/a1") await request.reply(200, reread);
+					else if (name === "GET /api/v1/rules/" + RULE) await request.reply(200, rule());
+					else await request.reply(503, {});
+				}
+			} else {
+				await patch.reply(code, code ? FAIL : "");
+				assert.equal($("#alert-state .alert-grown").length, 0, "늘었는지 아직 모른다");
+				button("Alert 다시 읽기").trigger("click");
+				await take("GET /api/v1/alerts/a1").reply(200, reread);
+				await take("GET /api/v1/rules/" + RULE).reply(200, rule());
+			}
+			assert.deepEqual([$("#alert-state .alert-grown li").length, news(), $("#alert-groups-title").text()],
+				[more, more, "그룹 · src_ip " + (17 + more) + "개" + (more ? " · 새 그룹 " + more + "개" : "")]);
+			let again;
+			if (more) again = closeAgain(assert);
+			else {
+				button("닫힘으로 변경").trigger("click");
+				again = take("PATCH /api/v1/alerts/a1/status");
+			}
+			assert.equal(again.body.group_count, 17 + more);
+			await again.reply(200, alert(1, rolled(17 + more, 17 + more, { status: "closed" })));
+			await takeSummary();
+			assert.equal($("#alert-state .alert-grown").length, 0);
+		});
+
+		QUnit.test("닫기의 답을 기다리는 사이 다시 읽어 그룹이 늘어 있어도 상자는 답이 온 뒤에 나오고, 이미 보이던 상자는 다시 누른 동안에도 남는다", async function (assert) {
+			await openRolled(17, 0, { status: "open" });
+			const reread = async function (hash, n) {
+				await visit(hash);
+				await take("GET /api/v1/alerts").reply(200, { items: [alert(1, rolled(n, 0, { status: "open" }))], next_cursor: null });
+				await take("GET /api/v1/alerts/a1").reply(200, detail({ ...rolled(n, 0, { status: "open" }), groups: Array.from({ length: n - 17 }, function (_, i) { return group(300 - i); }).concat(groups(17)) }));
+				await take("GET /api/v1/rules/" + RULE).reply(200, rule());
+			};
+			button("닫힘으로 변경").trigger("click");
+			const first = take("PATCH /api/v1/alerts/a1/status");
+			await reread("#/alerts?id=a1&severity=4", 19);
+			assert.equal($("#alert-state .alert-grown").length, 0, "아직 닫지 못한 것이 아니다");
+			await first.reply(500, FAIL);
+			await take("GET /api/v1/alerts/a1").reply(200, detail({ ...rolled(19, 0, { status: "open" }), groups: [group(300), group(299)].concat(groups(17)) }));
+			await take("GET /api/v1/rules/" + RULE).reply(200, rule());
+			assert.equal($("#alert-state .alert-grown li").length, 2);
+			const second = closeAgain(assert);
+			await reread("#/alerts?id=a1", 20);
+			assert.equal($("#alert-state .alert-grown li").length, 3, "닫지 못한 것은 이미 사실이다");
+			await second.reply(200, alert(1, rolled(20, 19, { status: "closed" })));
+			await takeSummary();
+			while (network.count()) await network.take().reply(503, {});
+		});
+
+		QUnit.test("닫기의 답을 기다리는 사이 다른 Alert를 보고 돌아와도, 닫지 못하면 더해진 그룹이 상자에 모두 있다", async function (assert) {
+			const two = [alert(1, rolled(3, 0, { status: "open" })), alert(2, rolled(5, 5))];
+			await (await start("#/alerts?id=a1")).reply(200, { items: two, next_cursor: null });
+			await take("GET /api/v1/alerts/a1").reply(200, detail({ ...rolled(3, 0, { status: "open" }), groups: groups(3) }));
+			await take("GET /api/v1/rules/" + RULE).reply(200, rule());
+			button("닫힘으로 변경").trigger("click");
+			const patch = take("PATCH /api/v1/alerts/a1/status");
+			await visit("#/alerts?id=a2");
+			await take("GET /api/v1/alerts/a2").reply(200, detail({ id: "a2", ...rolled(5, 5), groups: groups(5) }));
+			await take("GET /api/v1/rules/" + RULE).reply(200, rule());
+			await visit("#/alerts?id=a1");
+			const now = detail({ ...rolled(9, 0, { status: "open" }), groups: Array.from({ length: 6 }, function (_, i) { return group(300 - i); }).concat(groups(3)) });
+			await take("GET /api/v1/alerts/a1").reply(200, now);
+			await take("GET /api/v1/rules/" + RULE).reply(200, rule());
+			assert.equal($("#alert-state .alert-grown").length, 0);
+			const body = grownBy(6, 3, { status: "open" });
+			await patch.reply(409, body);
+			await takeSummary();
+			await take("GET /api/v1/alerts/a1").reply(200, now);
+			await take("GET /api/v1/rules/" + RULE).reply(200, rule());
+			assert.equal($("#alert-state .alert-grown li").length, 6);
+			await closeAgain(assert).reply(200, alert(1, rolled(9, 9, { status: "closed" })));
+			await takeSummary();
+		});
+
+		QUnit.test("조사 중으로 바꾸다 답을 잃은 것은 닫지 못한 것이 아니고, 읽지 못한 표시가 있는 채 닫지 못하면 표시가 사라지고 상자가 맞으며, 늦게 온 옛 그룹 읽기는 버린다", async function (assert) {
+			await openRolled(12, 11, { status: "open" });
+			button("조사 중으로 변경").trigger("click");
+			await take("PATCH /api/v1/alerts/a1/status").reply(500, FAIL);
+			button("Alert 다시 읽기").trigger("click");
+			await take("GET /api/v1/alerts/a1").reply(200, detail({ ...rolled(13, 11, { status: "open" }), groups: [group(99)].concat(groups(12)) }));
+			await take("GET /api/v1/rules/" + RULE).reply(200, rule());
+			assert.equal($("#alert-state .alert-grown").length, 0, "닫으려던 것이 아니다");
+			// 조사 중으로 바꾸는 사이 하나가 더해졌다. 그룹을 읽으니 그사이 하나가 더 있어 줄의 수(14)보다 크다.
+			button("조사 중으로 변경").trigger("click");
+			await take("PATCH /api/v1/alerts/a1/status").reply(200, alert(1, rolled(14, 13)));
+			await takeSummary();
+			assert.equal($("#alerts-list .number").first().text(), "그룹 14개");
+			await take("GET /api/v1/alerts/a1").reply(200, detail({ ...rolled(15, 13), groups: [group(101), group(100), group(99)].concat(groups(12)) }));
+			assert.deepEqual([$("#alerts-list .number").first().text(), $("#alert-groups-title").text()], ["그룹 15개", "그룹 · src_ip 15개 · 새 그룹 2개"], "줄도 읽은 수가 된다");
+			// 또 바꾸는 사이 늘었는데 이번에는 읽지 못했다. 표시가 있는 채 닫는다. 다시 읽기도 눌러 두었고 그 답은 거절보다 늦게 온다.
+			$("#alert-confirm").trigger("click");
+			await take("PATCH /api/v1/alerts/a1/status").reply(200, alert(1, rolled(16, 15)));
+			await takeSummary();
+			await take("GET /api/v1/alerts/a1").reply(500, FAIL);
+			assert.equal($("#alert-groups-new [role=status]").length, 1);
+			button("닫힘으로 변경").trigger("click");
+			const patch = take("PATCH /api/v1/alerts/a1/status");
+			assert.equal(patch.body.group_count, 15);
+			button("그룹 다시 읽기").trigger("click");
+			const old = take("GET /api/v1/alerts/a1");
+			const body = grownBy(3, 15);
+			await patch.reply(409, body);
+			await takeSummary();
+			assert.deepEqual([$("#alert-groups-new [role=status]").length, $("#alert-state .alert-grown li").length], [0, 3], "보낸 수 뒤의 그룹을 모두 받았다");
+			await old.reply(200, detail({ ...rolled(16, 15), groups: [group(102), group(101), group(100), group(99)].concat(groups(12)) }));
+			assert.deepEqual([$("#alert-state .alert-grown li").length, $("#alert-groups-title").text().startsWith("그룹 · src_ip 18개")], [3, true], "옛 읽기가 수를 되돌리지 않는다");
+			await closeAgain(assert).reply(200, alert(1, rolled(18, 18, { status: "closed" })));
 			await takeSummary();
 		});
 
