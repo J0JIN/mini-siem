@@ -745,6 +745,75 @@ QUnit.module("search.js", function (hooks) {
 		assert.deepEqual(changed(), []);
 	});
 
+	QUnit.test("상세는 누가, 어디, 결과와 message를 맨 위에 모으고, 그 값만 복사할 수 있다", async function (assert) {
+		const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+		const copied = [];
+		let fail = false;
+		Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: function (text) { copied.push(text); return fail ? Promise.reject(new Error("x")) : Promise.resolve(); } } });
+		const names = function (selector) { return $("#event-body").find(selector).map(function () { return $(this).text(); }).get(); };
+		const wait = function (ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); };
+		try {
+			const long = "가".repeat(400);
+			const full = event(1, { src_ip: "10.0.0.8", username: HTML, host: "web-01", dst_ip: "10.0.0.9", action: "failure", category: "authentication",
+				process_name: "sshd", event_code: "4625", tags: ["a"], message: long, ingested_at: "2026-12-24T00:01:01.92Z", raw: {} });
+			await (await start("source=sshd")).reply(200, result([full]));
+			$("#search-table tbody tr").trigger("click");
+			await network.take().reply(200, JSON.stringify(full));
+			assert.deepEqual(names("> .event-head > *"), ["3 보통", MiniSIEM.format.time(full.timestamp), "수집 1.8초 뒤"]);
+			assert.deepEqual(names("dl.event-key dt"), ["src_ip", "username", "host", "dst_ip", "action", "category"]);
+			assert.deepEqual($("dl.event-key .group-start").map(function () { return $(this).text(); }).get().filter(function (text, i) { return i % 2 === 0; }), ["host", "action"], "묶음 사이를 띄운다");
+			assert.deepEqual(names("dl:not(.event-key, .event-attributes) dt"), ["source_type", "source", "process_name", "event_code", "tags", "id", "tenant_id", "timestamp", "ingested_at"]);
+			assert.deepEqual($("#event-body").children("dl, .event-message, ul, pre").map(function () { return this.className || this.tagName; }).get(),
+				["event-key", "event-message", "event-related", "DL", "PRE"], "값, message, 새 검색, 나머지, 원본의 순서");
+			assert.equal($("#event-body > dl")[0].className, "event-key", "폭이 바뀔 때 자리를 지키는 기준이 맨 위의 값이다");
+
+			// 복사는 여섯 값과 message에만 있고, 줄임표 없이 전체를 넣는다. 검색은 바꾸지 않는다.
+			assert.deepEqual($("#event-body .copy").map(function () { return this.getAttribute("aria-label"); }).get(),
+				["src_ip 값 복사", "username 값 복사", "host 값 복사", "dst_ip 값 복사", "action 값 복사", "category 값 복사", "message 복사"]);
+			assert.equal($("dl:not(.event-key) .copy").length, 0);
+			$("#event-body .copy").eq(1).trigger("click");
+			$("#event-body .copy").last().trigger("click");
+			await wait(0);
+			assert.deepEqual(copied, [HTML, long]);
+			assert.deepEqual([$("#event-body .copy").eq(1).text(), $("#event-body [role=status]").text()], ["복사함", "message을 복사했습니다."]);
+			assert.equal(network.count(), 0);
+			assert.equal($("#search-q").val(), "source=sshd");
+			await wait(1600);
+			assert.equal($("#event-body .copy").eq(1).text(), "복사");
+			fail = true;
+			$("#event-body .copy").first().trigger("click");
+			await wait(0);
+			assert.deepEqual([$("#event-body .copy").first().text(), $("#event-body [role=status]").text()], ["복사하지 못함", "src_ip 값을 복사하지 못했습니다."]);
+			assert.true(names(".note")[0].includes("복사는 값만 클립보드에 넣고"));
+
+			// 값을 누르면 지금처럼 조건에 더한다.
+			const moved = hashChanged();
+			$("dl.event-key button.value").first().trigger("click");
+			await moved;
+			assert.equal(network.take().body.query, "source=sshd src_ip=10.0.0.8");
+
+			// 값이 거의 없는 이벤트는 빈 줄 없이 줄어든다. 이벤트 시각이 수집보다 늦을 수 있다.
+			const bare = event(2, { host: "web-01", timestamp: "2026-12-24T00:05:00Z", ingested_at: "2026-12-24T00:01:00Z", raw: {} });
+			await (await start("source=sshd")).reply(200, result([bare]));
+			$("#search-table tbody tr").trigger("click");
+			await network.take().reply(200, JSON.stringify(bare));
+			assert.deepEqual(names("dl.event-key dt"), ["host"]);
+			assert.equal($("dl.event-key .group-start").length, 0);
+			assert.equal(names("> .event-head small")[0], "수집보다 4분 늦은 시각");
+
+			// 클립보드를 쓸 수 없는 주소에서는 버튼을 그리지 않는다.
+			Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+			$("#event-close").trigger("click");
+			$("#search-table tbody tr").trigger("click");
+			await network.take().reply(200, JSON.stringify(bare));
+			assert.equal($("#event-body .copy").length, 0);
+			assert.equal(names(".note")[0], "밑줄 친 값을 누르면 지금 검색에 조건으로 더합니다.");
+		} finally {
+			if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard); else delete navigator.clipboard;
+			$("#event-close").trigger("click");
+		}
+	});
+
 	QUnit.test("상세는 시각을 함께 넘기고, 원문의 수를 그대로 보여 준다", async function (assert) {
 		await (await start("source=sshd")).reply(200, result([event(1)]));
 		const opener = $("#search-table .time")[0];
@@ -761,16 +830,18 @@ QUnit.module("search.js", function (hooks) {
 		await request.reply(200, text);
 		assert.equal($drawer.find("pre").text(), '{\n  "n": 9007199254740993,\n  "n": 1.0\n}');
 		const values = {};
-		$drawer.find("dl:eq(1) dt").each(function () { values[$(this).text()] = [$(this).next().text(), $(this).next().find("button").length]; });
+		$drawer.find("dl.event-attributes dt").each(function () { values[$(this).text()] = [$(this).next().text(), $(this).next().find("button").length]; });
 		assert.deepEqual(values, {
 			"attributes.n": ["18446744073709551615", 1], "attributes.n.x": ["1", 1], "attributes.o.ok": ["true", 1],
 			"attributes.none": ["", 0], "attributes.null": ["null", 1], "attributes.l": ["[1]", 0],
 		});
 		assert.equal($drawer.find("img").length, 0);
-		assert.equal($drawer.find("ul a").length, 1);
-		const related = new URLSearchParams($drawer.find("ul a").attr("href").split("?")[1]);
-		assert.deepEqual(Object.fromEntries(related),
-			{ q: 'username="' + HTML + '"', from: "2026-12-23T23:31:00.120Z", to: "2026-12-24T00:31:00.120Z" });
+		// 새 검색: 조건 없는 앞뒤 5분이 먼저고, 값마다 앞뒤 30분이다.
+		assert.deepEqual($drawer.find("ul li").map(function () { return $(this).text(); }).get(),
+			["앞뒤 5분의 모든 이벤트 · 조건 없음", 'username="' + HTML + '" · 앞뒤 30분']);
+		assert.deepEqual($drawer.find("ul a").map(function () { return Object.fromEntries(new URLSearchParams(this.getAttribute("href").split("?")[1])); }).get(), [
+			{ q: "", from: "2026-12-23T23:56:00.120Z", to: "2026-12-24T00:06:00.120Z" },
+			{ q: 'username="' + HTML + '"', from: "2026-12-23T23:31:00.120Z", to: "2026-12-24T00:31:00.120Z" }]);
 
 		$("#event-close").trigger("click");
 		assert.false($drawer[0].open);
