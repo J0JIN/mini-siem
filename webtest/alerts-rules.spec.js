@@ -156,7 +156,7 @@ test("이벤트가 많아도 서로 다른 값이 임계치에 못 미치면 탐
 	expect(runs).toBe(1);
 	await page.locator("#rule-state").getByRole("link", { name: "이 규칙의 Alert" }).click();
 	await page.locator("#alerts-list li").getByRole("link").click();
-	await expect(drawer(page).locator("dl")).toContainText("서로 다른 src_ip 3개 (임계치 3개).");
+	await expect(drawer(page).locator("#alert-body > dl")).toContainText("서로 다른 src_ip 3개 (임계치 3개).");
 	await drawer(page).locator("#alert-related a").click();
 	await expect(found(page)).toHaveText(/^이벤트 11건/);
 });
@@ -506,7 +506,7 @@ test("1280px부터 상세는 목록 옆에 열리고, 앞뒤 버튼과 뒤로 �
 	expect(Math.abs(title.y - time.y), "제목과 시각이 같은 줄").toBeLessThan(4);
 	await expect(rows.nth(0).locator(".number")).toBeHidden();
 	await expect(rows.nth(0).locator(".alert-owner")).toBeHidden();
-	await expect(page.locator(".alerts-head")).toHaveText("만든 시각 ↓심각도제목상태", { useInnerText: true });
+	await expect(page.locator(".alerts-head")).toHaveText(/^만든 시각 ↓\s*심각도\s*제목\s*상태$/, { useInnerText: true });
 	const input = await box(drawer(page).getByLabel("담당자", { exact: true })), save = await box(drawer(page).getByRole("button", { name: "담당자 저장" }));
 	expect(Math.abs(input.y + input.height / 2 - (save.y + save.height / 2)), "담당자 입력란과 버튼이 한 줄").toBeLessThan(4);
 	await expectNoSideScroll(page);
@@ -679,13 +679,14 @@ for (const [name, viewport, stuck] of [["옆 상세", { width: 1280, height: 600
 }
 
 test("긴 목록의 아래쪽 줄을 옆 상세로 연 뒤 상세 안에서 Tab하거나 상태를 바꿔도 목록이 움직이지 않는다", async ({ page, request }) => {
-	for (let i = 0; i < 14; i++) await send(request, 5, { username: "user-" + i });
+	// 옆 상세를 열어도 줄이 한 줄(28px)이라, 600px 창에서 문서가 스크롤되려면 줄이 30개는 있어야 한다.
+	for (let i = 0; i < 30; i++) await send(request, 5, { username: "user-" + i });
 	const id = await create(request, { name: "e2e " + source.slice(4, 12) });
 	await request.post(`/api/v1/rules/${id}/run`);
 	await page.setViewportSize({ width: 1280, height: 600 });
 	await page.goto("/#/alerts?rule_id=" + id);
 	const rows = page.locator("#alerts-list li");
-	await expect(rows).toHaveCount(14);
+	await expect(rows).toHaveCount(30);
 	await rows.last().getByRole("link").click();
 	await expect(page.locator("#alert-state b")).toHaveText("열림");
 	await expect(page.locator("#alert-related a")).toBeVisible();
@@ -696,7 +697,7 @@ test("긴 목록의 아래쪽 줄을 옆 상세로 연 뒤 상세 안에서 Tab�
 	// 상세의 조작을 Tab으로 돈다. 문서는 그대로이고 상세 안만 스크롤한다.
 	await drawer(page).getByRole("button", { name: "상세 닫기", exact: true }).focus();
 	const seen = new Set();
-	for (let i = 0; i < 12; i++) {
+	for (let i = 0; i < 20; i++) { // 맨 위 줄의 버튼 셋과 근거의 줄이 Tab 순서에 더해졌다.
 		await page.keyboard.press("Tab");
 		const where = await page.evaluate(() => document.querySelector("#alert-drawer").contains(document.activeElement) ? document.activeElement.id || document.activeElement.textContent : "");
 		if (!where) break;

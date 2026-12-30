@@ -438,7 +438,7 @@ QUnit.module("alerts.js", function (hooks) {
 	QUnit.test("근거는 줄을 눌러 그 자리에서 펼치고, 다시 읽어도 펼친 것과 원본이 남는다", async function (assert) {
 		const first = event("e1", { src_ip: "10.0.0.8", username: "kim", host: "web-01", dst_ip: "10.0.0.9", action: "failure", category: "authentication",
 			process_name: "sshd", event_code: "4625", message: "긴 글 " + HTML, timestamp: "2026-12-23T14:58:00Z" }); // 한국 시각 23:58이라 앞뒤 5분이 자정을 넘는다.
-		const both = { events: [first, event("e2")] };
+		const both = { events: [first, event("e2", { timestamp: "2026-12-23T23:59:00Z" })] }; // UTC로는 이쪽이 자정을 넘는다.
 		await openDetail({ event_count: 1240 }, both);
 		const item = function (i) { return $("#alert-body .evidence details").eq(i); };
 		assert.deepEqual(texts($("#alert-body .evidence details").map(function () { return $(this).prop("open"); })).length, 2);
@@ -461,12 +461,18 @@ QUnit.module("alerts.js", function (hooks) {
 			["username=kim", "username=kim", "2026-12-23T14:28:00.000Z", "2026-12-23T15:28:00.000Z"],
 			["host=web-01", "host=web-01", "2026-12-23T14:28:00.000Z", "2026-12-23T15:28:00.000Z"],
 			["Search에서 이 이벤트만 열기", "id=e1", "2026-12-23T14:58:00.000Z", "2026-12-23T14:58:00.001Z"]]);
-		const local = function (at) { return format.time(at).slice(5, 19); };
-		assert.true(item(0).text().includes(" 조건 없음 · " + local("2026-12-23T14:53:00Z") + " ~ " + local("2026-12-23T15:03:00Z")), "자정을 넘으면 양쪽에 날짜");
-		// 값이 없는 이벤트는 필드와 "이 값만" 줄이 줄어든다. 날짜가 같으면 끝에는 시각만 적는다.
+		// 구간의 글: 날짜가 같으면 끝에는 시각만, 자정을 넘으면 양쪽에 날짜. 브라우저의 시간대에 따라 어느 쪽인지가 달라 둘 다 본다.
+		const span = function (from, to) {
+			const a = format.time(from).slice(5, 19), b = format.time(to).slice(5, 19);
+			return " 조건 없음 · " + a + " ~ " + (a.slice(0, 5) === b.slice(0, 5) ? b.slice(6) : b);
+		};
+		const spans = [span("2026-12-23T14:53:00Z", "2026-12-23T15:03:00Z"), span("2026-12-23T23:54:00Z", "2026-12-24T00:04:00Z")];
+		assert.true(item(0).text().includes(spans[0]), spans[0]);
+		assert.true(item(1).text().includes(spans[1]), spans[1]);
+		assert.deepEqual(spans.map(function (text) { return text.length; }).sort(), [34, 40], "한국 시각이든 UTC든 하나는 자정을 넘는다");
+		// 값이 없는 이벤트는 필드와 "이 값만" 줄이 줄어든다.
 		assert.deepEqual(texts(item(1).find("dt")), ["source_type"]);
 		assert.equal(item(1).find(".evidence-values").length, 0);
-		assert.true(item(1).text().includes(local("2026-12-24T00:59:00.5Z") + " ~ " + local("2026-12-24T01:09:00.5Z").slice(6)));
 
 		// 원본은 눌렀을 때만 읽는다. 읽는 중에 Alert를 다시 읽어도(상태 변경) 취소하지 않고, 펼친 것도 남는다.
 		item(0).find(".evidence-raw button").trigger("click");
