@@ -23,7 +23,7 @@
 		</div>
 		<div id="overview-error" class="problem" role="alert"></div>
 		<section id="overview-alerts" aria-labelledby="overview-alerts-title">
-			<h2 id="overview-alerts-title">Alert</h2>
+			<h2 id="overview-alerts-title">Alert <small>고른 구간과 관계없이 지금의 값</small></h2>
 			<div class="problem" role="alert"></div>
 			<p class="note"></p>
 			<div class="overview-body" hidden>
@@ -34,7 +34,7 @@
 			</div>
 		</section>
 		<section id="overview-events" aria-labelledby="overview-events-title">
-			<h2 id="overview-events-title">이벤트</h2>
+			<h2 id="overview-events-title">이벤트 <small>고른 구간의 값</small></h2>
 			<div class="problem" role="alert"></div>
 			<p class="note"></p>
 			<div class="overview-body" hidden>
@@ -223,20 +223,23 @@
 		// 0건이 되어도 focus가 있으면 숨기지 않는다.
 		$detail.prop("hidden", data.total === 0 && !$detail[0].contains(document.activeElement));
 
-		chart.draw(data.histogram);
+		chart.draw(data.histogram, from, to);
 		$events.find("[data-field]").each(function () {
 			const name = this.dataset.field;
 			// 심각도는 건수가 아니라 높은 순서로 읽는다.
-			const items = name === "severity" ? data[name].toSorted(function (a, b) { return b.value - a.value; }) : data[name];
-			// 값이 없는 이벤트는 대개 가장 많아 다른 값의 막대를 모두 짧게 만든다. 건수만 쓴다.
+			// 값이 없는 이벤트는 대개 가장 많아 다른 값의 막대를 모두 짧게 만든다. 건수만 쓰고 맨 아래에 둔다.
+			const items = (name === "severity" ? data[name].toSorted(function (a, b) { return b.value - a.value; }) : data[name])
+				.toSorted(function (a, b) { return present(b) - present(a); });
 			const max = Math.max(...items.map(function (item) { return present(item) ? item.count : 0; }));
 			fill(this, items.map(function (item) {
 				const query = format.condition(name, item.value);
 				const $value = query === null ? $("<span>").attr("title", "검색 조건으로 만들 수 없는 값") :
 					$("<a>").attr({ href: format.link("search", { q: query, from: from, to: to }), title: "이 구간에서 검색" });
-				return row(JSON.stringify(item.value), $value.addClass("value").append(format.valueText(name, item.value)),
+				const li = row(JSON.stringify(item.value), $value.addClass("value").append(format.valueText(name, item.value)),
 					$("<span>").addClass("number").text(format.count(item.count)),
 					present(item) ? $("<div>").addClass("share").css("width", item.count / max * 100 + "%") : null);
+				li.classList.toggle("absent", !present(item));
+				return li;
 			}));
 		});
 	}

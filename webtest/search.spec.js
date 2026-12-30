@@ -302,7 +302,7 @@ test("키보드만으로 검색, 상세, 히스토그램, 페이지 이동을 �
 
 	await tabTo(page.getByRole("slider"));
 	await page.keyboard.press("End");
-	await expect(page.locator(".histogram-readout")).toHaveText(/ ~ .+ · 0건$/);
+	await expect(page.locator(".histogram-readout")).toHaveText(/ ~ .+ · 0건( · 부분 구간\(.+만 조회 범위\))?$/); // 끝 막대는 기간의 끝에서 잘린 것일 수 있다.
 
 	const first = rows(page).first().locator(".time");
 	await tabTo(first);
@@ -334,7 +334,7 @@ async function pickBar(page, bucket) {
 	await page.getByRole("slider").focus();
 	await page.keyboard.press("Home");
 	for (let i = 0; i < bucket.index; i++) await page.keyboard.press("ArrowRight");
-	await expect(page.locator(".histogram-readout")).toHaveText(new RegExp(` · ${bucket.count}건$`));
+	await expect(page.locator(".histogram-readout")).toHaveText(new RegExp(` · ${bucket.count}건( · 부분 구간\\(.+만 조회 범위\\))?$`));
 	await page.keyboard.press("Enter");
 	// 경계의 이벤트가 빠지거나 두 번 세이면 건수가 막대와 달라진다.
 	await expect(status(page)).toHaveText(new RegExp(`^이벤트 ${bucket.count}건`));

@@ -351,7 +351,7 @@ QUnit.module("search.js", function (hooks) {
 		await last.reply(200, result([event(1), event(2)], { histogram: { interval_seconds: 1, buckets: [{ start: "2026-12-24T00:01:00Z", count: 2 }, { start: "2026-12-24T00:01:01Z", count: 0 }] } }));
 		assert.equal(document.activeElement.id, "search-status", "focus는 결과 요약으로 간다");
 		assert.equal($(".picked").text(), "막대에서 고른 구간입니다. 이전 기간으로");
-		assert.true($(".histogram-readout").text().endsWith("구간 1초 · 최대 2건 · 가장 짧은 구간이라 더 좁힐 수 없습니다"));
+		assert.equal($(".histogram-readout").text(), "구간 1초 · 최대 2건(" + MiniSIEM.format.range("2026-12-24T00:01:00Z").slice(5) + ") · 가장 짧은 구간이라 더 좁힐 수 없습니다");
 		assert.false($(".histogram-bars").hasClass("pickable"));
 		key("Home");
 		key("Enter"); // 1초 구간은 고를 수 없다. 요청이 나가면 afterEach가 잡는다.

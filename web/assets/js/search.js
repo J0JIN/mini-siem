@@ -612,7 +612,7 @@
 			// 구간이 1초면 더 좁힐 수 없다.
 			const finest = histogram.interval_seconds <= 1;
 			const chart = format.histogram(finest ? null : narrow, finest ? "가장 짧은 구간이라 더 좁힐 수 없습니다" : "막대를 누르거나 Enter로 그 구간만 보기");
-			chart.draw(histogram);
+			chart.draw(histogram, search.from, search.to);
 			$results.append(chart.$el);
 		}
 		$results.append($("<div>").addClass("search-columns-layout").append($facets, $list));

@@ -117,20 +117,71 @@
 	}
 
 	// 시간별 건수의 막대. 가리키거나 화살표 키로 옮기면 그 구간의 건수를 글자로 보여 준다.
-	// $el을 화면에 넣고 draw로 그린다. 다시 그려도 focus와 고른 구간이 남는다.
+	// $el을 화면에 넣고 draw(data, from, to)로 그린다. 다시 그려도 focus와 고른 구간이 남는다.
+	// from과 to는 조회 범위다. 막대는 UTC의 눈금에 맞춰져 양 끝의 막대가 범위를 벗어나는데, 서버는 범위 안의 이벤트만 센다.
+	// 그래서 글에는 실제로 센 구간을 쓰고, 일부만 든 막대는 빗금으로 그린다. 주지 않으면 막대 전체를 센 것으로 본다.
 	// pick(from, to)을 주면 막대를 누르거나 Enter를 쳤을 때 그 구간의 시작과 끝을 밀리초로 넘긴다. hint는 안내 글의 끝에 붙인다.
 	function histogram(pick, hint) {
-		let buckets, width, idle, $slots;
+		let buckets, width, idle, $slots, lo, hi;
 		let index = -1;
 		let touch = false;  // 마지막 누름이 터치였다.
 		let tapped = false; // 터치에는 가리키기가 없어, 처음 누르면 건수를 보여 주고 다시 누르면 넘어간다.
 
 		const $readout = $("<p>").addClass("histogram-readout");
-		const $axis = $("<div>").addClass("histogram-axis");
+		const $ticks = $("<div>").addClass("histogram-ticks").attr("aria-hidden", "true");
 		const $bars = $("<div>").addClass("histogram-bars").toggleClass("pickable", !!pick).attr({ role: "slider", tabindex: 0, "aria-valuemin": 0 });
+		// 맨 위와 가운데의 값, 최고점의 세모. 막대를 누르는 것을 가로채지 않게 CSS가 pointer-events를 끈다.
+		const $max = $("<span>"), $half = $("<span>"), $peak = $("<i>").addClass("histogram-peak").text("▼");
+		const $plot = $("<div>").addClass("histogram-plot").append(
+			$("<div>").addClass("histogram-level").attr("aria-hidden", "true").append($max),
+			$("<div>").addClass("histogram-level half").attr("aria-hidden", "true").append($half), $bars, $peak.attr("aria-hidden", "true"));
 
 		function start(i) { return new Date(buckets[i].start).getTime(); }
-		function label(i) { return range(start(i), start(i) + width) + " · " + count(buckets[i].count) + "건"; }
+		// 막대가 실제로 센 구간
+		function counted(i) {
+			const from = Math.max(start(i), lo);
+			return [from, Math.max(from, Math.min(start(i) + width, hi))];
+		}
+		function partial(i) { const [from, to] = counted(i); return to - from < width; }
+		// 내림하면 19분 54초가 "19분"이 되어 실제보다 짧게 읽힌다. 남는 초를 적는다.
+		function span(ms) {
+			const seconds = Math.ceil(ms / 1000), rest = seconds % 60;
+			return seconds < 60 ? seconds + "초" : interval(seconds - rest) + (rest ? " " + rest + "초" : "");
+		}
+		function label(i) {
+			const [from, to] = counted(i);
+			return range(from, to) + " · " + count(buckets[i].count) + "건" +
+				(partial(i) ? " · 부분 구간(" + interval(width / 1000) + " 중 " + span(to - from) + "만 조회 범위)" : "");
+		}
+		// 눈금은 막대의 경계가 아니라 시각의 자리에 놓는다. 조회 범위를 7개 이하로 나누는 가장 짧은 간격이고 브라우저의 시각에 맞춘다.
+		function ticks(from, to) {
+			const S = 1000, M = 60 * S, H = 60 * M, D = 24 * H;
+			const steps = [S, 5 * S, 10 * S, 30 * S, M, 5 * M, 10 * M, 30 * M, H, 2 * H, 4 * H, 6 * H, 12 * H, D, 2 * D, 5 * D, 10 * D];
+			const step = steps.find(function (size) { return (to - from) / size <= 7; }) || 10 * D;
+			// ponytail: 범위 안에서 서머타임이 바뀌면 그 뒤의 눈금이 한 시간 어긋난다. 그런 시간대에서 쓰게 되면 눈금마다 Date로 맞춘다.
+			const offset = -new Date(to).getTimezoneOffset() * M;
+			const marks = [];
+			for (let at = Math.ceil((from + offset) / step) * step - offset; at <= to; at += step) {
+				const [date, clock] = time(at).split(" "), day = date.slice(5), midnight = clock.startsWith("00:00:00");
+				marks.push({ at: at, day: day, bold: step >= D || midnight,
+					text: step >= D ? day : (midnight ? day + " " : "") + clock.slice(0, step < M ? 8 : 5) });
+			}
+			return marks;
+		}
+		// 글이 겹치면 하나씩 건너뛴다. 날짜가 든 눈금이 건너뛰어졌으면 남은 첫 눈금에 날짜를 붙인다.
+		function thin() {
+			let shown = $ticks.children().removeClass("skip").each(function () { this.textContent = this.dataset.text; }).get();
+			const dated = shown.some(function (el) { return el.classList.contains("day"); });
+			const clash = function () {
+				return shown.some(function (el, i) { return i && shown[i - 1].getBoundingClientRect().right + 6 > el.getBoundingClientRect().left; });
+			};
+			while (shown.length > 1 && clash()) {
+				shown.forEach(function (el, i) { el.classList.toggle("skip", i % 2 === 1); });
+				shown = shown.filter(function (el, i) { return i % 2 === 0; });
+			}
+			if (dated && !shown.some(function (el) { return el.classList.contains("day"); })) shown[0].textContent = shown[0].dataset.day + " " + shown[0].dataset.text;
+		}
+		new ResizeObserver(thin).observe($ticks[0]);
 		function slotAt(target) { return $slots.findIndex(function ($slot) { return $slot[0].contains(target); }); }
 
 		function show(i) {
@@ -148,18 +199,33 @@
 		}
 		function choose() { if (pick && index >= 0) pick(start(index), start(index) + width); }
 
-		function draw(data) {
+		function draw(data, from, to) {
 			const selected = index < 0 ? null : start(index);
 			const max = Math.max(...data.buckets.map(function (b) { return b.count; }));
 			const seconds = data.interval_seconds;
-			idle = "구간 " + interval(seconds) + " · 최대 " + count(max) + "건" + (hint ? " · " + hint : "");
 			buckets = data.buckets;
 			width = seconds * 1000;
-			$slots = buckets.map(function (b) {
-				return $("<div>").append($("<div>").css("height", b.count ? Math.max(3, b.count / max * 100) + "%" : 0));
+			const first = start(0), end = start(buckets.length - 1) + width;
+			lo = from === undefined ? first : new Date(from).getTime();
+			hi = to === undefined ? end : new Date(to).getTime();
+			// 최대가 여러 막대면 가장 새 것이다.
+			const peak = max > 0 ? buckets.findLastIndex(function (b) { return b.count === max; }) : -1;
+			const parts = buckets.some(function (b, i) { return partial(i); });
+			idle = "구간 " + interval(seconds) + " · 최대 " + count(max) + "건" +
+				(peak < 0 ? "" : "(" + range(counted(peak)[0]).slice(5, seconds < 60 ? 19 : 16) + (partial(peak) ? " · 부분 구간" : "") + ")") +
+				(parts ? " · 빗금은 조회 범위에 일부만 든 구간" : "") + (hint ? " · " + hint : "");
+			$slots = buckets.map(function (b, i) {
+				return $("<div>").toggleClass("part", partial(i)).append($("<div>").css("height", b.count ? Math.max(3, b.count / max * 100) + "%" : 0));
 			});
 			$bars.empty().append($slots);
-			$axis.empty().append(range(start(0), start(buckets.length - 1) + width).split(" ~ ").map(function (end) { return $("<span>").text(end); }));
+			$max.text(count(max));
+			$half.text(count(Math.round(max / 2))).parent().prop("hidden", max < 2);
+			$peak.prop("hidden", peak < 0).css("left", (peak + 0.5) / buckets.length * 100 + "%");
+			$ticks.empty().append(ticks(Math.max(lo, first), Math.min(hi, end)).map(function (mark) {
+				return $("<span>").toggleClass("day", mark.bold).attr({ "data-text": mark.text, "data-day": mark.day }).text(mark.text)
+					.css("left", (mark.at - first) / (end - first) * 100 + "%");
+			}));
+			thin();
 			index = -1;
 			// 고른 구간이 기간에서 밀려났으면 가장 가까운 첫 구간을 고른다.
 			show(selected === null ? -1 : Math.max(0, buckets.findLastIndex(function (b, i) { return start(i) <= selected; })));
@@ -187,7 +253,7 @@
 				event.preventDefault();
 				select(Math.min(Math.max(next, 0), buckets.length - 1));
 			});
-		return { $el: $("<section>").addClass("histogram").append($readout, $bars, $axis), draw: draw };
+		return { $el: $("<section>").addClass("histogram").append($readout, $plot, $ticks), draw: draw };
 	}
 
 	// ---- JSON 원문 ----
