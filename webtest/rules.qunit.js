@@ -1502,6 +1502,12 @@ QUnit.module("rules.js", function (hooks) {
 		assert.true(text("#rule-result").includes("Alert 1건을 만들었거나, 열려 있는 Alert에 그룹을 더하거나 값을 갱신했습니다. 억제 시간 안에 이미 닫은 Alert에 있던 그룹은 다시 나오지 않습니다."));
 		assert.equal($("#rule-result p a").attr("href"), format.link("alerts", { rule_id: "r1" }));
 		assert.false(text("#rule-result").includes("실행하면 이 가운데"));
+		// 평가한 뒤 규칙이 바뀌어 있어도(검색 링크는 없음) 글의 단위는 평가를 부탁한 규칙의 것이다.
+		$("#rule-preview").trigger("click");
+		await take("POST /api/v1/rules/r1/preview").reply(200, { ...SPAN, truncated: false, detections: [found()] });
+		await take(GET).reply(200, rule({ ...SINGLE, updated_at: "2026-12-25T00:00:00Z" }));
+		assert.true(text("#rule-result").includes("검색 링크를 만들지 않았습니다"));
+		assert.true(text("#rule-result").includes("Alert 하나에 모입니다"));
 	});
 
 	QUnit.test("그룹마다 하나인 규칙의 미리보기, 창, 실행한 뒤의 글은 지금과 같다", async function (assert) {
